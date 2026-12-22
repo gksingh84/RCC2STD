@@ -63,7 +63,8 @@
             <li><button class="nav-item" data-tab="preview-3d"><span class="nav-num">5</span>3D Model Preview</button></li>
             <li><button class="nav-item" data-tab="staad-preview"><span class="nav-num">6</span>STAAD Command Preview</button></li>
             <li><button class="nav-item" data-tab="generate"><span class="nav-num">7</span>Generate STAAD File<span class="nav-badge" id="badge-generate"></span></button></li>
-            <li><button class="nav-item" data-tab="save-load"><span class="nav-num">8</span>Project Save / Load</button></li>
+            <li><button class="nav-item" data-tab="drawings"><span class="nav-num">8</span>Generate AutoCAD Drawing</button></li>
+            <li><button class="nav-item" data-tab="save-load"><span class="nav-num">9</span>Project Save / Load</button></li>
         </ul>
 
         <div class="sidebar-footer">
@@ -430,6 +431,27 @@
                                         <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);margin-bottom:4px;">Calculated Z Grid Coordinates (<span id="geom-z-count">0</span> grid lines):</div>
                                         <div class="coord-display" id="geom-z-coords"></div>
                                     </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div style="border-top:1px solid var(--border-light);margin-top:12px;padding-top:10px;">
+                            <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px;">Grid Line Labels / Naming (Optional — replaces default X1, X2… / Z1, Z2…)</div>
+                            <div class="grid-4" style="gap:8px;">
+                                <div class="field">
+                                    <label>X-Grid Prefix</label>
+                                    <input type="text" id="geom-x-prefix" value="X" placeholder="e.g. X or A">
+                                </div>
+                                <div class="field">
+                                    <label>Custom X Labels (comma-sep)</label>
+                                    <input type="text" id="geom-x-labels" placeholder="e.g. A, B, C, D, E">
+                                </div>
+                                <div class="field">
+                                    <label>Z-Grid Prefix</label>
+                                    <input type="text" id="geom-z-prefix" value="Z" placeholder="e.g. Z or 1">
+                                </div>
+                                <div class="field">
+                                    <label>Custom Z Labels (comma-sep)</label>
+                                    <input type="text" id="geom-z-labels" placeholder="e.g. 1, 2, 3, 4">
                                 </div>
                             </div>
                         </div>
@@ -2059,6 +2081,7 @@
                             <div class="btn-group">
                                 <button class="btn active" id="tool-inspect">Inspect</button>
                                 <button class="btn" id="tool-multi" title="Click multiple columns, beams &amp; slab plates (or Ctrl+Click in Inspect mode) to batch-rotate or batch-remove">Multi-Select</button>
+                                <button class="btn" id="tool-sel-node" title="Highlight &amp; click any node directly (even inside extruded columns/beams) to inspect or apply JOINT LOAD">Select Node</button>
                                 <button class="btn" id="tool-delete" title="Click any column or beam (even inside through slabs) to remove it from 3D &amp; STAAD">Remove Member</button>
                                 <button class="btn" id="tool-delete-slab" title="Click any slab plate to remove it from 3D &amp; STAAD">Remove Slab</button>
                                 <button class="btn" id="tool-pick-beam" title="Click 2 nodes in 3D to add a beam or column between them">Pick 2 Nodes (Beam)</button>
@@ -2453,12 +2476,72 @@
                 </div>
             </section>
 
-            <!-- 8. SAVE / LOAD -->
+            <!-- 8. GENERATE AUTOCAD DRAWING -->
+            <section class="tab-panel" id="tab-drawings">
+                <div class="section-heading">
+                    <div>
+                        <h2>8. Generate AutoCAD Drawing (.DXF)</h2>
+                        <p>Prepare and export construction drawings directly from the final synced RCC model geometry and member sizes (100% offline).</p>
+                    </div>
+                    <div class="btn-group">
+                        <button type="button" class="btn btn-sm" id="btn-dwg-sync-std">Sync Updated .STD Sizes...</button>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-dwg-open-3d">View 3D Model</button>
+                    </div>
+                </div>
+
+                <div class="card mb-2">
+                    <div class="card-header"><h3>Drawing Source Model Readiness</h3></div>
+                    <div class="card-body">
+                        <div class="kpi-grid" id="dwg-readiness-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;"></div>
+                        <div id="dwg-sync-hint" class="text-muted mt-2" style="font-size:12px;">Update member sizes from your passing STAAD.Pro <code>.STD</code> file in <strong>Project Save / Load → Sync / Import Updated .STD</strong> before generating drawings.</div>
+                    </div>
+                </div>
+
+                <div class="card mb-2">
+                    <div class="card-header">
+                        <h3>Floor &amp; Roof Framing Plan Generator (AutoCAD .DXF)</h3>
+                        <span class="tag tag-green">R12 / AC1009 · 1:1 Scale</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="alert alert-info mb-2" style="font-size:12px;">
+                            <div>ℹ️</div>
+                            <div><strong>About .DWG format:</strong> Native binary <code>.DWG</code> is Autodesk's proprietary format and cannot be generated reliably inside a 100% offline browser HTML file without external CAD SDKs. This tool exports clean, layered AutoCAD-native <strong><code>.DXF</code></strong> files (true 1:1 scale, grids, grid spacings, columns, double-line beams, beam spacings, slab tags, and title blocks) that open directly in AutoCAD — press <strong>Ctrl+S → Save As .DWG</strong> in AutoCAD (or Autodesk DWG TrueView) for a lossless <code>.DWG</code>.</div>
+                        </div>
+                        <div class="grid-2 mb-2" style="align-items:end;">
+                            <div class="field">
+                                <label>Select Floor / Roof Level to Preview &amp; Export</label>
+                                <select id="dwg-level-select"></select>
+                            </div>
+                            <div class="field">
+                                <label>AutoCAD Drawing Units (1:1 Model Space)</label>
+                                <select id="dwg-unit">
+                                    <option value="mm" selected>Millimeters (mm) — Recommended for AutoCAD</option>
+                                    <option value="m">Meters (m)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:10px;">
+                            <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-beam-lbl" checked><span>Beam Size Labels (<code>B</code> / <code>SB</code>)</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-sec-sp" checked><span>Secondary Beam Spacings</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-col-lbl" checked><span>Column Size Labels</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-slabs" checked><span>Slab Outlines &amp; Thickness Tags</span></label>
+                        </div>
+                        <div class="btn-group mb-2">
+                            <button type="button" class="btn btn-primary" id="btn-dwg-dl-one">Download Selected Level (.DXF)</button>
+                            <button type="button" class="btn btn-success" id="btn-dwg-dl-all">Download ALL Levels Combined (.DXF)</button>
+                        </div>
+                        <div id="dwg-preview-meta" class="text-muted mb-1" style="font-size:11.5px;"></div>
+                        <div id="dwg-preview-wrap" style="overflow:auto;min-height:220px;"></div>
+                        <div class="text-muted mt-1" style="font-size:11px;">Layers in exported <code>.DXF</code>: <code>GRID</code> · <code>GRID_BUBBLE</code> · <code>COLUMNS</code> · <code>MAIN_BEAMS</code> · <code>SEC_BEAMS</code> · <code>SLABS</code> · <code>DIMENSIONS</code> · <code>TEXT_TITLE</code></div>
+                    </div>
+                </div>
+            </section>
+
             <section class="tab-panel" id="tab-save-load">
                 <div class="section-heading">
                     <div>
-                        <h2>8. Project Save / Load (JSON)</h2>
-                        <p>Save your complete structural inputs, grid definitions, levels, sections, overrides, and modelling options as a portable JSON file.</p>
+                        <h2>9. Project Save / Load (JSON &amp; Updated .STD Sync)</h2>
+                        <p>Save your complete structural inputs, sync revised member sizes/additions/deletions/loads back from STAAD.Pro, or restore a saved JSON file.</p>
                     </div>
                 </div>
 
@@ -2488,6 +2571,21 @@
                                 <input type="file" id="json-file-input" accept=".json,application/json" style="display:none;">
                             </div>
                         </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Sync / Import Updated STAAD.Pro File (.STD)</h3>
+                        <span class="tag tag-blue">Sizes · Add/Delete · New Loads</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="dropzone" id="std-sync-dropzone" style="padding:18px;">
+                            <div class="dropzone-title">Drop an updated .STD file here or click to sync back into RCC2STD</div>
+                            <div class="text-muted">Detects revised column/beam/slab sizes, BETA angles, added or deleted members/slabs, and new Dead/Live/Wind loads. Shows a review diff before applying.</div>
+                            <input type="file" id="std-sync-file-input" accept=".std,.txt" style="display:none;">
+                        </div>
+                        <div id="std-sync-status" class="text-muted mt-2" style="font-size:12px;"></div>
                     </div>
                 </div>
 
@@ -2561,6 +2659,8 @@
 <script src="js/property_generator.js"></script>
 <script src="js/validation.js"></script>
 <script src="js/staad_generator.js"></script>
+<script src="js/std_sync.js"></script>
+<script src="js/dxf_generator.js"></script>
 <script src="js/file_manager.js"></script>
 <script src="js/three_d_preview.js"></script>
 <script src="js/license_gate.js"></script>

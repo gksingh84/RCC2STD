@@ -34,6 +34,10 @@
                 intervalsZ: null,
                 customSpacingsX: '',
                 customSpacingsZ: '',
+                xPrefix: 'X',
+                zPrefix: 'Z',
+                customXLabels: '',
+                customZLabels: '',
                 additionalXGrids: [],
                 additionalZGrids: []
             },
@@ -375,6 +379,10 @@
         var merged = Object.assign({}, base, raw);
         merged.geometry = Object.assign({}, base.geometry, raw.geometry || {});
         if (!Array.isArray(merged.geometry.additionalXGrids)) merged.geometry.additionalXGrids = [];
+        if (merged.geometry.xPrefix === undefined || merged.geometry.xPrefix === null) merged.geometry.xPrefix = 'X';
+        if (merged.geometry.zPrefix === undefined || merged.geometry.zPrefix === null) merged.geometry.zPrefix = 'Z';
+        if (typeof merged.geometry.customXLabels !== 'string') merged.geometry.customXLabels = '';
+        if (typeof merged.geometry.customZLabels !== 'string') merged.geometry.customZLabels = '';
         if (!Array.isArray(merged.geometry.additionalZGrids)) merged.geometry.additionalZGrids = [];
         merged.column = Object.assign({}, base.column, raw.column || {});
         merged.beams = Object.assign({}, base.beams);

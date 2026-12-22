@@ -6,7 +6,7 @@
 
     var TAB_ORDER = [
         'new-project', 'import-docx', 'geometry', 'loadings',
-        'preview-3d', 'staad-preview', 'generate', 'save-load'
+        'preview-3d', 'staad-preview', 'generate', 'drawings', 'save-load'
     ];
     var GEOM_SUBTABS = ['grids', 'levels', 'properties', 'options'];
     var LOAD_SUBTABS = ['dead', 'live', 'wind', 'seismic', 'equipment', 'crane', 'other', 'combs'];
@@ -232,6 +232,9 @@
             updateMultiSelectUI(ThreePreview.initialized ? ThreePreview.getSelectedMembers() : []);
             updatePickedBeamNodesUI(ThreePreview.initialized ? ThreePreview.getBeamNodes() : []);
             updatePickedNodesUI(ThreePreview.initialized ? ThreePreview.getPickedNodes() : []);
+        } else if (tabId === 'drawings') {
+            ensureModelGenerated();
+            renderDrawingsTabSummary();
         } else if (tabId === 'staad-preview') {
             ensureModelGenerated();
             renderStaadPreview();
@@ -315,6 +318,10 @@
         $('geom-length-z').value = valOrEmpty(p.geometry.lengthZ);
         $('geom-intervals-z').value = valOrEmpty(p.geometry.intervalsZ);
         $('geom-custom-x').value = p.geometry.customSpacingsX || '';
+        if ($('geom-x-prefix')) $('geom-x-prefix').value = (p.geometry.xPrefix !== undefined && p.geometry.xPrefix !== null) ? p.geometry.xPrefix : 'X';
+        if ($('geom-z-prefix')) $('geom-z-prefix').value = (p.geometry.zPrefix !== undefined && p.geometry.zPrefix !== null) ? p.geometry.zPrefix : 'Z';
+        if ($('geom-x-labels')) $('geom-x-labels').value = p.geometry.customXLabels || '';
+        if ($('geom-z-labels')) $('geom-z-labels').value = p.geometry.customZLabels || '';
         $('geom-custom-z').value = p.geometry.customSpacingsZ || '';
         updateGeometryUI();
         renderAddGridsTables();
@@ -699,23 +706,23 @@
         grid.xCoords.forEach(function (xc, i) {
             var px = ox + xc * s;
             parts.push('<line x1="' + px + '" y1="' + (envTop - 8) + '" x2="' + px + '" y2="' + (envBot + 8) + '" stroke="#334155" stroke-dasharray="4 3" stroke-width="1"/>');
-            parts.push('<text x="' + px + '" y="' + (envTop - 14) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#1e40af">' + grid.xLabels[i] + '</text>');
+            parts.push('<text x="' + px + '" y="' + (envTop - 14) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#1e40af">' + escHtml(grid.xLabels[i]) + '</text>');
             parts.push('<text x="' + px + '" y="' + (envBot + 22) + '" text-anchor="middle" font-size="9" fill="#475569">' + xc + '</text>');
         });
         // Main Z lines
         grid.zCoords.forEach(function (zc, i) {
             var py = oy + zc * s;
             parts.push('<line x1="' + (envLeft - 8) + '" y1="' + py + '" x2="' + (envRight + 8) + '" y2="' + py + '" stroke="#334155" stroke-dasharray="4 3" stroke-width="1"/>');
-            parts.push('<text x="' + (envLeft - 14) + '" y="' + (py + 3) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#1e40af">' + grid.zLabels[i] + '</text>');
+            parts.push('<text x="' + (envLeft - 14) + '" y="' + (py + 3) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#1e40af">' + escHtml(grid.zLabels[i]) + '</text>');
             parts.push('<text x="' + (envRight + 12) + '" y="' + (py + 3) + '" text-anchor="start" font-size="9" fill="#475569">' + zc + '</text>');
         });
 
-        // Additional X lines (purple dashed)
+        // Additional X lines (purple dashed) — aligned on exact same baseline as main X labels
         addXGrids.forEach(function (ag) {
             var px = ox + ag.coord * s;
             parts.push('<line x1="' + px + '" y1="' + (envTop - 8) + '" x2="' + px + '" y2="' + (envBot + 8) + '" stroke="#7c3aed" stroke-dasharray="5 3" stroke-width="1.3"/>');
-            parts.push('<text x="' + px + '" y="' + (envTop - 25) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#6d28d9">' + escHtml(ag.label) + '</text>');
-            parts.push('<text x="' + px + '" y="' + (envBot + 33) + '" text-anchor="middle" font-size="9" fill="#7c3aed">' + ag.coord + '</text>');
+            parts.push('<text x="' + px + '" y="' + (envTop - 14) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#6d28d9">' + escHtml(ag.label) + '</text>');
+            parts.push('<text x="' + px + '" y="' + (envBot + 22) + '" text-anchor="middle" font-size="9" fill="#7c3aed">' + ag.coord + '</text>');
         });
         // Additional Z lines (purple dashed)
         addZGrids.forEach(function (ag) {
@@ -1765,8 +1772,12 @@
               '<button class="btn btn-sm mt-1" id="btn-inspector-add-sec" style="width:100%;">+ Add Sec. Beam Between Beams...</button>'
             : '';
         var canApplyLoadEnt = Boolean((entity.type === 'Member' && entity.geomKey) || (entity.type === 'Plate' && entity.geomKey) || (entity.type === 'Node' && entity.nodeKey));
+        var selNodesList = (entity.type === 'Node' && ThreePreview.getSelectedNodes) ? ThreePreview.getSelectedNodes() : [];
+        var applyLoadLbl = (entity.type === 'Node')
+            ? (selNodesList.length > 1 ? ('+ Apply Nodal Load to ' + selNodesList.length + ' Nodes...') : '+ Apply Nodal Load (JOINT LOAD)...')
+            : '+ Apply Load (DL / LL / WL)...';
         var applyLoadBtnHtml = canApplyLoadEnt
-            ? '<button type="button" class="btn btn-sm btn-success mt-1" id="btn-inspector-apply-load" style="width:100%;">' + (entity.type === 'Node' ? '+ Apply Nodal Load (JOINT LOAD)...' : '+ Apply Load (DL / LL / WL)...') + '</button>'
+            ? '<button type="button" class="btn btn-sm btn-success mt-1" id="btn-inspector-apply-load" style="width:100%;">' + applyLoadLbl + '</button>'
             : '';
 
         var sizeEditHtml = '';
@@ -1850,8 +1861,10 @@
         }
         if (canApplyLoadEnt && $('btn-inspector-apply-load')) {
             $('btn-inspector-apply-load').onclick = function () {
-                if (entity.type === 'Node') openApplyNodeLoadModal([entity]);
-                else openApplyLoadModal([entity]);
+                if (entity.type === 'Node') {
+                    var sn = (ThreePreview.getSelectedNodes ? ThreePreview.getSelectedNodes() : []);
+                    openApplyNodeLoadModal(sn.length > 0 ? sn : [entity]);
+                } else openApplyLoadModal([entity]);
             };
         }
         if (entity.type === 'Member' && entity.geomKey) {
@@ -6431,7 +6444,7 @@
         $('cam-side').onclick = function () { ThreePreview.setView('side'); };
         $('cam-fit').onclick = function () { ThreePreview.setView('fit'); };
         function setViewerToolActive(activeId, mode) {
-            ['tool-inspect', 'tool-multi', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].forEach(function (id) {
+            ['tool-inspect', 'tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].forEach(function (id) {
                 var el = $(id);
                 if (!el) return;
                 el.classList.remove('active', 'multi-active', 'danger-active');
@@ -6439,7 +6452,7 @@
             var target = $(activeId);
             if (target) {
                 if (mode === 'delete' || mode === 'delete_slab') target.classList.add('danger-active');
-                else if (mode === 'multi' || mode === 'pick_nodes' || mode === 'measure') target.classList.add('multi-active');
+                else if (mode === 'multi' || mode === 'select_node' || mode === 'pick_nodes' || mode === 'measure') target.classList.add('multi-active');
                 else target.classList.add('active');
             }
             ThreePreview.setInteractionMode(mode);
@@ -6456,6 +6469,10 @@
         $('tool-multi').onclick = function () {
             setViewerToolActive('tool-multi', 'multi');
             $('viewer-selection-info').textContent = 'MULTI-SELECT MODE: Click columns, beams & slab plates to toggle selection, then batch-rotate or batch-remove.';
+        };
+        if ($('tool-sel-node')) $('tool-sel-node').onclick = function () {
+            setViewerToolActive('tool-sel-node', 'select_node');
+            $('viewer-selection-info').textContent = 'SELECT NODE MODE: Click any joint dot (Ctrl+Click for multiple nodes) to inspect or apply JOINT LOAD.';
         };
         $('tool-delete').onclick = function () {
             setViewerToolActive('tool-delete', 'delete');
@@ -7963,13 +7980,14 @@
                 if (state.currentTab !== 'preview-3d') return;
                 if (ThreePreview.initialized) {
                     var hadSel = (ThreePreview.getSelectedItems && ThreePreview.getSelectedItems().length > 0) ||
+                        (ThreePreview.getSelectedNodes && ThreePreview.getSelectedNodes().length > 0) ||
                         Boolean(ThreePreview.selectedHighlight);
                     var hadBeamNodes = (ThreePreview.getBeamNodes && ThreePreview.getBeamNodes().length > 0);
                     var hadNodes = (ThreePreview.getPickedNodes && ThreePreview.getPickedNodes().length > 0);
                     var hadMeasure = Boolean(ThreePreview.hasMeasure && ThreePreview.hasMeasure());
                     var curMode = (ThreePreview.state && ThreePreview.state.interactionMode) || 'inspect';
                     var nonInspectActive = (curMode !== 'inspect') ||
-                        ['tool-multi', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].some(function (id) {
+                        ['tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].some(function (id) {
                             var btn = $(id);
                             return Boolean(btn && (btn.classList.contains('active') || btn.classList.contains('multi-active') || btn.classList.contains('danger-active')));
                         });
@@ -9099,9 +9117,256 @@
         }
     }
 
+    function renderDrawingsTabSummary() {
+        var box = $('dwg-readiness-kpis');
+        if (!box) return;
+        var m = (state.lastResult && state.lastResult.model) || {};
+        var mems = m.members || [];
+        var cols = mems.filter(function (x) { return x.kind === 'column'; }).length;
+        var mainB = mems.filter(function (x) { return x.kind === 'main_beam' || x.kind === 'additional_beam'; }).length;
+        var secB = mems.filter(function (x) { return x.kind === 'secondary_beam'; }).length;
+        var pls = (m.plates || []).length;
+        var ovs = ((state.project.options && state.project.options.memberSizeOverrides) || []).length +
+                  ((state.project.options && state.project.options.plateThicknessOverrides) || []).length;
+        function kpi(val, lbl, sub) {
+            return '<div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:#fff;">' +
+                '<div style="font-size:20px;font-weight:700;color:#0f172a;">' + val + '</div>' +
+                '<div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);">' + escHtml(lbl) + '</div>' +
+                '<div style="font-size:10.5px;color:var(--text-muted);">' + escHtml(sub) + '</div>' +
+            '</div>';
+        }
+        box.innerHTML =
+            kpi((m.nodes || []).length, 'Nodes', 'Grid & joint coordinates') +
+            kpi(cols, 'Columns', 'Ready for layout & schedule') +
+            kpi(mainB, 'Main / Add. Beams', 'Primary framing') +
+            kpi(secB, 'Secondary Beams', 'Interior framing') +
+            kpi(pls, 'Slab Plates', 'Floor & roof panels') +
+            kpi(ovs, 'Size Overrides', 'Synced / edited sizes');
+        renderDrawingPlanPreview();
+    }
+
+    function getDwgExportOpts() {
+        return {
+            unit: ($('dwg-unit') && $('dwg-unit').value === 'm') ? 'm' : 'mm',
+            showBeamLabels: !$('dwg-opt-beam-lbl') || $('dwg-opt-beam-lbl').checked,
+            showSecSpacing: !$('dwg-opt-sec-sp') || $('dwg-opt-sec-sp').checked,
+            showColLabels: !$('dwg-opt-col-lbl') || $('dwg-opt-col-lbl').checked,
+            showSlabs: !$('dwg-opt-slabs') || $('dwg-opt-slabs').checked
+        };
+    }
+
+    function renderDrawingPlanPreview() {
+        var wrap = $('dwg-preview-wrap'), sel = $('dwg-level-select'), meta = $('dwg-preview-meta');
+        if (!wrap || !sel || typeof DxfGenerator === 'undefined') return;
+        var res = state.lastResult;
+        if (!res || !res.grid || !res.model) {
+            wrap.innerHTML = '<div class="text-muted">Generate a valid building model first.</div>';
+            return;
+        }
+        var levels = DxfGenerator.getDrawableLevels(state.project, res.grid, res.model);
+        var curId = sel.value;
+        var optsHtml = levels.map(function (lv) {
+            return '<option value="' + escHtml(lv.id) + '">' + escHtml(lv.name) + ' (' + (lv.elevM >= 0 ? '+' : '') + lv.elevM.toFixed(3) + ' m)</option>';
+        }).join('');
+        if (sel.innerHTML !== optsHtml) sel.innerHTML = optsHtml;
+        if (curId && levels.some(function (l) { return l.id === curId; })) sel.value = curId;
+        var active = levels.find(function (l) { return l.id === sel.value; }) || levels[0];
+        if (!active) {
+            wrap.innerHTML = '<div class="text-muted">No active levels with beams to draw.</div>';
+            if (meta) meta.textContent = '';
+            return;
+        }
+        var opts = getDwgExportOpts();
+        var plan = DxfGenerator.buildLevelPlan(state.project, res.grid, res.model, active, opts);
+        wrap.innerHTML = DxfGenerator.buildLevelSvg(plan, opts);
+        if (meta) {
+            meta.textContent = active.name + ' · ' + plan.xGrids.length + ' X-grids × ' + plan.zGrids.length + ' Z-grids · ' +
+                plan.cols.length + ' columns · ' + plan.mainBeams.length + ' main beam segs · ' +
+                plan.secBeams.length + ' sec. beam segs · ' + plan.secSpacings.length + ' beam spacing dims · Units: ' + opts.unit;
+        }
+    }
+
+    async function exportDxfFile(allLevels) {
+        if (typeof DxfGenerator === 'undefined') return;
+        ensureModelGenerated();
+        var res = state.lastResult;
+        if (!res || !res.grid || !res.model) {
+            showToast('Generate a valid model first.', 'warning');
+            return;
+        }
+        var levels = DxfGenerator.getDrawableLevels(state.project, res.grid, res.model);
+        if (levels.length === 0) {
+            showToast('No active framing levels found.', 'warning');
+            return;
+        }
+        var opts = getDwgExportOpts();
+        var targets = allLevels ? levels : [levels.find(function (l) { return $('dwg-level-select') && l.id === $('dwg-level-select').value; }) || levels[0]];
+        var plans = targets.map(function (lv) {
+            return DxfGenerator.buildLevelPlan(state.project, res.grid, res.model, lv, opts);
+        });
+        var dxfText = DxfGenerator.generateDxf(plans, opts);
+        var baseName = (state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        var lvTag = allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+        var fname = baseName + '_' + lvTag + '_FRAMING.dxf';
+        if (typeof FileManager !== 'undefined' && FileManager.dirHandle && FileManager.saveToSelectedFolder) {
+            try {
+                await FileManager.saveToSelectedFolder(fname, dxfText, 'application/dxf');
+                showToast('Saved AutoCAD DXF to folder: ' + fname, 'success');
+                return;
+            } catch (e) { /* fall back to browser download */ }
+        }
+        if (typeof FileManager !== 'undefined' && FileManager.downloadBlob) {
+            FileManager.downloadBlob(fname, dxfText, 'application/dxf');
+        }
+        showToast('Downloaded ' + fname + ' (' + targets.length + ' level(s)). Open in AutoCAD → Save As .DWG.', 'success');
+    }
+
+    function openStdSyncReviewModal(fileName, diff) {
+        var totalAny = diff.sizeChanges.length + diff.addedMembers.length + diff.deletedMembers.length +
+                       diff.addedPlates.length + diff.deletedPlates.length + diff.newLoads.length;
+        var warnHtml = (diff.warnings && diff.warnings.length > 0)
+            ? '<div class="alert alert-warning mb-2" style="font-size:11.5px;"><div>⚠️</div><div>' + diff.warnings.slice(0, 6).map(escHtml).join('<br>') + (diff.warnings.length > 6 ? ('<br>…and ' + (diff.warnings.length - 6) + ' more warning(s)') : '') + '</div></div>'
+            : '';
+
+        function mkCheck(id, label, count, checked) {
+            return '<label class="checkbox-row" style="margin-bottom:4px;font-size:12px;">' +
+                '<input type="checkbox" id="' + id + '"' + (checked && count > 0 ? ' checked' : '') + (count === 0 ? ' disabled' : '') + '>' +
+                '<span><strong>' + escHtml(label) + '</strong> (' + count + ')</span>' +
+            '</label>';
+        }
+        function mkTable(headers, rowsHtml) {
+            if (!rowsHtml) return '';
+            return '<div class="table-wrap mb-2" style="max-height:135px;overflow:auto;border:1px solid var(--border);border-radius:6px;">' +
+                '<table class="data-table" style="font-size:11.5px;margin:0;"><thead><tr>' +
+                headers.map(function (h) { return '<th>' + escHtml(h) + '</th>'; }).join('') +
+                '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+        }
+
+        var szRows = diff.sizeChanges.slice(0, 80).map(function (c) {
+            return '<tr><td>' + escHtml(c.label) + '</td><td>' + escHtml(c.oldText) + '</td><td><strong>' + escHtml(c.newText) + '</strong></td></tr>';
+        }).join('');
+        var addMemRows = diff.addedMembers.slice(0, 80).map(function (c) {
+            return '<tr><td>' + escHtml(c.label) + '</td><td>' + escHtml(c.kind) + '</td><td>' + (c.kind === 'column' ? (c.dimXMm + '×' + c.dimZMm) : (c.widthMm + '×' + c.depthMm)) + ' mm</td></tr>';
+        }).join('');
+        var delMemRows = diff.deletedMembers.slice(0, 80).map(function (c) {
+            return '<tr><td>' + escHtml(c.label) + '</td><td>' + escHtml(c.kind) + '</td></tr>';
+        }).join('');
+        var loadRows = diff.newLoads.slice(0, 80).map(function (l) {
+            var vTxt = l.kind === 'JOINT' ? ('FX=' + l.fxKn + ' FY=' + l.fyKn + ' FZ=' + l.fzKn)
+                : ((l.kind === 'FLOOR' || l.kind === 'ONEWAY') ? (l.sign * l.valueKnM2 + ' kN/m²')
+                : (l.sign * l.valueKn + ' (' + l.dir + ')'));
+            return '<tr><td>LOAD ' + l.loadNum + ' (' + escHtml(l.bucket.toUpperCase()) + ')</td><td>' + escHtml(l.kind) + '</td><td>' + escHtml(l.label) + '</td><td><strong>' + escHtml(vTxt) + '</strong></td></tr>';
+        }).join('');
+
+        var body =
+            '<p style="margin:0 0 8px;font-size:12px;">Parsed <strong>' + escHtml(fileName) + '</strong>: ' +
+            diff.stats.stdNodes + ' nodes · ' + diff.stats.stdMembers + ' members · ' + diff.stats.stdPlates + ' plates.</p>' +
+            warnHtml +
+            (totalAny === 0
+                ? '<div class="alert alert-success"><div>✓</div><div>No differences found — this <code>.STD</code> file already matches your RCC2STD project.</div></div>'
+                : '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;">' +
+                    mkCheck('sync-chk-sizes', 'Size & BETA Changes', diff.sizeChanges.length, true) +
+                    mkCheck('sync-chk-addm', 'Added Columns / Beams', diff.addedMembers.length, true) +
+                    mkCheck('sync-chk-delm', 'Deleted Columns / Beams', diff.deletedMembers.length, false) +
+                    mkCheck('sync-chk-addp', 'Added Slabs', diff.addedPlates.length, true) +
+                    mkCheck('sync-chk-delp', 'Deleted Slabs', diff.deletedPlates.length, false) +
+                    mkCheck('sync-chk-loads', 'New Loads (DL / LL / WL)', diff.newLoads.length, true) +
+                  '</div>' +
+                  mkTable(['Member / Slab', 'Old', 'New'], szRows) +
+                  mkTable(['Added Member', 'Kind', 'Size'], addMemRows) +
+                  mkTable(['Deleted Member (unchecked by default)', 'Kind'], delMemRows) +
+                  mkTable(['Load Case', 'Type', 'Description', 'Value (SI)'], loadRows));
+
+        var buttons = [{ label: 'Close', cls: 'btn' }];
+        if (totalAny > 0) {
+            buttons.push({
+                label: 'Apply Selected Updates',
+                cls: 'btn btn-success',
+                onClick: function () {
+                    push3DUndoSnapshot('Sync from updated .STD (' + fileName + ')');
+                    var counts = StdSync.applyDiff(state.project, state.lastResult.model, diff, {
+                        sizes: Boolean($('sync-chk-sizes') && $('sync-chk-sizes').checked),
+                        addMem: Boolean($('sync-chk-addm') && $('sync-chk-addm').checked),
+                        delMem: Boolean($('sync-chk-delm') && $('sync-chk-delm').checked),
+                        addPl: Boolean($('sync-chk-addp') && $('sync-chk-addp').checked),
+                        delPl: Boolean($('sync-chk-delp') && $('sync-chk-delp').checked),
+                        loads: Boolean($('sync-chk-loads') && $('sync-chk-loads').checked)
+                    });
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    renderRemovedMembersList();
+                    renderRemovedPlatesList();
+                    renderCustomBeamsList();
+                    renderCustomPlatesList();
+                    renderDrawingsTabSummary();
+                    if (typeof _renderDeadLoadCalc === 'function') _renderDeadLoadCalc();
+                    if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
+                    if (typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
+                    if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+                    var msg = 'Synced from ' + fileName + ': ' + counts.sizes + ' size/BETA, +' + counts.addMem + '/−' + counts.delMem + ' members, +' + counts.addPl + '/−' + counts.delPl + ' slabs, ' + counts.loads + ' load(s). (Ctrl+Z to undo)';
+                    if ($('std-sync-status')) $('std-sync-status').textContent = msg;
+                    showToast(msg, 'success');
+                }
+            });
+        }
+        showModal('Review Updated .STD Sync Changes', body, buttons);
+    }
+
+    function handleImportUpdatedStdFile(file) {
+        if (!file || typeof StdSync === 'undefined') return;
+        ensureModelGenerated();
+        var reader = new FileReader();
+        reader.onload = function () {
+            try {
+                var parsed = StdSync.parseStd(String(reader.result || ''));
+                var curStdObj = StaadGenerator.generateStdText(state.project, state.lastResult.model, state.lastResult.validation);
+                var curStd = typeof curStdObj === 'string' ? curStdObj : curStdObj.text;
+                var diff = StdSync.computeDiff(state.project, state.lastResult.model, curStd, parsed);
+                openStdSyncReviewModal(file.name, diff);
+            } catch (err) {
+                showToast('Failed to parse .STD file: ' + err.message, 'error');
+            }
+        };
+        reader.readAsText(file);
+    }
+
+    function initDrawingsAndStdSyncUI() {
+        [['geom-x-prefix', 'xPrefix'], ['geom-z-prefix', 'zPrefix'], ['geom-x-labels', 'customXLabels'], ['geom-z-labels', 'customZLabels']].forEach(function (pair) {
+            var el = $(pair[0]);
+            if (!el) return;
+            el.addEventListener('input', function () {
+                state.project.geometry[pair[1]] = el.value;
+                updateGeometryUI();
+                ensureModelGenerated();
+                renderOverviewStats();
+            });
+        });
+        if ($('btn-dwg-sync-std')) $('btn-dwg-sync-std').onclick = function () { switchTab('save-load'); };
+        if ($('btn-dwg-open-3d')) $('btn-dwg-open-3d').onclick = function () { switchTab('preview-3d'); };
+        if ($('dwg-level-select')) $('dwg-level-select').onchange = renderDrawingPlanPreview;
+        if ($('dwg-unit')) $('dwg-unit').onchange = renderDrawingPlanPreview;
+        ['dwg-opt-beam-lbl', 'dwg-opt-sec-sp', 'dwg-opt-col-lbl', 'dwg-opt-slabs'].forEach(function (id) {
+            if ($(id)) $(id).onchange = renderDrawingPlanPreview;
+        });
+        if ($('btn-dwg-dl-one')) $('btn-dwg-dl-one').onclick = function () { exportDxfFile(false); };
+        if ($('btn-dwg-dl-all')) $('btn-dwg-dl-all').onclick = function () { exportDxfFile(true); };
+        var dz = $('std-sync-dropzone'), fi = $('std-sync-file-input');
+        if (dz && fi) {
+            dz.onclick = function () { fi.value = ''; fi.click(); };
+            dz.ondragover = function (e) { e.preventDefault(); dz.classList.add('dragover'); };
+            dz.ondragleave = function () { dz.classList.remove('dragover'); };
+            dz.ondrop = function (e) {
+                e.preventDefault(); dz.classList.remove('dragover');
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) handleImportUpdatedStdFile(e.dataTransfer.files[0]);
+            };
+            fi.onchange = function () { if (fi.files && fi.files[0]) handleImportUpdatedStdFile(fi.files[0]); };
+        }
+    }
+
     // Boot — restore autosaved session if present so refreshing never loses entered data
     document.addEventListener('DOMContentLoaded', function () {
         bindEvents();
+        initDrawingsAndStdSyncUI();
         var restored = loadPersistedState();
         _isRestoring = true;
         if (restored) {

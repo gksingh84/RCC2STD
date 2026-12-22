@@ -68,6 +68,8 @@
         selectedHighlight: null,
         selectedKeys: {}, // geomKey -> true (preserved across model regenerations!)
         selectedMap: {},  // geomKey -> entity snapshot
+        selectedNodeIds: {},
+        selectedNodeMap: {},
         hoverHighlight: null,
         lastModel: null,
         animPending: false
@@ -327,6 +329,9 @@
 
     function getBaseColorForObject(obj) {
         var ent = obj && obj.userData && obj.userData.entity;
+        if (ent && ent.type === 'Node' && ThreePreview.selectedNodeIds && ThreePreview.selectedNodeIds[ent.id]) {
+            return COLORS.highlight;
+        }
         if (ent && ent.type === 'Node' && ThreePreview.beamNodeIds && ThreePreview.beamNodeIds[ent.id]) {
             return 0xf59e0b;
         }
@@ -335,6 +340,9 @@
         }
         if (ent && ent.type === 'Node' && ThreePreview.pickedNodeIds && ThreePreview.pickedNodeIds[ent.id]) {
             return COLORS.highlight;
+        }
+        if (ent && ent.type === 'Node' && ThreePreview.state.interactionMode === 'select_node') {
+            return 0x334155;
         }
         if (ent && ent.geomKey && ThreePreview.selectedKeys[ent.geomKey]) {
             return COLORS.highlight;
@@ -394,9 +402,10 @@
         var isPickNodes = (mode === 'pick_nodes');
         var isPickBeam = (mode === 'pick_beam');
         var isMeasure = (mode === 'measure');
+        var isSelNode = (mode === 'select_node');
         var isInspect = (mode === 'inspect');
         var isMulti = (mode === 'multi');
-        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isPickBeam || isMeasure) ? 'Node' : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member')));
+        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isPickBeam || isMeasure || isSelNode) ? 'Node' : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member')));
         var hit = raycastPick(event, filter);
         var hitObj = hit ? hit.object : null;
         if (ThreePreview.hoverHighlight && ThreePreview.hoverHighlight.obj === hitObj) return;
@@ -450,9 +459,15 @@
                 var picked = ThreePreview.pickedNodeIds && ThreePreview.pickedNodeIds[ent.id];
                 var bPicked = ThreePreview.beamNodeIds && ThreePreview.beamNodeIds[ent.id];
                 var measured = ThreePreview.measureNodeIds && ThreePreview.measureNodeIds[ent.id];
-                var isNodeMode = (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
-                var scale = isNodeMode ? ((picked || bPicked || measured) ? 2.8 : 2.1) : ((measured || bPicked) ? 2.2 : 1.0);
+                var nSelected = ThreePreview.selectedNodeIds && ThreePreview.selectedNodeIds[ent.id];
+                var isSelNodeMode = (ThreePreview.state.interactionMode === 'select_node');
+                var isNodeMode = isSelNodeMode || (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
+                var scale = isNodeMode ? ((picked || bPicked || measured || nSelected) ? 3.2 : 2.4) : ((measured || bPicked || nSelected) ? 2.4 : 1.0);
                 obj.scale.set(scale, scale, scale);
+                if (obj.material) {
+                    obj.material.depthTest = !isNodeMode;
+                }
+                obj.renderOrder = isNodeMode ? 12 : 0;
             }
         });
         ThreePreview.render();
@@ -632,7 +647,40 @@
         var isPickNodesMode = (mode === 'pick_nodes');
         var isPickBeamMode = (mode === 'pick_beam');
         var isMeasureMode = (mode === 'measure');
-        var isMultiMode = (mode === 'multi') || Boolean(event && (event.ctrlKey || event.metaKey || event.shiftKey) && !isDeleteSlabMode && !isPickNodesMode && !isPickBeamMode && !isMeasureMode);
+        var isSelNodeMode = (mode === 'select_node');
+        var isMultiMode = (mode === 'multi') || Boolean(event && (event.ctrlKey || event.metaKey || event.shiftKey) && !isDeleteSlabMode && !isPickNodesMode && !isPickBeamMode && !isMeasureMode && !isSelNodeMode);
+
+        if (isSelNodeMode) {
+            clearHoverHighlight();
+            var snHit = raycastPick(event, 'Node');
+            if (snHit && snHit.object.userData && snHit.object.userData.entity) {
+                var snEnt = snHit.object.userData.entity;
+                if (!ThreePreview.selectedNodeIds) ThreePreview.selectedNodeIds = {};
+                if (!ThreePreview.selectedNodeMap) ThreePreview.selectedNodeMap = {};
+                if (event && (event.ctrlKey || event.metaKey)) {
+                    if (ThreePreview.selectedNodeIds[snEnt.id]) {
+                        delete ThreePreview.selectedNodeIds[snEnt.id];
+                        delete ThreePreview.selectedNodeMap[snEnt.id];
+                    } else {
+                        ThreePreview.selectedNodeIds[snEnt.id] = true;
+                        ThreePreview.selectedNodeMap[snEnt.id] = snEnt;
+                    }
+                } else {
+                    ThreePreview.selectedNodeIds = {};
+                    ThreePreview.selectedNodeMap = {};
+                    ThreePreview.selectedNodeIds[snEnt.id] = true;
+                    ThreePreview.selectedNodeMap[snEnt.id] = snEnt;
+                }
+                refreshAllSelectionColors();
+                if (ThreePreview.onSelectCallback) ThreePreview.onSelectCallback(snEnt);
+            } else {
+                ThreePreview.selectedNodeIds = {};
+                ThreePreview.selectedNodeMap = {};
+                refreshAllSelectionColors();
+                if (ThreePreview.onSelectCallback) ThreePreview.onSelectCallback(null);
+            }
+            return;
+        }
 
         if (isPickBeamMode) {
             clearHoverHighlight();
@@ -1197,9 +1245,16 @@
         return ThreePreview.getSelectedItems().filter(function (it) { return it.type === 'Plate'; });
     };
 
+    ThreePreview.getSelectedNodes = function () {
+        var map = ThreePreview.selectedNodeMap || {};
+        return Object.keys(map).map(function (k) { return map[k]; }).filter(Boolean);
+    };
+
     ThreePreview.clearSelection = function () {
         ThreePreview.selectedKeys = {};
         ThreePreview.selectedMap = {};
+        ThreePreview.selectedNodeIds = {};
+        ThreePreview.selectedNodeMap = {};
         ThreePreview.selectedHighlight = null;
         refreshAllSelectionColors();
         notifyMultiSelect();
@@ -1417,12 +1472,12 @@
     };
 
     ThreePreview.setInteractionMode = function (mode) {
-        var allowed = ['inspect', 'multi', 'delete', 'delete_slab', 'pick_nodes', 'pick_beam', 'measure'];
+        var allowed = ['inspect', 'multi', 'select_node', 'delete', 'delete_slab', 'pick_nodes', 'pick_beam', 'measure'];
         ThreePreview.state.interactionMode = allowed.indexOf(mode) !== -1 ? mode : 'inspect';
         clearHoverHighlight();
         if (ThreePreview.container) {
             ThreePreview.container.classList.toggle('delete-mode', ThreePreview.state.interactionMode === 'delete' || ThreePreview.state.interactionMode === 'delete_slab');
-            ThreePreview.container.classList.toggle('multi-mode', ThreePreview.state.interactionMode === 'multi' || ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
+            ThreePreview.container.classList.toggle('multi-mode', ThreePreview.state.interactionMode === 'multi' || ThreePreview.state.interactionMode === 'select_node' || ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
         }
         refreshAllSelectionColors();
     };

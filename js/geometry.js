@@ -145,8 +145,12 @@
         var xAxis = Geometry.computeAxisCoords(g.xMode, g.lengthX, g.intervalsX, g.customSpacingsX);
         var zAxis = Geometry.computeAxisCoords(g.zMode, g.lengthZ, g.intervalsZ, g.customSpacingsZ);
 
-        var xLabels = xAxis.coords.map(function (_, i) { return 'X' + (i + 1); });
-        var zLabels = zAxis.coords.map(function (_, i) { return 'Z' + (i + 1); });
+        var xPref = (g.xPrefix !== undefined && g.xPrefix !== null && String(g.xPrefix).trim() !== '') ? String(g.xPrefix).trim() : 'X';
+        var zPref = (g.zPrefix !== undefined && g.zPrefix !== null && String(g.zPrefix).trim() !== '') ? String(g.zPrefix).trim() : 'Z';
+        var custX = String(g.customXLabels || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        var custZ = String(g.customZLabels || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        var xLabels = xAxis.coords.map(function (_, i) { return (custX[i] !== undefined) ? custX[i] : (xPref + (i + 1)); });
+        var zLabels = zAxis.coords.map(function (_, i) { return (custZ[i] !== undefined) ? custZ[i] : (zPref + (i + 1)); });
 
         var bays = [];
         for (var ix = 0; ix < xAxis.coords.length - 1; ix++) {
