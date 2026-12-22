@@ -617,6 +617,8 @@
                                         <th style="width:88px;">Beams?</th>
                                         <th style="width:92px;">Slab?</th>
                                         <th style="width:118px;">Slab Thk (mm)</th>
+                                        <th style="width:108px;" title="Optional X grid range for partial floor, e.g. X1-X4. Leave blank for full grid.">X Grid Range</th>
+                                        <th style="width:108px;" title="Optional Z grid range for partial floor, e.g. Z1-Z3. Leave blank for full grid.">Z Grid Range</th>
                                         <th style="width:96px;">Action</th>
                                     </tr>
                                 </thead>
@@ -1023,6 +1025,25 @@
                                     </select>
                                 </div>
                             </div>
+                            <div id="level-sec-count-wrap" style="border-top:1px solid var(--border-light);padding-top:10px;margin-top:10px;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+                                    <strong style="font-size:12px;">Secondary Beams per Bay — By Floor &amp; Roof Level (Optional)</strong>
+                                    <span class="text-muted" style="font-size:11px;">Blank = use global default above</span>
+                                </div>
+                                <div class="table-wrap" style="max-height:190px;overflow:auto;">
+                                    <table class="data-table" id="level-sec-count-table" style="font-size:12px;">
+                                        <thead>
+                                            <tr>
+                                                <th>Level</th>
+                                                <th style="width:95px;">Type</th>
+                                                <th style="width:105px;">Elev (<span class="len-unit-label">m</span>)</th>
+                                                <th style="width:130px;">Sec. Beams / Bay</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+                            </div>
                             <div style="border-top:1px solid var(--border-light);padding-top:10px;margin-top:10px;">
                                 <label class="checkbox-row" style="margin-bottom:6px;">
                                     <input type="checkbox" id="opt-gen-groups" checked>
@@ -1319,7 +1340,7 @@
                             <h3>Apply Dead Load to STAAD.Pro as <code>LOAD 1</code></h3>
                             <label class="checkbox-row" style="margin:0;font-size:12.5px;font-weight:600;">
                                 <input type="checkbox" id="dl-apply-staad" checked>
-                                <span>Emit <code>LOAD 1</code> in .STD</span>
+                                <span>Apply <code>LOAD 1</code> in .STD</span>
                             </label>
                         </div>
                         <div class="card-body">
@@ -1395,17 +1416,17 @@
                         <div class="dl-kpi-card" style="border-left-color:#0284c7;">
                             <div class="dl-kpi-label" id="ll-kpi-ahu-lbl">A.H.U. Area LL</div>
                             <div class="dl-kpi-val" id="ll-kpi-ahu">—</div>
-                            <div class="dl-kpi-sub">Assign zone below to emit</div>
+                            <div class="dl-kpi-sub">Assign zone below to apply</div>
                         </div>
                         <div class="dl-kpi-card" style="border-left-color:#d97706;">
                             <div class="dl-kpi-label" id="ll-kpi-machine-lbl">Machine Room LL</div>
                             <div class="dl-kpi-val" id="ll-kpi-machine">—</div>
-                            <div class="dl-kpi-sub">Assign zone below to emit</div>
+                            <div class="dl-kpi-sub">Assign zone below to apply</div>
                         </div>
                         <div class="dl-kpi-card" style="border-left-color:#7c3aed;">
                             <div class="dl-kpi-label" id="ll-kpi-toilet-lbl">Toilet Area LL</div>
                             <div class="dl-kpi-val" id="ll-kpi-toilet">—</div>
-                            <div class="dl-kpi-sub">Assign zone below to emit</div>
+                            <div class="dl-kpi-sub">Assign zone below to apply</div>
                         </div>
                         <div class="dl-kpi-card" style="border-left-color:#16a34a;">
                             <div class="dl-kpi-label" id="ll-kpi-roof-lbl">Roof Slab LL</div>
@@ -1467,7 +1488,7 @@
                             <h3>Apply Live Load to STAAD.Pro as <code>LOAD 2</code></h3>
                             <label class="checkbox-row" style="margin:0;font-size:12.5px;font-weight:600;">
                                 <input type="checkbox" id="ll-apply-staad" checked>
-                                <span>Emit <code>LOAD 2</code> in .STD</span>
+                                <span>Apply <code>LOAD 2</code> in .STD</span>
                             </label>
                         </div>
                         <div class="card-body">
@@ -1530,7 +1551,7 @@
                             <h3>A. Wind Code Settings &amp; Generation Mode</h3>
                             <label class="checkbox-row" style="margin:0;font-weight:700;color:#1e40af;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:4px 10px;">
                                 <input type="checkbox" id="wl-enabled">
-                                <span>Emit Wind Load Cases in .STD</span>
+                                <span>Apply Wind Load Cases in .STD</span>
                             </label>
                         </div>
                         <div class="card-body">
@@ -1764,7 +1785,7 @@
                             <h3>A. Seismic Parameters &amp; Response Spectrum Settings</h3>
                             <label class="checkbox-row" style="margin:0;font-weight:600;color:#0f172a;">
                                 <input type="checkbox" id="eq-enabled">
-                                <span>Emit Seismic Reference Mass &amp; Spectrum Cases in .STD</span>
+                                <span>Apply Seismic Reference Mass &amp; Spectrum Cases in .STD</span>
                             </label>
                         </div>
                         <div class="card-body">
@@ -1879,7 +1900,7 @@
                                 <div style="border-left:1px solid var(--border-light);padding-left:16px;">
                                     <label class="checkbox-row">
                                         <input type="checkbox" id="eq-perform-analysis">
-                                        <span><strong>Emit <code>PERFORM ANALYSIS PRINT STATICS CHECK</code></strong> before <code>FINISH</code></span>
+                                        <span><strong>Apply <code>PERFORM ANALYSIS PRINT STATICS CHECK</code></strong> before <code>FINISH</code></span>
                                     </label>
                                     <span class="hint" style="display:block;padding-left:22px;margin-top:4px;">When unchecked, the <code>.STD</code> file ends cleanly at <code>FINISH</code> for review before running analysis.</span>
                                 </div>
@@ -1975,7 +1996,7 @@
                                 </label>
                                 <label class="checkbox-row" style="margin:0;font-weight:700;color:#1e40af;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:4px 10px;">
                                     <input type="checkbox" id="lc-emit" checked>
-                                    <span>Emit <code>LOAD COMB</code> in .STD</span>
+                                    <span>Apply <code>LOAD COMB</code> in .STD</span>
                                 </label>
                             </div>
                         </div>
@@ -2093,6 +2114,56 @@
                             <span class="hint">Labels auto-cap on very dense models to preserve responsiveness.</span>
                         </div>
 
+                        <div id="clip-view-panel" style="border-top:1px solid var(--border);padding-top:8px;">
+                            <h4>Clip View (Plan / Elev / Section)</h4>
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+                                <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="clip-enabled"><span>Enable Clip</span></label>
+                                <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="clip-show-box" checked><span>Show Box</span></label>
+                            </div>
+                            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-bottom:6px;">
+                                <button type="button" class="btn btn-sm active" id="clip-btn-full" style="padding:2px 4px;font-size:10.5px;" title="Show full unclipped model">Full</button>
+                                <button type="button" class="btn btn-sm" id="clip-btn-plan" style="padding:2px 4px;font-size:10.5px;" title="Horizontal Plan slice (Y) + Top view">Plan</button>
+                                <button type="button" class="btn btn-sm" id="clip-btn-elev" style="padding:2px 4px;font-size:10.5px;" title="Elevation slice (Z) + Front view">Elev</button>
+                                <button type="button" class="btn btn-sm" id="clip-btn-sec" style="padding:2px 4px;font-size:10.5px;" title="Cross-Section slice (X) + Side view">Sect.</button>
+                            </div>
+                            <div style="display:flex;flex-direction:column;gap:5px;font-size:11px;">
+                                <select id="clip-level-preset" style="width:100%;font-size:11px;padding:3px 5px;" title="Quick-isolate any structural level plan">
+                                    <option value="">Quick Level Plan Slice...</option>
+                                </select>
+                                <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:3px;align-items:center;">
+                                    <span style="font-weight:700;color:#b91c1c;width:14px;">X</span>
+                                    <input type="number" step="0.1" id="clip-x-min" title="X Min (Cross Section)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                    <input type="number" step="0.1" id="clip-x-max" title="X Max (Cross Section)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                </div>
+                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                                    <input type="range" id="clip-x-min-r" step="0.05" title="Slide X Min" style="width:100%;margin:0;">
+                                    <input type="range" id="clip-x-max-r" step="0.05" title="Slide X Max" style="width:100%;margin:0;">
+                                </div>
+                                <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:3px;align-items:center;">
+                                    <span style="font-weight:700;color:#15803d;width:14px;">Y</span>
+                                    <input type="number" step="0.1" id="clip-y-min" title="Y Min (Plan Elevation)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                    <input type="number" step="0.1" id="clip-y-max" title="Y Max (Plan Elevation)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                </div>
+                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                                    <input type="range" id="clip-y-min-r" step="0.05" title="Slide Y Min" style="width:100%;margin:0;">
+                                    <input type="range" id="clip-y-max-r" step="0.05" title="Slide Y Max" style="width:100%;margin:0;">
+                                </div>
+                                <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:3px;align-items:center;">
+                                    <span style="font-weight:700;color:#1d4ed8;width:14px;">Z</span>
+                                    <input type="number" step="0.1" id="clip-z-min" title="Z Min (Elevation)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                    <input type="number" step="0.1" id="clip-z-max" title="Z Max (Elevation)" style="width:100%;padding:2px 4px;font-size:11px;">
+                                </div>
+                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                                    <input type="range" id="clip-z-min-r" step="0.05" title="Slide Z Min" style="width:100%;margin:0;">
+                                    <input type="range" id="clip-z-max-r" step="0.05" title="Slide Z Max" style="width:100%;margin:0;">
+                                </div>
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+                                    <span class="text-muted" style="font-size:10.5px;">Units: <strong id="clip-unit-label">m</strong></span>
+                                    <button type="button" class="btn btn-sm" id="clip-btn-reset" style="padding:2px 8px;font-size:10.5px;">Reset Box</button>
+                                </div>
+                            </div>
+                        </div>
+
                         <div id="selection-panel" style="display:none;">
                             <h4>Selection &amp; Orientation (<span id="selected-members-count">0</span>)</h4>
                             <div id="multi-select-summary" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">No members selected. Use <strong>Multi-Select</strong> or Ctrl+Click.</div>
@@ -2121,10 +2192,21 @@
                                 <button class="btn btn-sm" id="btn-reset-sel-beta" disabled style="flex:1;">Reset Angle</button>
                                 <button class="btn btn-sm btn-danger" id="btn-remove-selected" disabled style="flex:1;">Remove (<span id="btn-remove-sel-cnt">0</span>)</button>
                             </div>
-                            <button class="btn btn-sm btn-success" id="btn-apply-load-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Apply Load (DL / LL) to Selected...</button>
+                            <button class="btn btn-sm btn-success" id="btn-apply-load-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Apply Load (DL / LL / WL) to Selected...</button>
                             <button class="btn btn-sm btn-primary" id="btn-add-zone-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Add Beams / Slab Between Selected Cols</button>
                             <button class="btn btn-sm" id="btn-flip-sec-dir" disabled style="width:100%;margin-bottom:5px;">⇄ Flip Sec. Beam X ↔ Z (+ Slab)</button>
-                            <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;margin-bottom:6px;">+ Add Sec. Beam Between Beams...</button>
+                            <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;margin-bottom:5px;">+ Add Sec. Beam Between Beams...</button>
+                            <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;margin-bottom:5px;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
+                            <button class="btn btn-sm" id="btn-copy-paste-level" disabled style="width:100%;margin-bottom:6px;" title="Copy &amp; paste selected beams/slabs to another level by distance or base/destination node">⧉ Copy / Paste to Level...</button>
+                            <div style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px;margin-bottom:6px;">
+                                <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Shift Selected Cols / Beams (<span id="ent-shift-unit">m</span>)</div>
+                                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:4px;">
+                                    <input type="number" id="input-ent-dx" step="0.1" value="0" placeholder="ΔX" title="Shift along X" style="width:100%;padding:3px 5px;font-size:12px;" disabled>
+                                    <input type="number" id="input-ent-dy" step="0.1" value="0" placeholder="ΔY" title="Shift along Y (elevation)" style="width:100%;padding:3px 5px;font-size:12px;" disabled>
+                                    <input type="number" id="input-ent-dz" step="0.1" value="0" placeholder="ΔZ" title="Shift along Z" style="width:100%;padding:3px 5px;font-size:12px;" disabled>
+                                </div>
+                                <button class="btn btn-sm btn-primary" id="btn-shift-entities" disabled style="width:100%;padding:3px 6px;font-size:11.5px;">Move Selected (ΔX, ΔY, ΔZ)</button>
+                            </div>
                             <div style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px;">
                                 <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Move / Shift Secondary Beam (<span id="sec-shift-unit">m</span>)</div>
                                 <div style="display:flex;gap:5px;margin-bottom:4px;">
@@ -2255,7 +2337,7 @@
                             <button type="button" class="btn btn-sm" id="btn-cd-load-ref">Load M25 / Fe500 Defaults</button>
                             <label class="checkbox-row" style="margin:0;font-weight:700;color:#1e40af;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:4px 10px;">
                                 <input type="checkbox" id="cd-enabled">
-                                <span>Emit Concrete Design Block</span>
+                                <span>Apply Concrete Design Block</span>
                             </label>
                         </div>
                     </div>

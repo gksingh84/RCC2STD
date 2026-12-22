@@ -47,8 +47,22 @@
             phi: Math.PI * 0.34
         },
         bounds: null,
+        clip: {
+            enabled: false,
+            showBox: true,
+            xMin: 0, xMax: 1,
+            yMin: 0, yMax: 1,
+            zMin: 0, zMax: 1,
+            baseMinX: 0, baseMaxX: 1,
+            baseMinY: 0, baseMaxY: 1,
+            baseMinZ: 0, baseMaxZ: 1,
+            _planes: null,
+            _activeOnMats: false
+        },
+        onClipBoundsChange: null,
         pointer: { down: false, btn: 0, lastX: 0, lastY: 0, moved: false },
         onSelectCallback: null,
+        onDoubleClickCallback: null,
         onMultiSelectCallback: null,
         onDeleteCallback: null,
         selectedHighlight: null,
@@ -70,7 +84,7 @@
         support_custom: 0xf97316,
         grid: 0x94a3b8,
         level: 0x64748b,
-        highlight: 0xfacc15
+        highlight: 0x027502
     };
 
     function disposeGroup(group) {
@@ -125,6 +139,7 @@
             var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
             renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
             renderer.setSize(width, height);
+            renderer.localClippingEnabled = true;
             containerEl.insertBefore(renderer.domElement, labelLayerEl);
             ThreePreview.renderer = renderer;
         } catch (err) {
@@ -145,7 +160,7 @@
         scene.add(dir2);
 
         // Groups
-        ['grid', 'levels', 'slabs', 'columns', 'main_beams', 'sec_beams', 'add_beams', 'supports', 'nodes', 'axes', 'measure', 'beam_pick', 'wind'].forEach(function (k) {
+        ['grid', 'levels', 'slabs', 'columns', 'main_beams', 'sec_beams', 'add_beams', 'supports', 'nodes', 'axes', 'measure', 'beam_pick', 'wind', 'clip_box'].forEach(function (k) {
             var g = new THREE.Group();
             ThreePreview.groups[k] = g;
             scene.add(g);
@@ -202,6 +217,14 @@
             ThreePreview.pointer.down = false;
             if (wasClick) {
                 pickEntity(e);
+            }
+        });
+
+        dom.addEventListener('dblclick', function (e) {
+            if (!ThreePreview.onDoubleClickCallback) return;
+            var dHit = raycastPick(e, 'Member');
+            if (dHit && dHit.object && dHit.object.userData && dHit.object.userData.entity) {
+                ThreePreview.onDoubleClickCallback(dHit.object.userData.entity, e);
             }
         });
 
@@ -355,6 +378,7 @@
             if (!h.object.visible || !h.object.parent.visible) return false;
             var ent = h.object.userData && h.object.userData.entity;
             if (!ent) return false;
+            if (!isPointInClip(h.point, 0.05)) return false;
             if (filterType === true || filterType === 'Member') return ent.type === 'Member';
             if (filterType === 'MemberOrPlate') return ent.type === 'Member' || ent.type === 'Plate';
             if (filterType === 'Plate') return ent.type === 'Plate';
@@ -717,6 +741,7 @@
         var frag = document.createDocumentFragment();
 
         function projectLabel(pt, text, cls) {
+            if (cls !== 'measure-lbl' && cls.indexOf('axis-') === -1 && !isPointInClip(pt, 0.08)) return;
             var v = new THREE.Vector3(pt.x, pt.y, pt.z);
             v.project(cam);
             if (v.z < -1 || v.z > 1) return;
@@ -1110,9 +1135,11 @@
             var dot = new THREE.Mesh(nodeGeom, nodeMat.clone());
             dot.position.set(np.x, np.y, np.z);
             dot.userData.origColor = 0xe2e8f0;
+            var nodeToM = (project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
             dot.userData.entity = {
                 type: 'Node',
                 id: n.id,
+                nodeKey: Geometry.coordKey(n.x * nodeToM, n.y * nodeToM, n.z * nodeToM, 4),
                 coords: n.x + ', ' + n.y + ', ' + n.z + ' ' + Geometry.unitShort(project.lengthUnit),
                 grid: n.gridLabel || '—',
                 level: n.levelName || '—',
@@ -1145,6 +1172,8 @@
 
         rebuildMeasureVisual();
         ThreePreview.rebuildWindVisual();
+        ThreePreview.syncClipBounds();
+        ThreePreview.applyClipPlanes(true);
         ThreePreview.applyVisibility();
         if (!preserveCamera) {
             ThreePreview.setView('iso');
@@ -1403,6 +1432,138 @@
         if (ThreePreview.lastModel) {
             ThreePreview.updateModel(ThreePreview.lastModel.project, ThreePreview.lastModel.result, true);
         }
+    };
+
+    // Tekla-style 3D Clip Box (hardware GPU clipping planes across X, Y, Z)
+    var CLIP_TARGET_GROUPS = ['columns', 'main_beams', 'sec_beams', 'add_beams', 'slabs', 'supports', 'nodes', 'grid', 'levels'];
+
+    function isPointInClip(pt, eps) {
+        var c = ThreePreview.clip;
+        if (!c || !c.enabled || !pt) return true;
+        var e = eps || 0;
+        return pt.x >= c.xMin - e && pt.x <= c.xMax + e &&
+               pt.y >= c.yMin - e && pt.y <= c.yMax + e &&
+               pt.z >= c.zMin - e && pt.z <= c.zMax + e;
+    }
+
+    function ensureClipPlanes() {
+        var c = ThreePreview.clip;
+        if (!c._planes) {
+            c._planes = [
+                new THREE.Plane(new THREE.Vector3(1, 0, 0), 0),
+                new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0),
+                new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+                new THREE.Plane(new THREE.Vector3(0, -1, 0), 0),
+                new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+                new THREE.Plane(new THREE.Vector3(0, 0, -1), 0)
+            ];
+        }
+        return c._planes;
+    }
+
+    function rebuildClipBoxVisual() {
+        var g = ThreePreview.groups.clip_box;
+        if (!g) return;
+        disposeGroup(g);
+        var c = ThreePreview.clip;
+        if (!c.enabled || !c.showBox) return;
+        var dx = Math.max(0.05, c.xMax - c.xMin);
+        var dy = Math.max(0.05, c.yMax - c.yMin);
+        var dz = Math.max(0.05, c.zMax - c.zMin);
+        var bg = new THREE.BoxGeometry(dx, dy, dz);
+        var eg = new THREE.EdgesGeometry(bg);
+        bg.dispose();
+        var em = new THREE.LineBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.85, depthTest: true });
+        var box = new THREE.LineSegments(eg, em);
+        box.position.set((c.xMin + c.xMax) * 0.5, (c.yMin + c.yMax) * 0.5, (c.zMin + c.zMax) * 0.5);
+        g.add(box);
+    }
+
+    ThreePreview.syncClipBounds = function () {
+        var b = ThreePreview.bounds;
+        var c = ThreePreview.clip;
+        if (!b) return;
+        var padXZ = 0.6, padY = 0.4;
+        var nMinX = b.minX - padXZ, nMaxX = b.maxX + padXZ;
+        var nMinY = b.minY - padY,  nMaxY = b.maxY + padY;
+        var nMinZ = b.minZ - padXZ, nMaxZ = b.maxZ + padXZ;
+        var boundsChanged = (Math.abs(c.baseMinX - nMinX) > 0.01 || Math.abs(c.baseMaxX - nMaxX) > 0.01 ||
+                             Math.abs(c.baseMinY - nMinY) > 0.01 || Math.abs(c.baseMaxY - nMaxY) > 0.01 ||
+                             Math.abs(c.baseMinZ - nMinZ) > 0.01 || Math.abs(c.baseMaxZ - nMaxZ) > 0.01);
+        c.baseMinX = nMinX; c.baseMaxX = nMaxX;
+        c.baseMinY = nMinY; c.baseMaxY = nMaxY;
+        c.baseMinZ = nMinZ; c.baseMaxZ = nMaxZ;
+        if (!c.enabled || (c.xMax <= c.xMin) || boundsChanged && !c._userAdjusted) {
+            c.xMin = nMinX; c.xMax = nMaxX;
+            c.yMin = nMinY; c.yMax = nMaxY;
+            c.zMin = nMinZ; c.zMax = nMaxZ;
+        } else {
+            c.xMin = Math.max(nMinX, Math.min(nMaxX - 0.1, c.xMin));
+            c.xMax = Math.max(c.xMin + 0.1, Math.min(nMaxX, c.xMax));
+            c.yMin = Math.max(nMinY, Math.min(nMaxY - 0.1, c.yMin));
+            c.yMax = Math.max(c.yMin + 0.1, Math.min(nMaxY, c.yMax));
+            c.zMin = Math.max(nMinZ, Math.min(nMaxZ - 0.1, c.zMin));
+            c.zMax = Math.max(c.zMin + 0.1, Math.min(nMaxZ, c.zMax));
+        }
+        if (ThreePreview.onClipBoundsChange) ThreePreview.onClipBoundsChange(c);
+    };
+
+    ThreePreview.applyClipPlanes = function (forceMatRefresh) {
+        var c = ThreePreview.clip;
+        var planes = ensureClipPlanes();
+        planes[0].constant = -c.xMin;
+        planes[1].constant =  c.xMax;
+        planes[2].constant = -c.yMin;
+        planes[3].constant =  c.yMax;
+        planes[4].constant = -c.zMin;
+        planes[5].constant =  c.zMax;
+
+        var activeList = c.enabled ? planes : [];
+        var toggled = (c._activeOnMats !== c.enabled) || Boolean(forceMatRefresh);
+        if (toggled) {
+            c._activeOnMats = c.enabled;
+            var seen = typeof Set !== 'undefined' ? new Set() : null;
+            CLIP_TARGET_GROUPS.forEach(function (gk) {
+                var grp = ThreePreview.groups[gk];
+                if (!grp) return;
+                grp.traverse(function (obj) {
+                    if (!obj.material) return;
+                    var mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                    mats.forEach(function (m) {
+                        if (!m) return;
+                        if (seen) { if (seen.has(m)) return; seen.add(m); }
+                        m.clippingPlanes = activeList;
+                        m.needsUpdate = true;
+                    });
+                });
+            });
+        }
+        rebuildClipBoxVisual();
+        ThreePreview.render();
+    };
+
+    ThreePreview.setClip = function (patch, userAdjusted) {
+        var c = ThreePreview.clip;
+        if (patch && typeof patch === 'object') {
+            Object.keys(patch).forEach(function (k) {
+                if (k !== '_planes' && k !== '_activeOnMats') c[k] = patch[k];
+            });
+        }
+        if (userAdjusted !== undefined) c._userAdjusted = userAdjusted;
+        if (c.xMin > c.xMax - 0.1) c.xMax = c.xMin + 0.1;
+        if (c.yMin > c.yMax - 0.1) c.yMax = c.yMin + 0.1;
+        if (c.zMin > c.zMax - 0.1) c.zMax = c.zMin + 0.1;
+        ThreePreview.applyClipPlanes(false);
+    };
+
+    ThreePreview.resetClip = function (keepEnabled) {
+        var c = ThreePreview.clip;
+        c.enabled = Boolean(keepEnabled);
+        c._userAdjusted = false;
+        c.xMin = c.baseMinX; c.xMax = c.baseMaxX;
+        c.yMin = c.baseMinY; c.yMax = c.baseMaxY;
+        c.zMin = c.baseMinZ; c.zMax = c.baseMaxZ;
+        ThreePreview.applyClipPlanes(false);
     };
 
     ThreePreview.setView = function (view) {

@@ -213,6 +213,7 @@
             ensureModelGenerated();
             var ok = ThreePreview.init($('three-container'), $('three-labels'), renderEntityInspector, removeMemberEntity, updateMultiSelectUI, removePlateEntity, updatePickedNodesUI, updateMeasureUI, updatePickedBeamNodesUI);
             if (ok) {
+                ThreePreview.onDoubleClickCallback = openMemberRightClickCard;
                 ThreePreview.resize();
                 ThreePreview.updateModel(state.project, state.lastResult, false);
                 if (typeof window.__syncWind3D === 'function') {
@@ -380,6 +381,7 @@
         $('opt-beam-arrangement').classList.toggle('missing-field', !p.options.beamArrangement);
         $('beam-arrangement-note').textContent = p.options.beamArrangementNote || '';
         $('opt-sec-count').value = p.options.secondaryCountPerBay !== undefined ? p.options.secondaryCountPerBay : 1;
+        renderLevelSecCountTable();
         $('opt-split-main-at-sec').value = (p.options.splitMainAtSecondary === false) ? 'no' : 'yes';
         if ($('opt-gen-groups')) $('opt-gen-groups').checked = (p.options.generateGroups !== false);
         if ($('opt-release-sec-beams')) {
@@ -1101,12 +1103,18 @@
                     optHtml('false', 'Optional', String(Boolean(lv.mandatory))) +
                 '</select></td>' +
                 '<td style="text-align:center;"><input type="checkbox" data-act="hasBeams" data-idx="' + idx + '"' + (lv.hasBeams ? ' checked' : '') + '></td>' +
-                '<td style="text-align:center;">' + (lv.category === 'plinth'
-                    ? '<span class="tag tag-slate" title="Slabs are never modelled at Plinth level">No Slab</span>'
+                '<td style="text-align:center;">' + (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
+                    ? '<span class="tag tag-slate" title="Slabs are never modelled at Plinth or Tie Beam levels">No Slab</span>'
                     : '<input type="checkbox" data-act="hasSlab" data-idx="' + idx + '"' + (lv.hasSlab ? ' checked' : '') + '>') + '</td>' +
-                '<td>' + (lv.category === 'plinth' || lv.category === 'founding'
+                '<td>' + (lv.category === 'plinth' || lv.category === 'founding' || lv.category === 'tie_below' || lv.category === 'tie_above'
                     ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
                     : '<input type="number" min="1" step="1" data-act="slabThicknessMm" data-idx="' + idx + '" value="' + valOrEmpty(lv.slabThicknessMm) + '" placeholder="Default" title="Optional override for this level (leave blank to use Member Properties default)">') + '</td>' +
+                '<td>' + (lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
+                    ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
+                    : '<input type="text" data-act="xRange" data-idx="' + idx + '" value="' + escHtml(lv.xRange || '') + '" placeholder="All (e.g. X1-X4)" title="Optional X grid range for partial floor. Blank = full grid." style="font-size:11.5px;">') + '</td>' +
+                '<td>' + (lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
+                    ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
+                    : '<input type="text" data-act="zRange" data-idx="' + idx + '" value="' + escHtml(lv.zRange || '') + '" placeholder="All (e.g. Z1-Z3)" title="Optional Z grid range for partial floor. Blank = full grid." style="font-size:11.5px;">') + '</td>' +
                 '<td style="white-space:nowrap;">' +
                     '<button class="btn btn-sm" data-act="dup" data-idx="' + idx + '" title="Duplicate level" style="margin-right:3px;padding:2px 6px;">⧉</button>' +
                     '<button class="btn btn-sm btn-danger" data-act="del" data-idx="' + idx + '" title="Delete level" style="padding:2px 7px;">✕</button>' +
@@ -1149,12 +1157,15 @@
             el.addEventListener(evt, function () {
                 var lv = state.project.levels[idx];
                 if (act === 'enabled' || act === 'hasBeams') lv[act] = el.checked;
-                else if (act === 'hasSlab') lv.hasSlab = (lv.category === 'plinth') ? false : el.checked;
+                else if (act === 'hasSlab') lv.hasSlab = (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') ? false : el.checked;
                 else if (act === 'slabThicknessMm') lv.slabThicknessMm = (el.value === '' ? null : Number(el.value));
+                else if (act === 'xRange' || act === 'zRange') lv[act] = el.value.trim();
                 else if (act === 'category') {
                     lv.category = el.value;
-                    if (lv.category === 'plinth') {
+                    if (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') {
                         lv.hasSlab = false;
+                        lv.xRange = '';
+                        lv.zRange = '';
                         renderLevelsTable();
                         ensureModelGenerated();
                         renderOverviewStats();
@@ -1178,6 +1189,46 @@
         });
 
         renderElevationSvg();
+        if (typeof renderLevelSecCountTable === 'function') renderLevelSecCountTable();
+    }
+
+    function renderLevelSecCountTable() {
+        var tbody = document.querySelector('#level-sec-count-table tbody');
+        if (!tbody) return;
+        var p = state.project;
+        if (!p.options) p.options = {};
+        if (!p.options.levelSecCountOverrides || typeof p.options.levelSecCountOverrides !== 'object') {
+            p.options.levelSecCountOverrides = {};
+        }
+        var ovs = p.options.levelSecCountOverrides;
+        var defCnt = (p.options.secondaryCountPerBay !== undefined && p.options.secondaryCountPerBay !== '') ? p.options.secondaryCountPerBay : 1;
+        var eligible = (p.levels || []).filter(function (l) {
+            return l && l.enabled && l.hasBeams && l.category !== 'founding' && l.category !== 'tie_below' && l.category !== 'tie_above' && l.category !== 'plinth';
+        });
+        if (eligible.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-muted">No active Floor or Roof levels with beams yet.</td></tr>';
+            return;
+        }
+        var catLbl = { floor: 'Floor', roof: 'Roof', additional: 'Additional' };
+        tbody.innerHTML = eligible.map(function (lv) {
+            var curOv = (ovs[lv.id] !== undefined && ovs[lv.id] !== null && ovs[lv.id] !== '') ? ovs[lv.id] : '';
+            var elevStr = (lv.elevation === null || lv.elevation === '' || lv.elevation === undefined) ? '—' : lv.elevation;
+            return '<tr>' +
+                '<td><strong>' + escHtml(lv.name) + '</strong></td>' +
+                '<td><span class="tag ' + (lv.category === 'roof' ? 'tag-amber' : 'tag-blue') + '">' + escHtml(catLbl[lv.category] || lv.category) + '</span></td>' +
+                '<td>' + escHtml(elevStr) + '</td>' +
+                '<td><input type="number" step="1" min="0" max="10" data-lsc-id="' + escHtml(lv.id) + '" value="' + escHtml(curOv) + '" placeholder="Default (' + defCnt + ')" style="width:100%;padding:3px 6px;font-size:12px;"></td>' +
+            '</tr>';
+        }).join('');
+        tbody.querySelectorAll('input[data-lsc-id]').forEach(function (inp) {
+            inp.addEventListener('input', function () {
+                var lid = inp.getAttribute('data-lsc-id');
+                if (inp.value === '') delete p.options.levelSecCountOverrides[lid];
+                else p.options.levelSecCountOverrides[lid] = Math.max(0, Math.min(10, parseInt(inp.value, 10) || 0));
+                ensureModelGenerated();
+                renderOverviewStats();
+            });
+        });
     }
 
     function optHtml(val, label, current) {
@@ -1689,7 +1740,7 @@
             return;
         }
         if (panel) panel.style.display = '';
-        var internalKeys = ['geomKey', 'bayKey', 'customSlabId', 'secRole', 'secId', 'secPos', 'secStart', 'secEnd', 'dimXMm', 'dimZMm', 'widthMm', 'depthMm', 'thicknessMm', 'hasSizeOverride'];
+        var internalKeys = ['geomKey', 'nodeKey', 'bayKey', 'customSlabId', 'secRole', 'secId', 'secPos', 'secStart', 'secEnd', 'dimXMm', 'dimZMm', 'widthMm', 'depthMm', 'thicknessMm', 'hasSizeOverride'];
         var rows = Object.keys(entity)
             .filter(function (k) { return internalKeys.indexOf(k) === -1; })
             .map(function (k) {
@@ -1713,12 +1764,13 @@
             ? '<button class="btn btn-sm btn-primary mt-1" id="btn-inspector-flip-sec" style="width:100%;">⇄ Flip Direction (' + escHtml(entity.direction) + ' → ' + (entity.direction === 'X' ? 'Z' : 'X') + ') + Slab</button>' +
               '<button class="btn btn-sm mt-1" id="btn-inspector-add-sec" style="width:100%;">+ Add Sec. Beam Between Beams...</button>'
             : '';
-        var canApplyLoadEnt = Boolean((entity.type === 'Member' && entity.kind !== 'column' && entity.geomKey) || (entity.type === 'Plate' && entity.geomKey));
+        var canApplyLoadEnt = Boolean((entity.type === 'Member' && entity.geomKey) || (entity.type === 'Plate' && entity.geomKey) || (entity.type === 'Node' && entity.nodeKey));
         var applyLoadBtnHtml = canApplyLoadEnt
-            ? '<button type="button" class="btn btn-sm btn-success mt-1" id="btn-inspector-apply-load" style="width:100%;">+ Apply Dead / Live Load...</button>'
+            ? '<button type="button" class="btn btn-sm btn-success mt-1" id="btn-inspector-apply-load" style="width:100%;">' + (entity.type === 'Node' ? '+ Apply Nodal Load (JOINT LOAD)...' : '+ Apply Load (DL / LL / WL)...') + '</button>'
             : '';
 
         var sizeEditHtml = '';
+        var colHeightHtml = '';
         var allSelected = (ThreePreview.initialized && ThreePreview.getSelectedItems) ? ThreePreview.getSelectedItems() : [];
         if (entity.type === 'Member' && entity.geomKey) {
             var isCol = (entity.kind === 'column');
@@ -1743,6 +1795,23 @@
                     (sameSel.length > 1 ? '<button type="button" class="btn btn-sm" id="btn-insp-apply-size-multi" style="flex:1;">Apply to ' + sameSel.length + '</button>' : '') +
                 '</div>' +
             '</div>';
+            if (isCol && state.lastResult && state.lastResult.model) {
+                var cMod = state.lastResult.model;
+                var cMem = (cMod.members || []).find(function (m) { return m.geomKey === entity.geomKey; });
+                var cToM = (state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+                var curHM = cMem && cMod.nodeById[cMem.n1] && cMod.nodeById[cMem.n2]
+                    ? Geometry.round(Math.abs(cMod.nodeById[cMem.n2].y - cMod.nodeById[cMem.n1].y) * cToM, 3)
+                    : 3.0;
+                colHeightHtml = '<div style="margin-top:6px;padding:6px;background:var(--bg-subtle,#f8fafc);border:1px solid var(--border);border-radius:6px;">' +
+                    '<div style="font-size:11px;font-weight:600;margin-bottom:4px;">Change Column Height (m)</div>' +
+                    '<div style="display:flex;gap:5px;">' +
+                        '<input type="number" min="0.1" step="0.1" id="insp-col-h-m" value="' + curHM + '" style="flex:1;padding:3px 5px;font-size:12px;" title="New height in meters (bottom node stays fixed)">' +
+                        '<button type="button" class="btn btn-sm btn-primary" id="btn-insp-apply-col-h">Apply</button>' +
+                        (sameSel.length > 1 ? '<button type="button" class="btn btn-sm" id="btn-insp-apply-col-h-multi">All ' + sameSel.length + '</button>' : '') +
+                    '</div>' +
+                    '<div style="font-size:10px;color:var(--text-muted);margin-top:3px;">Keeps bottom node fixed &amp; adjusts top elevation.</div>' +
+                '</div>';
+            }
         } else if (entity.type === 'Plate' && entity.geomKey) {
             var selPlates = allSelected.filter(function (x) { return x.type === 'Plate' && x.geomKey; });
             var curThk = entity.thicknessMm || 150;
@@ -1764,9 +1833,26 @@
             : ((entity.type === 'Plate' && entity.geomKey)
                 ? '<button class="btn btn-sm btn-danger mt-1" id="btn-inspector-remove-plate" style="width:100%;">Remove This Slab Plate from 3D &amp; STAAD</button>'
                 : '');
-        box.innerHTML = '<table class="data-table">' + rows + '</table>' + sizeEditHtml + exactShiftHtml + flipBtnHtml + applyLoadBtnHtml + removeBtnHtml;
+        box.innerHTML = '<table class="data-table">' + rows + '</table>' + sizeEditHtml + colHeightHtml + exactShiftHtml + flipBtnHtml + applyLoadBtnHtml + removeBtnHtml;
+        if (entity.type === 'Member' && entity.kind === 'column' && $('btn-insp-apply-col-h')) {
+            var bindColH = function (targets) {
+                var hM = Number($('insp-col-h-m').value);
+                if (!(hM > 0.05)) { showToast('Enter a valid height in meters (> 0.05 m).', 'warning'); return; }
+                applyColumnHeightMeters(targets, hM);
+            };
+            $('btn-insp-apply-col-h').onclick = function () { bindColH([entity]); };
+            if ($('btn-insp-apply-col-h-multi')) {
+                $('btn-insp-apply-col-h-multi').onclick = function () {
+                    var cols = ThreePreview.getSelectedItems().filter(function (x) { return x.type === 'Member' && x.kind === 'column' && x.geomKey; });
+                    bindColH(cols.length ? cols : [entity]);
+                };
+            }
+        }
         if (canApplyLoadEnt && $('btn-inspector-apply-load')) {
-            $('btn-inspector-apply-load').onclick = function () { openApplyLoadModal([entity]); };
+            $('btn-inspector-apply-load').onclick = function () {
+                if (entity.type === 'Node') openApplyNodeLoadModal([entity]);
+                else openApplyLoadModal([entity]);
+            };
         }
         if (entity.type === 'Member' && entity.geomKey) {
             var isColEnt = (entity.kind === 'column');
@@ -1833,6 +1919,7 @@
             excludedPlateItems: JSON.parse(JSON.stringify(Array.isArray(opts.excludedPlateItems) ? opts.excludedPlateItems : [])),
             customPlates: JSON.parse(JSON.stringify(Array.isArray(opts.customPlates) ? opts.customPlates : [])),
             customNodeBeams: JSON.parse(JSON.stringify(Array.isArray(opts.customNodeBeams) ? opts.customNodeBeams : [])),
+            mergedBeamItems: JSON.parse(JSON.stringify(Array.isArray(opts.mergedBeamItems) ? opts.mergedBeamItems : [])),
             memberBetaOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberBetaOverrides) ? opts.memberBetaOverrides : [])),
             memberSizeOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberSizeOverrides) ? opts.memberSizeOverrides : [])),
             plateThicknessOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.plateThicknessOverrides) ? opts.plateThicknessOverrides : [])),
@@ -1840,7 +1927,8 @@
             baySecOverrides: JSON.parse(JSON.stringify((opts.baySecOverrides && typeof opts.baySecOverrides === 'object') ? opts.baySecOverrides : {})),
             raisedZones: JSON.parse(JSON.stringify(Array.isArray(opts.raisedZones) ? opts.raisedZones : [])),
             deadItems: JSON.parse(JSON.stringify((state.project.loadings && state.project.loadings.dead && Array.isArray(state.project.loadings.dead.items)) ? state.project.loadings.dead.items : [])),
-            liveItems: JSON.parse(JSON.stringify((state.project.loadings && state.project.loadings.live && Array.isArray(state.project.loadings.live.items)) ? state.project.loadings.live.items : []))
+            liveItems: JSON.parse(JSON.stringify((state.project.loadings && state.project.loadings.live && Array.isArray(state.project.loadings.live.items)) ? state.project.loadings.live.items : [])),
+            windItems: JSON.parse(JSON.stringify((state.project.loadings && state.project.loadings.wind && Array.isArray(state.project.loadings.wind.items)) ? state.project.loadings.wind.items : []))
         };
     }
 
@@ -1887,6 +1975,7 @@
         state.project.options.excludedPlateItems = snap.data.excludedPlateItems || [];
         state.project.options.customPlates = snap.data.customPlates || [];
         state.project.options.customNodeBeams = snap.data.customNodeBeams || [];
+        state.project.options.mergedBeamItems = snap.data.mergedBeamItems || [];
         state.project.options.memberBetaOverrides = snap.data.memberBetaOverrides;
         state.project.options.memberSizeOverrides = snap.data.memberSizeOverrides || [];
         state.project.options.plateThicknessOverrides = snap.data.plateThicknessOverrides || [];
@@ -1903,6 +1992,10 @@
         if (state.project.loadings && Array.isArray(snap.data.liveItems)) {
             if (!state.project.loadings.live) state.project.loadings.live = { enabled: false, items: [] };
             state.project.loadings.live.items = snap.data.liveItems;
+        }
+        if (state.project.loadings && Array.isArray(snap.data.windItems)) {
+            if (!state.project.loadings.wind) state.project.loadings.wind = { enabled: false, items: [] };
+            state.project.loadings.wind.items = snap.data.windItems;
         }
         if (typeof _renderDeadLoadCalc === 'function') _renderDeadLoadCalc();
         if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
@@ -2524,10 +2617,15 @@
         var mainHorizItems = items.filter(function (x) {
             return (x.kind === 'main_beam' || x.kind === 'additional_beam') && (x.direction === 'X' || x.direction === 'Z');
         });
+        var horizBeamItems = items.filter(function (x) {
+            return x.kind !== 'column' && (x.direction === 'X' || x.direction === 'Z');
+        });
         var canAddSecBetween = (secBeamCnt > 0 || mainHorizItems.length >= 2);
-        if ($('btn-apply-load-from-sel')) $('btn-apply-load-from-sel').disabled = (beamCnt === 0 && plateCnt === 0);
+        if ($('btn-apply-load-from-sel')) $('btn-apply-load-from-sel').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
+        if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (horizBeamItems.length < 2);
+        if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (beamCnt === 0 && plateCnt === 0);
         if ($('btn-add-sec-between')) {
             $('btn-add-sec-between').disabled = !canAddSecBetween;
             $('btn-add-sec-between').textContent = (secBeamCnt === 0 && mainHorizItems.length >= 2)
@@ -2536,6 +2634,13 @@
         }
 
         var isMM = (state.project.lengthUnit === 'MILLIMETER');
+        if ($('ent-shift-unit')) $('ent-shift-unit').textContent = isMM ? 'mm' : 'm';
+        ['input-ent-dx', 'input-ent-dy', 'input-ent-dz', 'btn-shift-entities'].forEach(function (id) {
+            var el = $(id);
+            if (!el) return;
+            el.disabled = disMem;
+            if (el.tagName === 'INPUT') el.step = isMM ? '50' : '0.1';
+        });
         if ($('sec-shift-unit')) $('sec-shift-unit').textContent = isMM ? 'mm' : 'm';
         var dxEl = $('input-shift-dx'), dzEl = $('input-shift-dz');
         if (dxEl && (!dxEl.dataset.unit || dxEl.dataset.unit !== state.project.lengthUnit)) {
@@ -2572,12 +2677,134 @@
         document.querySelectorAll('.beta-quick').forEach(function (btn) { btn.disabled = disMem; });
     }
 
+    function fmtLoadNum(v, dec) {
+        var n = Number(v);
+        if (!isFinite(n)) return '0';
+        var d = (dec !== undefined) ? dec : (Math.abs(n) < 0.1 && n !== 0 ? 4 : 2);
+        return n.toFixed(d);
+    }
+
+    function openApplyNodeLoadModal(nodeEntities) {
+        var nodes = (Array.isArray(nodeEntities) ? nodeEntities : []).filter(function (n) { return n && n.type === 'Node' && n.nodeKey; });
+        if (nodes.length === 0) {
+            showToast('Select a node in 3D first.', 'warning');
+            return;
+        }
+        var lu = state.project.lengthUnit || 'METER';
+        var fu = state.project.forceUnit || 'KN';
+        var lShort = Geometry.unitShort(lu);
+        var fShort = Geometry.forceShort(fu);
+        var isMM = (lu === 'MILLIMETER');
+        var fFactor = Geometry.forceFactor('KN', fu);
+        var momFactor = fFactor * (isMM ? 1000 : 1);
+        var momUnit = fShort + '-' + lShort;
+
+        var windSum = (state.lastResult && state.lastResult.model && state.lastResult.model.windSummary) || null;
+        var windCases = (windSum && Array.isArray(windSum.cases)) ? windSum.cases : [];
+        var caseOptsHtml =
+            '<optgroup label="Gravity Loads">' +
+                '<option value="dead">Dead Load (LOAD 1)</option>' +
+                '<option value="live">Live Load (LOAD 2)</option>' +
+            '</optgroup>';
+        if (windCases.length > 0) {
+            caseOptsHtml += '<optgroup label="Wind Loads (IS 875:2015)">';
+            caseOptsHtml += '<option value="wind:all">All Wind Load Cases (' + windCases.length + ' cases)</option>';
+            windCases.forEach(function (wc) {
+                caseOptsHtml += '<option value="wind:' + wc.num + '">LOAD ' + wc.num + ' — ' + escHtml(wc.title || ('WIND ' + wc.dir)) + '</option>';
+            });
+            caseOptsHtml += '</optgroup>';
+        } else {
+            caseOptsHtml += '<optgroup label="Wind Loads (IS 875:2015)"><option value="wind:all">Wind Load (enable in Loadings → Wind to apply)</option></optgroup>';
+        }
+
+        var nNames = nodes.map(function (n) { return 'N' + n.id; }).join(', ');
+        showModal(
+            'Apply Nodal Load (JOINT LOAD) — ' + nNames,
+            '<p style="margin:0 0 10px;font-size:12px;">Selected: <strong>' + nodes.length + ' node(s)</strong> (' + escHtml(nNames) + '). Stored by canonical coordinates in SI units so loads survive renumbering and unit changes.</p>' +
+            '<div class="rz-fields-row mb-2">' +
+                '<div class="field" style="flex:1.1;"><label>Target Load Case</label><select id="nl-case">' + caseOptsHtml + '</select></div>' +
+                '<div class="field" style="flex:1.4;"><label>Description / Label</label><input type="text" id="nl-label" placeholder="e.g. Equipment Point Load / Hoist"></div>' +
+            '</div>' +
+            '<div class="rz-group-box mb-2">' +
+                '<div class="rz-group-header"><span>Nodal Forces (' + escHtml(fShort) + ') — use negative (−) for downward / −axis</span></div>' +
+                '<div class="rz-fields-row">' +
+                    '<div class="field"><label>FX (' + escHtml(fShort) + ')</label><input type="number" step="any" id="nl-fx" placeholder="0"></div>' +
+                    '<div class="field"><label>FY (' + escHtml(fShort) + ')</label><input type="number" step="any" id="nl-fy" placeholder="e.g. -25"></div>' +
+                    '<div class="field"><label>FZ (' + escHtml(fShort) + ')</label><input type="number" step="any" id="nl-fz" placeholder="0"></div>' +
+                '</div>' +
+            '</div>' +
+            '<div class="rz-group-box">' +
+                '<div class="rz-group-header"><span>Nodal Moments (' + escHtml(momUnit) + ')</span></div>' +
+                '<div class="rz-fields-row">' +
+                    '<div class="field"><label>MX (' + escHtml(momUnit) + ')</label><input type="number" step="any" id="nl-mx" placeholder="0"></div>' +
+                    '<div class="field"><label>MY (' + escHtml(momUnit) + ')</label><input type="number" step="any" id="nl-my" placeholder="0"></div>' +
+                    '<div class="field"><label>MZ (' + escHtml(momUnit) + ')</label><input type="number" step="any" id="nl-mz" placeholder="0"></div>' +
+                '</div>' +
+            '</div>',
+            [
+                { label: 'Cancel', cls: 'btn' },
+                {
+                    label: 'Apply Joint Load to STAAD',
+                    cls: 'btn btn-success',
+                    onClick: function () {
+                        var fx = Number($('nl-fx').value) || 0;
+                        var fy = Number($('nl-fy').value) || 0;
+                        var fz = Number($('nl-fz').value) || 0;
+                        var mx = Number($('nl-mx').value) || 0;
+                        var my = Number($('nl-my').value) || 0;
+                        var mz = Number($('nl-mz').value) || 0;
+                        if (Math.abs(fx) < 1e-6 && Math.abs(fy) < 1e-6 && Math.abs(fz) < 1e-6 &&
+                            Math.abs(mx) < 1e-6 && Math.abs(my) < 1e-6 && Math.abs(mz) < 1e-6) {
+                            showToast('Enter at least one non-zero force (FX/FY/FZ) or moment (MX/MY/MZ).', 'warning');
+                            return;
+                        }
+                        var rawCase = $('nl-case').value || 'dead';
+                        var isWind = rawCase.indexOf('wind:') === 0;
+                        var lcKey = isWind ? 'wind' : (rawCase === 'live' ? 'live' : 'dead');
+                        var windCaseNum = isWind ? (rawCase.slice(5) === 'all' ? 'all' : parseInt(rawCase.slice(5), 10)) : null;
+                        var lbl = ($('nl-label').value || '').trim() || ('Nodal Load (' + nNames + ')');
+                        if (!state.project.loadings && typeof LoadingGenerator !== 'undefined') {
+                            state.project.loadings = LoadingGenerator.createDefaultLoadings();
+                        }
+                        if (!state.project.loadings[lcKey]) state.project.loadings[lcKey] = { enabled: true, items: [] };
+                        if (!Array.isArray(state.project.loadings[lcKey].items)) state.project.loadings[lcKey].items = [];
+                        push3DUndoSnapshot('Apply nodal load "' + lbl + '"');
+
+                        state.project.loadings[lcKey].items.push({
+                            id: InputManager.uid('ldn'),
+                            targetType: 'node',
+                            loadCase: lcKey,
+                            windCaseNum: windCaseNum,
+                            kind: 'JOINT',
+                            fxKn: fx / fFactor,
+                            fyKn: fy / fFactor,
+                            fzKn: fz / fFactor,
+                            mxKnm: mx / momFactor,
+                            myKnm: my / momFactor,
+                            mzKnm: mz / momFactor,
+                            valueKn: Math.max(Math.abs(fx / fFactor), Math.abs(fy / fFactor), Math.abs(fz / fFactor), Math.abs(mx / momFactor), Math.abs(my / momFactor), Math.abs(mz / momFactor)),
+                            label: lbl,
+                            nodeKeys: nodes.map(function (n) { return n.nodeKey; })
+                        });
+                        ensureModelGenerated();
+                        if (typeof _renderDeadLoadCalc === 'function') _renderDeadLoadCalc();
+                        if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
+                        if (typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
+                        showToast('Applied nodal JOINT LOAD "' + lbl + '" on ' + nNames + '. (Ctrl+Z to undo)', 'success');
+                    }
+                }
+            ]
+        );
+    }
+
     function openApplyLoadModal(selectedItems) {
         var all = Array.isArray(selectedItems) ? selectedItems : (ThreePreview.initialized ? ThreePreview.getSelectedItems() : []);
-        var beams = all.filter(function (x) { return x && x.type === 'Member' && x.kind !== 'column' && x.geomKey; });
+        var members = all.filter(function (x) { return x && x.type === 'Member' && x.geomKey; });
+        var beams = members.filter(function (x) { return x.kind !== 'column'; });
+        var cols = members.filter(function (x) { return x.kind === 'column'; });
         var plates = all.filter(function (x) { return x && x.type === 'Plate' && x.geomKey; });
-        if (beams.length === 0 && plates.length === 0) {
-            showToast('Select one or more beams or slab plates in 3D first.', 'warning');
+        if (members.length === 0 && plates.length === 0) {
+            showToast('Select one or more columns, beams, or slab plates in 3D first.', 'warning');
             return;
         }
         var lu = state.project.lengthUnit || 'METER';
@@ -2595,12 +2822,224 @@
         var areaUnit = fShort + '/' + lShort + '²';
 
         var summaryParts = [];
+        if (cols.length > 0) summaryParts.push('<strong>' + cols.length + ' column(s)</strong>');
         if (beams.length > 0) summaryParts.push('<strong>' + beams.length + ' beam(s)</strong>');
         if (plates.length > 0) summaryParts.push('<strong>' + plates.length + ' slab plate(s)</strong>');
 
-        var beamHtml = beams.length === 0 ? '' : (
+        // Active Wind load cases (if configured)
+        var windSum = (state.lastResult && state.lastResult.model && state.lastResult.model.windSummary) || null;
+        var windCases = (windSum && Array.isArray(windSum.cases)) ? windSum.cases : [];
+
+        // Target load case dropdown: Dead, Live, and all Wind cases
+        var caseOptsHtml =
+            '<optgroup label="Gravity Loads">' +
+                '<option value="dead">Dead Load (LOAD 1)</option>' +
+                '<option value="live">Live Load (LOAD 2)</option>' +
+            '</optgroup>';
+        if (windCases.length > 0) {
+            caseOptsHtml += '<optgroup label="Wind Loads (IS 875:2015)">';
+            caseOptsHtml += '<option value="wind:all">All Wind Load Cases (' + windCases.length + ' cases)</option>';
+            windCases.forEach(function (wc) {
+                caseOptsHtml += '<option value="wind:' + wc.num + '">LOAD ' + wc.num + ' — ' + escHtml(wc.title || ('WIND ' + wc.dir)) + '</option>';
+            });
+            caseOptsHtml += '</optgroup>';
+        } else {
+            caseOptsHtml += '<optgroup label="Wind Loads (IS 875:2015)">' +
+                '<option value="wind:all">Wind Load (enable in Loadings → Wind to apply)</option>' +
+            '</optgroup>';
+        }
+
+        // Build preset dropdown from already-calculated / applied Dead, Live & Wind loads
+        var presets = [];
+        var ldObj = state.project.loadings || {};
+        if (typeof LoadingGenerator !== 'undefined') {
+            if (ldObj.dead && ldObj.dead.calc) {
+                var dlR = LoadingGenerator.computeDeadLoads(ldObj.dead.calc);
+                var sampleH = 3.0;
+                var dlSumRows = (state.lastResult && state.lastResult.model && state.lastResult.model.loadingsSummary && state.lastResult.model.loadingsSummary.rows) || [];
+                for (var sri = 0; sri < dlSumRows.length; sri++) {
+                    if (dlSumRows[sri].hClearM > 0) { sampleH = dlSumRows[sri].hClearM; break; }
+                }
+                if (dlR.brickWall && dlR.brickWall.intensity > 0) {
+                    var bUdl = dlR.brickWall.intensity * sampleH;
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Brickwork Wall UDL (H=' + sampleH.toFixed(2) + 'm)',
+                        bKind: 'UNI', bDir: 'GY', bVal: bUdl * lineFactor, bSign: -1,
+                        text: 'DL — Brickwork Wall UDL (' + fmtLoadNum(bUdl * lineFactor) + ' ' + lineUnit + ', H=' + sampleH.toFixed(2) + 'm)'
+                    });
+                }
+                if (dlR.parapet && dlR.parapet.udl > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Parapet Wall UDL',
+                        bKind: 'UNI', bDir: 'GY', bVal: dlR.parapet.udl * lineFactor, bSign: -1,
+                        text: 'DL — Parapet Wall UDL (' + fmtLoadNum(dlR.parapet.udl * lineFactor) + ' ' + lineUnit + ')'
+                    });
+                }
+                if (dlR.parapet && dlR.parapet.moment > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Parapet Eccentric Moment',
+                        bKind: 'UMOM', bDir: 'GY', bVal: dlR.parapet.moment * momFactor, bSign: 1,
+                        text: 'DL — Parapet Moment (' + fmtLoadNum(dlR.parapet.moment * momFactor) + ' ' + momUnit + ')'
+                    });
+                }
+                if (dlR.floor && dlR.floor.superimposed > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Floor Slab DL (Superimposed)',
+                        pVal: dlR.floor.superimposed * areaFactor, pDir: 'GY', pSign: -1,
+                        text: 'DL — Floor Slab Finish / Super. (' + fmtLoadNum(dlR.floor.superimposed * areaFactor) + ' ' + areaUnit + ')'
+                    });
+                }
+                if (dlR.floor && dlR.floor.total > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Floor Slab DL (Total)',
+                        pVal: dlR.floor.total * areaFactor, pDir: 'GY', pSign: -1,
+                        text: 'DL — Floor Slab Total (' + fmtLoadNum(dlR.floor.total * areaFactor) + ' ' + areaUnit + ')'
+                    });
+                }
+                if (dlR.roof && dlR.roof.superimposed > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Roof Slab DL (Superimposed)',
+                        pVal: dlR.roof.superimposed * areaFactor, pDir: 'GY', pSign: -1,
+                        text: 'DL — Roof Finish / Super. (' + fmtLoadNum(dlR.roof.superimposed * areaFactor) + ' ' + areaUnit + ')'
+                    });
+                }
+                if (dlR.roof && dlR.roof.total > 0) {
+                    presets.push({
+                        group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: 'Roof Slab DL (Total)',
+                        pVal: dlR.roof.total * areaFactor, pDir: 'GY', pSign: -1,
+                        text: 'DL — Roof Slab Total (' + fmtLoadNum(dlR.roof.total * areaFactor) + ' ' + areaUnit + ')'
+                    });
+                }
+                (dlR.floor && dlR.floor.extras || []).concat((dlR.roof && dlR.roof.extras) || []).forEach(function (er) {
+                    if (er && er.loadKnM2 > 0) {
+                        presets.push({
+                            group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: er.label,
+                            pVal: er.loadKnM2 * areaFactor, pDir: 'GY', pSign: -1,
+                            text: 'DL — ' + er.label + ' (' + fmtLoadNum(er.loadKnM2 * areaFactor) + ' ' + areaUnit + ')'
+                        });
+                    }
+                });
+                (ldObj.dead.calc.zones || []).forEach(function (z) {
+                    var zv = Number(z && z.loadKnM2);
+                    if (zv > 0) {
+                        presets.push({
+                            group: 'Dead Loads (LOAD 1)', lcVal: 'dead', label: (z.label || 'Dead Zone Load'),
+                            pVal: zv * areaFactor, pDir: 'GY', pSign: -1,
+                            text: 'DL Zone — ' + (z.label || 'Zone') + ' (' + fmtLoadNum(zv * areaFactor) + ' ' + areaUnit + ')'
+                        });
+                    }
+                });
+            }
+            if (ldObj.live && ldObj.live.calc) {
+                var llR = LoadingGenerator.computeLiveLoads(ldObj.live.calc);
+                var llPairs = [
+                    ['Floor Slab LL', llR.floorTotal],
+                    ['A.H.U. Area LL', llR.ahuLoad],
+                    ['Machine Room LL', llR.machineRoomLoad],
+                    ['Toilet Area LL', llR.toiletLoad],
+                    ['Roof Slab LL', llR.roofTotal]
+                ];
+                llPairs.forEach(function (pr) {
+                    if (pr[1] > 0) {
+                        presets.push({
+                            group: 'Live Loads (LOAD 2)', lcVal: 'live', label: pr[0],
+                            pVal: pr[1] * areaFactor, pDir: 'GY', pSign: -1,
+                            text: 'LL — ' + pr[0] + ' (' + fmtLoadNum(pr[1] * areaFactor) + ' ' + areaUnit + ')'
+                        });
+                    }
+                });
+                (llR.floorExtras || []).concat(llR.roofExtras || []).forEach(function (er) {
+                    if (er && er.loadKnM2 > 0) {
+                        presets.push({
+                            group: 'Live Loads (LOAD 2)', lcVal: 'live', label: er.label,
+                            pVal: er.loadKnM2 * areaFactor, pDir: 'GY', pSign: -1,
+                            text: 'LL — ' + er.label + ' (' + fmtLoadNum(er.loadKnM2 * areaFactor) + ' ' + areaUnit + ')'
+                        });
+                    }
+                });
+                (ldObj.live.calc.zones || []).forEach(function (z) {
+                    var zv = Number(z && z.loadKnM2);
+                    if (zv > 0) {
+                        presets.push({
+                            group: 'Live Loads (LOAD 2)', lcVal: 'live', label: (z.label || 'Live Zone Load'),
+                            pVal: zv * areaFactor, pDir: 'GY', pSign: -1,
+                            text: 'LL Zone — ' + (z.label || 'Zone') + ' (' + fmtLoadNum(zv * areaFactor) + ' ' + areaUnit + ')'
+                        });
+                    }
+                });
+            }
+        }
+        // Wind load presets (peak pd, plus per-case roof uplift)
+        if (windSum && windSum.peak && windSum.peak.pdKn > 0) {
+            var pdAct = windSum.peak.pdKn * areaFactor;
+            presets.push({
+                group: 'Wind Loads (IS 875:2015)', lcVal: (windCases[0] ? ('wind:' + windCases[0].num) : 'wind:all'),
+                label: 'Wind Design Pressure pd (Peak)',
+                bKind: 'UNI', bDir: 'GX', bVal: windSum.peak.pdKn * lineFactor, bSign: 1,
+                pVal: pdAct, pDir: 'LOCAL', pSign: 1,
+                text: 'WL — Peak Design Pressure pd (' + fmtLoadNum(pdAct) + ' ' + areaUnit + ')'
+            });
+            var seenUp = {};
+            windCases.forEach(function (wc) {
+                if (wc.roofUpliftKnM2 > 0) {
+                    var uk = wc.roofUpliftKnM2.toFixed(3);
+                    if (seenUp[uk]) return;
+                    seenUp[uk] = true;
+                    presets.push({
+                        group: 'Wind Loads (IS 875:2015)', lcVal: 'wind:' + wc.num,
+                        label: 'Roof Uplift (LOAD ' + wc.num + ')',
+                        pVal: wc.roofUpliftKnM2 * areaFactor, pDir: 'GY', pSign: 1,
+                        text: 'WL — Roof Uplift +' + fmtLoadNum(wc.roofUpliftKnM2 * areaFactor) + ' ' + areaUnit + ' (LOAD ' + wc.num + ')'
+                    });
+                }
+            });
+        }
+        // Existing custom 3D-applied loads across Dead, Live & Wind
+        ['dead', 'live', 'wind'].forEach(function (lk) {
+            var arr = (ldObj[lk] && Array.isArray(ldObj[lk].items)) ? ldObj[lk].items : [];
+            var seenKey = {};
+            arr.forEach(function (it) {
+                if (!it || !(Number(it.valueKn) > 0)) return;
+                var sig = lk + '|' + (it.windCaseNum || '') + '|' + it.targetType + '|' + it.kind + '|' + it.valueKn + '|' + (it.label || '');
+                if (seenKey[sig]) return;
+                seenKey[sig] = true;
+                var lcTarget = (lk === 'wind') ? ('wind:' + (it.windCaseNum || 'all')) : lk;
+                var tag = (lk === 'wind') ? ('WL' + (it.windCaseNum === 'all' ? ' ALL' : (' L' + it.windCaseNum))) : (lk === 'dead' ? 'DL' : 'LL');
+                if (it.targetType === 'member') {
+                    var cv = (it.kind === 'UNI') ? lineFactor : (it.kind === 'UMOM' ? momFactor : fFactor);
+                    var un = (it.kind === 'UNI') ? lineUnit : (it.kind === 'UMOM' ? momUnit : fShort);
+                    presets.push({
+                        group: 'Existing Applied Loads', lcVal: lcTarget, label: it.label || 'Custom Load',
+                        bKind: it.kind || 'UNI', bDir: it.direction || 'GY', bVal: Number(it.valueKn) * cv, bSign: Number(it.sign) === 1 ? 1 : -1,
+                        text: tag + ' — ' + (it.label || 'Custom') + ' (' + fmtLoadNum(Number(it.valueKn) * cv) + ' ' + un + ')'
+                    });
+                } else if (it.targetType === 'plate') {
+                    presets.push({
+                        group: 'Existing Applied Loads', lcVal: lcTarget, label: it.label || 'Custom Load',
+                        pVal: Number(it.valueKn) * areaFactor, pDir: it.direction || 'GY', pSign: Number(it.sign) === 1 ? 1 : -1,
+                        text: tag + ' — ' + (it.label || 'Custom') + ' (' + fmtLoadNum(Number(it.valueKn) * areaFactor) + ' ' + areaUnit + ')'
+                    });
+                }
+            });
+        });
+
+        var presetOptsHtml = presets.length > 0
+            ? '<option value="">— Manual entry (or pick one of ' + presets.length + ' applied / calculated load presets) —</option>'
+            : '<option value="">— No calculated/applied DL, LL or WL yet (enter manually below) —</option>';
+        var lastGrp = '';
+        presets.forEach(function (pr, pidx) {
+            if (pr.group !== lastGrp) {
+                if (lastGrp) presetOptsHtml += '</optgroup>';
+                presetOptsHtml += '<optgroup label="' + escHtml(pr.group) + '">';
+                lastGrp = pr.group;
+            }
+            presetOptsHtml += '<option value="' + pidx + '">' + escHtml(pr.text) + '</option>';
+        });
+        if (lastGrp) presetOptsHtml += '</optgroup>';
+
+        var beamHtml = members.length === 0 ? '' : (
             '<div class="rz-group-box mb-2">' +
-                '<div class="rz-group-header"><span>Beam Load (<code>MEMBER LOAD</code>) — ' + beams.length + ' beam(s)</span></div>' +
+                '<div class="rz-group-header"><span>Member Load (<code>MEMBER LOAD</code>) — ' + members.length + ' member(s)</span></div>' +
                 '<div class="rz-fields-row">' +
                     '<div class="field" style="flex:1.2;"><label>Load Type</label><select id="al-b-kind">' +
                         '<option value="UNI">UNI — Uniform UDL (' + lineUnit + ')</option>' +
@@ -2615,7 +3054,7 @@
                 '</div>' +
                 '<div class="rz-fields-row" style="margin-top:6px;">' +
                     '<div class="field"><label id="al-b-val-lbl">Magnitude (' + lineUnit + ')</label><input type="number" step="any" min="0" id="al-b-val" placeholder="e.g. 5.0"></div>' +
-                    '<div class="field"><label>Sign</label><select id="al-b-sign"><option value="-1">− Negative (Downward)</option><option value="1">+ Positive (Upward)</option></select></div>' +
+                    '<div class="field"><label>Sign</label><select id="al-b-sign"><option value="-1">− Negative (Downward / −Dir)</option><option value="1">+ Positive (Upward / +Dir)</option></select></div>' +
                     '<div class="field" id="al-b-dist-wrap" style="display:none;"><label>d1 from Start (' + lShort + ')</label><input type="number" step="any" min="0" id="al-b-dist" placeholder="Mid if blank"></div>' +
                 '</div>' +
             '</div>'
@@ -2623,21 +3062,25 @@
 
         var plateHtml = plates.length === 0 ? '' : (
             '<div class="rz-group-box">' +
-                '<div class="rz-group-header"><span>Slab Plate Load (<code>ELEMENT LOAD</code>) — ' + plates.length + ' plate(s)</span></div>' +
+                '<div class="rz-group-header"><span>Slab Floor Load (<code>FLOOR LOAD</code> / <code>ONEWAY LOAD</code> — auto L/W for GY) — ' + plates.length + ' plate(s)</span></div>' +
                 '<div class="rz-fields-row">' +
                     '<div class="field"><label>Pressure (' + areaUnit + ')</label><input type="number" step="any" min="0" id="al-p-val" placeholder="e.g. 3.0"></div>' +
-                    '<div class="field"><label>Direction</label><select id="al-p-dir"><option value="GY">GY (Global Vertical)</option><option value="LOCAL">Local Z (Normal)</option></select></div>' +
-                    '<div class="field"><label>Sign</label><select id="al-p-sign"><option value="-1">− Negative (Downward)</option><option value="1">+ Positive (Upward)</option></select></div>' +
+                    '<div class="field"><label>Direction</label><select id="al-p-dir"><option value="GY">GY (Global Vertical)</option><option value="GX">GX (Global X)</option><option value="GZ">GZ (Global Z)</option><option value="LOCAL">Local Z (Normal)</option></select></div>' +
+                    '<div class="field"><label>Sign</label><select id="al-p-sign"><option value="-1">− Negative (Downward / −Dir)</option><option value="1">+ Positive (Upward / +Dir)</option></select></div>' +
                 '</div>' +
             '</div>'
         );
 
         showModal(
-            'Apply Dead / Live Load to Selected Elements',
-            '<p style="margin:0 0 10px;font-size:12px;">Selected: ' + summaryParts.join(' and ') + '. Stored by geometry key in canonical SI units so loads survive renumbering and unit changes.</p>' +
+            'Apply Dead / Live / Wind Load to Selected Elements',
+            '<p style="margin:0 0 10px;font-size:12px;">Selected: ' + summaryParts.join(', ') + '. Stored by geometry key in canonical SI units so loads survive renumbering and unit changes.</p>' +
+            '<div class="field mb-2">' +
+                '<label>Choose From Already Applied / Calculated Load (DL / LL / WL)</label>' +
+                '<select id="al-preset">' + presetOptsHtml + '</select>' +
+            '</div>' +
             '<div class="rz-fields-row mb-2">' +
-                '<div class="field"><label>Target Load Case</label><select id="al-case"><option value="dead">Dead Load (LOAD 1)</option><option value="live">Live Load (LOAD 2)</option></select></div>' +
-                '<div class="field" style="flex:1.5;"><label>Description / Label</label><input type="text" id="al-label" placeholder="e.g. Partition Wall / Sunk Filling / AHU Load"></div>' +
+                '<div class="field" style="flex:1.1;"><label>Target Load Case</label><select id="al-case">' + caseOptsHtml + '</select></div>' +
+                '<div class="field" style="flex:1.4;"><label>Description / Label</label><input type="text" id="al-label" placeholder="e.g. Partition Wall / Sunk Filling / Wind Cladding"></div>' +
             '</div>' +
             beamHtml + plateHtml,
             [
@@ -2646,12 +3089,16 @@
                     label: 'Apply Load to STAAD',
                     cls: 'btn btn-success',
                     onClick: function () {
-                        var lcKey = $('al-case').value === 'live' ? 'live' : 'dead';
-                        var lbl = ($('al-label').value || '').trim() || (lcKey === 'dead' ? 'Custom Dead Load' : 'Custom Live Load');
-                        var bValRaw = beams.length > 0 && $('al-b-val').value !== '' ? Number($('al-b-val').value) : 0;
+                        var rawCase = $('al-case').value || 'dead';
+                        var isWind = rawCase.indexOf('wind:') === 0;
+                        var lcKey = isWind ? 'wind' : (rawCase === 'live' ? 'live' : 'dead');
+                        var windCaseNum = isWind ? (rawCase.slice(5) === 'all' ? 'all' : parseInt(rawCase.slice(5), 10)) : null;
+                        var defaultLbl = isWind ? 'Custom Wind Load' : (lcKey === 'dead' ? 'Custom Dead Load' : 'Custom Live Load');
+                        var lbl = ($('al-label').value || '').trim() || defaultLbl;
+                        var bValRaw = members.length > 0 && $('al-b-val').value !== '' ? Number($('al-b-val').value) : 0;
                         var pValRaw = plates.length > 0 && $('al-p-val').value !== '' ? Number($('al-p-val').value) : 0;
                         if (!(bValRaw > 0) && !(pValRaw > 0)) {
-                            showToast('Enter a positive load magnitude for beams and/or slabs.', 'warning');
+                            showToast('Enter a positive load magnitude for members and/or slabs.', 'warning');
                             return;
                         }
                         if (!state.project.loadings && typeof LoadingGenerator !== 'undefined') {
@@ -2661,7 +3108,7 @@
                         if (!Array.isArray(state.project.loadings[lcKey].items)) state.project.loadings[lcKey].items = [];
                         push3DUndoSnapshot('Apply ' + lcKey.toUpperCase() + ' load "' + lbl + '"');
 
-                        if (beams.length > 0 && bValRaw > 0) {
+                        if (members.length > 0 && bValRaw > 0) {
                             var bKind = $('al-b-kind').value || 'UNI';
                             var conv = (bKind === 'UNI') ? lineFactor : (bKind === 'UMOM' ? momFactor : fFactor);
                             var distRaw = (bKind === 'CON' && $('al-b-dist') && $('al-b-dist').value !== '') ? Number($('al-b-dist').value) : null;
@@ -2669,13 +3116,14 @@
                                 id: InputManager.uid('ldm'),
                                 targetType: 'member',
                                 loadCase: lcKey,
+                                windCaseNum: windCaseNum,
                                 kind: bKind,
                                 valueKn: bValRaw / conv,
                                 distM: (distRaw !== null && isFinite(distRaw) && distRaw >= 0) ? (distRaw / lFactor) : null,
                                 direction: $('al-b-dir').value || 'GY',
                                 sign: Number($('al-b-sign').value) === 1 ? 1 : -1,
                                 label: lbl,
-                                geomKeys: beams.map(function (b) { return b.geomKey; })
+                                geomKeys: members.map(function (b) { return b.geomKey; })
                             });
                         }
                         if (plates.length > 0 && pValRaw > 0) {
@@ -2683,6 +3131,7 @@
                                 id: InputManager.uid('ldp'),
                                 targetType: 'plate',
                                 loadCase: lcKey,
+                                windCaseNum: windCaseNum,
                                 kind: 'PR',
                                 valueKn: pValRaw / areaFactor,
                                 direction: $('al-p-dir').value || 'GY',
@@ -2694,7 +3143,11 @@
                         ensureModelGenerated();
                         if (typeof _renderDeadLoadCalc === 'function') _renderDeadLoadCalc();
                         if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
-                        showToast('Applied "' + lbl + '" to ' + (lcKey === 'dead' ? 'LOAD 1 (Dead Load)' : 'LOAD 2 (Live Load)') + '. (Ctrl+Z to undo)', 'success');
+                        if (typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
+                        var destName = isWind
+                            ? (windCaseNum === 'all' ? 'All Wind Load Cases' : ('Wind LOAD ' + windCaseNum))
+                            : (lcKey === 'dead' ? 'LOAD 1 (Dead Load)' : 'LOAD 2 (Live Load)');
+                        showToast('Applied "' + lbl + '" to ' + destName + '. (Ctrl+Z to undo)', 'success');
                     }
                 }
             ]
@@ -2710,6 +3163,27 @@
                 if ($('al-b-dist-wrap')) $('al-b-dist-wrap').style.display = (k === 'CON') ? '' : 'none';
             };
         }
+        var presetSel = $('al-preset');
+        if (presetSel) {
+            presetSel.onchange = function () {
+                var idx = parseInt(presetSel.value, 10);
+                if (!isFinite(idx) || !presets[idx]) return;
+                var pr = presets[idx];
+                if ($('al-case') && pr.lcVal) $('al-case').value = pr.lcVal;
+                if ($('al-label')) $('al-label').value = pr.label;
+                if (members.length > 0 && pr.bVal !== undefined) {
+                    if ($('al-b-kind')) { $('al-b-kind').value = pr.bKind || 'UNI'; if (bKindSel && bKindSel.onchange) bKindSel.onchange(); }
+                    if ($('al-b-dir')) $('al-b-dir').value = pr.bDir || 'GY';
+                    if ($('al-b-sign')) $('al-b-sign').value = String(pr.bSign || -1);
+                    if ($('al-b-val')) $('al-b-val').value = Geometry.round(pr.bVal, 3);
+                }
+                if (plates.length > 0 && pr.pVal !== undefined) {
+                    if ($('al-p-dir')) $('al-p-dir').value = pr.pDir || 'GY';
+                    if ($('al-p-sign')) $('al-p-sign').value = String(pr.pSign || -1);
+                    if ($('al-p-val')) $('al-p-val').value = Geometry.round(pr.pVal, 3);
+                }
+            };
+        }
     }
 
     function renderCustomLoadSummaryRows(rows, lcKey, u) {
@@ -2717,14 +3191,19 @@
         var decR = (u.lu === 'MILLIMETER') ? 1 : 2;
         return rows.map(function (cr) {
             var valStr = '';
-            if (cr.kind === 'UNI') valStr = (cr.sign < 0 ? '-' : '') + fmtDlVal(cr.valueKn * u.lineFactor) + ' ' + u.lineUnit;
-            else if (cr.kind === 'UMOM') valStr = (cr.sign < 0 ? '-' : '') + fmtDlVal(cr.valueKn * u.momFactor) + ' ' + u.momUnit;
-            else if (cr.kind === 'CON') valStr = (cr.sign < 0 ? '-' : '') + fmtDlVal(cr.valueKn * u.fFactor) + ' ' + u.fShort + (cr.distM !== null ? (' @ ' + fmtDlVal(cr.distM * u.lFactor, decR) + ' ' + u.lShort) : '');
-            else valStr = (cr.sign < 0 ? '-' : '') + fmtDlVal(cr.valueKn * u.areaFactor) + ' ' + u.areaUnit;
-            var tgtLbl = cr.targetType === 'plate' ? (cr.count + ' slab plate(s)') : (cr.count + ' beam(s)');
+            if (cr.targetType === 'node') valStr = cr.dir;
+            else if (cr.kind === 'UNI') valStr = (cr.sign < 0 ? '-' : '') + fmtLoadNum(cr.valueKn * u.lineFactor) + ' ' + u.lineUnit;
+            else if (cr.kind === 'UMOM') valStr = (cr.sign < 0 ? '-' : '') + fmtLoadNum(cr.valueKn * u.momFactor) + ' ' + u.momUnit;
+            else if (cr.kind === 'CON') valStr = (cr.sign < 0 ? '-' : '') + fmtLoadNum(cr.valueKn * u.fFactor) + ' ' + u.fShort + (cr.distM !== null ? (' @ ' + fmtLoadNum(cr.distM * u.lFactor, decR) + ' ' + u.lShort) : '');
+            else valStr = (cr.sign < 0 ? '-' : '') + fmtLoadNum(cr.valueKn * u.areaFactor) + ' ' + u.areaUnit;
+            var tgtLbl = cr.targetType === 'node' ? (cr.count + ' node(s)') : (cr.targetType === 'plate' ? (cr.count + ' slab plate(s)') : (cr.count + ' beam(s)'));
+            var typeTag = cr.targetType === 'node' ? 'JOINT LOAD'
+                : (cr.targetType === 'plate'
+                    ? ((cr.kind === 'ONEWAY' || cr.kind === 'FLOAD' || cr.kind === 'ONE/FLOAD') ? (cr.kind + ' ') : 'ELEMENT PR ')
+                    : ('MEMBER ' + escHtml(cr.kind) + ' '));
             return '<tr>' +
                 '<td>3D Sel.</td>' +
-                '<td>' + escHtml(cr.label) + ' <span style="color:var(--text-muted);font-size:10.5px;">(' + (cr.targetType === 'plate' ? 'ELEMENT ' : 'MEMBER ') + escHtml(cr.kind) + ' ' + escHtml(cr.dir) + ')</span></td>' +
+                '<td>' + escHtml(cr.label) + ' <span style="color:var(--text-muted);font-size:10.5px;">(' + typeTag + escHtml(cr.dir) + ')</span></td>' +
                 '<td>' + tgtLbl + '</td>' +
                 '<td>Selected in 3D</td>' +
                 '<td style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><strong>' + valStr + '</strong><button type="button" class="btn btn-sm btn-danger" style="padding:1px 6px;font-size:11px;" data-del-custom-load="' + escHtml(cr.id) + '" data-del-load-case="' + lcKey + '" title="Delete this load">✕</button></td>' +
@@ -2744,9 +3223,233 @@
                 ensureModelGenerated();
                 if (typeof _renderDeadLoadCalc === 'function') _renderDeadLoadCalc();
                 if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
+                if (typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
                 showToast('Removed custom ' + lcKey.toUpperCase() + ' load.', 'info');
             };
         });
+    }
+
+    function applyColumnHeightMeters(colItems, newHeightM) {
+        var model = state.lastResult && state.lastResult.model;
+        if (!model || !Array.isArray(colItems) || colItems.length === 0) return;
+        if (!isFinite(newHeightM) || newHeightM <= 0.05) {
+            showToast('Enter a valid column height (> 0.05 m).', 'warning');
+            return;
+        }
+        var toM = (state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+        if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+        push3DUndoSnapshot('Change height of ' + colItems.length + ' column(s) to ' + newHeightM.toFixed(3) + ' m');
+
+        var updated = 0;
+        colItems.forEach(function (it) {
+            var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey && m.kind === 'column'; });
+            if (!mem) return;
+            var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+            if (!a || !b) return;
+            var bot = (a.y <= b.y) ? a : b;
+            var xM = Geometry.round(bot.x * toM, 4);
+            var zM = Geometry.round(bot.z * toM, 4);
+            var botYM = Geometry.round(bot.y * toM, 4);
+            var topYM = Geometry.round(botYM + newHeightM, 4);
+            if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                state.project.options.excludedMemberItems.push({
+                    key: mem.geomKey,
+                    label: 'column ' + (mem.gridInfo || '') + ' (height updated)'
+                });
+            }
+            state.project.options.customNodeBeams.push({
+                id: InputManager.uid('colh'),
+                label: (mem.gridInfo || 'Col') + ' (H=' + newHeightM.toFixed(2) + 'm)',
+                kind: 'column',
+                levelId: mem.levelId || 'custom_2node',
+                levelName: mem.levelName || 'Height Adjusted',
+                dimXMm: Number(mem.dimXMm) || Number(state.project.column && state.project.column.dimX) || 400,
+                dimZMm: Number(mem.dimZMm) || Number(state.project.column && state.project.column.dimZ) || 700,
+                beta: Number(mem.beta) || 0,
+                n1M: { x: xM, y: botYM, z: zM },
+                n2M: { x: xM, y: topYM, z: zM }
+            });
+            updated++;
+        });
+        ensureModelGenerated();
+        renderOverviewStats();
+        renderRemovedMembersList();
+        renderCustomBeamsList();
+        renderEntityInspector(null);
+        if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+        showToast('Updated height of ' + updated + ' column(s) to ' + newHeightM.toFixed(3) + ' m. (Ctrl+Z to undo)', 'success');
+    }
+
+    function parseStaadIdListHas(listStr, targetId) {
+        var toks = String(listStr || '').trim().split(/\s+/).filter(Boolean);
+        for (var i = 0; i < toks.length; i++) {
+            if (toks[i + 1] && toks[i + 1].toUpperCase() === 'TO' && toks[i + 2]) {
+                var a = parseInt(toks[i], 10), b = parseInt(toks[i + 2], 10);
+                if (isFinite(a) && isFinite(b)) {
+                    if (targetId >= Math.min(a, b) && targetId <= Math.max(a, b)) return true;
+                }
+                i += 2;
+            } else {
+                var n = parseInt(toks[i], 10);
+                if (isFinite(n) && n === targetId) return true;
+            }
+        }
+        return false;
+    }
+
+    function collectMemberAppliedLoads(project, model, mem) {
+        var results = [];
+        if (!project || !model || !mem || typeof StaadGenerator === 'undefined') return results;
+        var stdObj = StaadGenerator.generateStdText(project, model, (state.lastResult && state.lastResult.validation) || { errors: [], warnings: [] });
+        var rawLines = String((stdObj && stdObj.text) || stdObj || '').split(/\r?\n/);
+
+        // Join STAAD continuation lines ending with '-'
+        var lines = [];
+        for (var i = 0; i < rawLines.length; i++) {
+            var ln = rawLines[i].trim();
+            while (ln.endsWith('-') && i + 1 < rawLines.length) {
+                ln = ln.slice(0, -1).trim() + ' ' + rawLines[++i].trim();
+            }
+            lines.push(ln);
+        }
+
+        var na = model.nodeById[mem.n1], nb = model.nodeById[mem.n2];
+        var isCol = (mem.kind === 'column');
+        var tol = (project.lengthUnit === 'MILLIMETER') ? 10.0 : 0.01;
+        var curLoad = null;
+        var curBlock = '';
+        var lastComment = '';
+
+        for (var li = 0; li < lines.length; li++) {
+            var line = lines[li];
+            if (!line) continue;
+            if (line.startsWith('*')) {
+                lastComment = line.replace(/^\*+\s*/, '').trim();
+                continue;
+            }
+            var lm = line.match(/^LOAD\s+(\d+)\s+(?:LOADTYPE\s+(\S+)\s+)?(?:TITLE\s+(.*))?$/i);
+            if (lm) {
+                curLoad = { num: lm[1], type: lm[2] || 'Load', title: (lm[3] || '').trim() };
+                curBlock = '';
+                lastComment = '';
+                continue;
+            }
+            if (/^LOAD\s+COMB\b|^PERFORM\s+ANALYSIS\b|^FINISH\b|^START\s+CONCRETE\b|^PARAMETER\b/i.test(line)) {
+                curLoad = null; curBlock = ''; continue;
+            }
+            if (!curLoad) continue;
+            if (/^MEMBER\s+LOAD\b/i.test(line)) { curBlock = 'MEMBER'; continue; }
+            if (/^FLOOR\s+LOAD\b/i.test(line)) { curBlock = 'FLOOR'; continue; }
+            if (/^ONEWAY\s+LOAD\b/i.test(line)) { curBlock = 'ONEWAY'; continue; }
+            if (/^ELEMENT\s+LOAD\b/i.test(line)) { curBlock = 'ELEMENT'; continue; }
+
+            if (/^SELFWEIGHT\b/i.test(line)) {
+                results.push({ loadNum: curLoad.num, loadType: curLoad.type, title: curLoad.title, kind: 'SELFWEIGHT', label: 'Member Self-Weight', detail: line });
+                continue;
+            }
+            if (curBlock === 'MEMBER') {
+                var mm = line.match(/^(.*?)\s+(UNI|CON|UMOM|LIN|TRAP)\s+(.*)$/i);
+                if (mm && parseStaadIdListHas(mm[1], mem.id)) {
+                    results.push({ loadNum: curLoad.num, loadType: curLoad.type, title: curLoad.title, kind: 'MEMBER ' + mm[2].toUpperCase(), label: lastComment || ('Member ' + mm[2].toUpperCase()), detail: mm[2].toUpperCase() + ' ' + mm[3] });
+                }
+            } else if (!isCol && na && nb && (curBlock === 'FLOOR' || curBlock === 'ONEWAY')) {
+                var fm = line.match(/^YRANGE\s+([-\d.]+)\s+([-\d.]+)\s+(FLOAD|ONE)\s+([-\d.]+)\s+XRANGE\s+([-\d.]+)\s+([-\d.]+)\s+ZRANGE\s+([-\d.]+)\s+([-\d.]+)(?:\s+(\S+))?/i);
+                if (fm) {
+                    var y1 = Number(fm[1]), y2 = Number(fm[2]);
+                    var x1 = Number(fm[5]), x2 = Number(fm[6]);
+                    var z1 = Number(fm[7]), z2 = Number(fm[8]);
+                    var by = (na.y + nb.y) * 0.5;
+                    var onY = (by >= y1 - tol && by <= y2 + tol && Math.abs(na.y - nb.y) <= tol);
+                    var bMinX = Math.min(na.x, nb.x), bMaxX = Math.max(na.x, nb.x);
+                    var bMinZ = Math.min(na.z, nb.z), bMaxZ = Math.max(na.z, nb.z);
+                    var ovX = (bMaxX >= x1 - tol && bMinX <= x2 + tol);
+                    var ovZ = (bMaxZ >= z1 - tol && bMinZ <= z2 + tol);
+                    if (onY && ovX && ovZ) {
+                        results.push({
+                            loadNum: curLoad.num, loadType: curLoad.type, title: curLoad.title,
+                            kind: curBlock === 'ONEWAY' ? 'ONEWAY LOAD' : 'FLOOR LOAD',
+                            label: lastComment || (curBlock === 'ONEWAY' ? 'One-Way Slab Load' : 'Two-Way Slab Load'),
+                            detail: fm[3].toUpperCase() + ' ' + fm[4] + (fm[9] ? (' ' + fm[9]) : '')
+                        });
+                    }
+                }
+            }
+        }
+        return results;
+    }
+
+    function openMemberRightClickCard(entity) {
+        if (!entity || entity.type !== 'Member') return;
+        var model = state.lastResult && state.lastResult.model;
+        if (!model) return;
+        var mem = (model.members || []).find(function (m) { return m.id === entity.id; });
+        if (!mem) return;
+        var na = model.nodeById[mem.n1], nb = model.nodeById[mem.n2];
+        if (!na || !nb) return;
+
+        var isCol = (mem.kind === 'column');
+        var isMM = (state.project.lengthUnit === 'MILLIMETER');
+        var toM = isMM ? 0.001 : 1.0;
+        var u = Geometry.unitShort(state.project.lengthUnit);
+        var dec = isMM ? 1 : 3;
+
+        var dimStr = isCol
+            ? ((mem.dimXMm || 0) + ' × ' + (mem.dimZMm || 0) + ' mm')
+            : ((mem.widthMm || 0) + ' × ' + (mem.depthMm || 0) + ' mm');
+        var lenM = Geometry.round(mem.length * toM, 3);
+        var botY = Math.min(na.y, nb.y), topY = Math.max(na.y, nb.y);
+
+        var elevRowsHtml = isCol
+            ? ('<tr><th>Start Height (Bottom)</th><td><strong>' + Geometry.round(botY * toM, 3).toFixed(3) + ' m</strong>' + (isMM ? (' (' + botY.toFixed(1) + ' mm)') : '') + '</td></tr>' +
+               '<tr><th>End Height (Top)</th><td><strong>' + Geometry.round(topY * toM, 3).toFixed(3) + ' m</strong>' + (isMM ? (' (' + topY.toFixed(1) + ' mm)') : '') + '</td></tr>')
+            : ('<tr><th>TOC Elevation</th><td><strong>' + Geometry.round(((na.y + nb.y) * 0.5) * toM, 3).toFixed(3) + ' m</strong>' + (isMM ? (' (' + ((na.y + nb.y) * 0.5).toFixed(1) + ' mm)') : '') + '</td></tr>');
+
+        var loads = collectMemberAppliedLoads(state.project, model, mem);
+        var fShort = Geometry.forceShort(state.project.forceUnit || 'KN');
+        var loadsHtml = '';
+        if (loads.length === 0) {
+            loadsHtml = '<div style="font-size:12px;color:var(--text-muted);padding:8px 0;">No Dead, Live, or Wind loads currently applied on Member #' + mem.id + '.</div>';
+        } else {
+            var rowsH = loads.map(function (ld) {
+                var badgeCls = /dead/i.test(ld.loadType) ? 'tag-blue' : (/live/i.test(ld.loadType) ? 'tag-green' : (/wind/i.test(ld.loadType) ? 'tag-amber' : 'tag-slate'));
+                return '<tr>' +
+                    '<td style="white-space:nowrap;"><span class="tag ' + badgeCls + '">LOAD ' + escHtml(ld.loadNum) + '</span></td>' +
+                    '<td style="font-size:11.5px;">' + escHtml(ld.title || ld.loadType) + '</td>' +
+                    '<td style="font-size:11.5px;">' + escHtml(ld.label) + '</td>' +
+                    '<td style="font-family:monospace;font-size:11.5px;white-space:nowrap;"><strong>' + escHtml(ld.detail) + '</strong></td>' +
+                '</tr>';
+            }).join('');
+            loadsHtml = '<div style="max-height:260px;overflow:auto;border:1px solid var(--border);border-radius:6px;">' +
+                '<table class="data-table" style="font-size:12px;margin:0;">' +
+                    '<thead><tr><th>Case</th><th>Load Title</th><th>Description</th><th>Value (' + escHtml(fShort) + ', ' + escHtml(u) + ')</th></tr></thead>' +
+                    '<tbody>' + rowsH + '</tbody>' +
+                '</table></div>';
+        }
+
+        var titleLbl = (isCol ? 'Column' : (mem.kind === 'secondary_beam' ? 'Secondary Beam' : (mem.kind === 'additional_beam' ? 'Additional Beam' : 'Main Beam'))) + ' #' + mem.id;
+        var btns = [
+            { label: 'Close', cls: 'btn' },
+            {
+                label: '+ Apply Load (DL / LL / WL)...',
+                cls: 'btn btn-success',
+                onClick: function () { openApplyLoadModal([entity]); }
+            }
+        ];
+
+        showModal(
+            titleLbl + ' — Details & Applied Loads',
+            '<table class="data-table mb-2" style="font-size:12.5px;">' +
+                '<tr><th style="width:170px;">Member / Type</th><td><strong>#' + mem.id + '</strong> · ' + escHtml(mem.kind) + (mem.gridInfo ? (' · ' + escHtml(mem.gridInfo)) : '') + '</td></tr>' +
+                '<tr><th>Dimensions</th><td><strong>' + escHtml(dimStr) + '</strong> · BETA ' + (mem.beta || 0) + '°</td></tr>' +
+                '<tr><th>' + (isCol ? 'Column Height' : 'Beam Length') + '</th><td><strong>' + lenM.toFixed(3) + ' m</strong>' + (isMM ? (' (' + mem.length.toFixed(1) + ' mm)') : '') + ' · Nodes N' + mem.n1 + ' → N' + mem.n2 + '</td></tr>' +
+                elevRowsHtml +
+                '<tr><th>Level</th><td>' + escHtml(mem.levelName || '—') + '</td></tr>' +
+            '</table>' +
+            '<div style="font-size:12px;font-weight:700;margin:8px 0 4px;color:var(--text-primary);">Applied Loads (Dead, Live &amp; Wind) — ' + loads.length + ' entry/entries</div>' +
+            loadsHtml,
+            btns
+        );
     }
 
     function applyBetaToSelected(angleDeg) {
@@ -4779,15 +5482,25 @@
             var zones = dc.zones;
             wrap.style.display = zones.length > 0 ? 'block' : 'none';
             tbody.innerHTML = '';
-            var slabLevels = (state.project.levels || []).filter(function (l) { return l.enabled && l.hasSlab && l.category !== 'plinth'; });
+            var slabLevels = (typeof LoadingGenerator !== 'undefined' && LoadingGenerator.getZoneTargets)
+                ? LoadingGenerator.getZoneTargets(state.project, state.lastResult && state.lastResult.grid, state.lastResult && state.lastResult.model)
+                : (state.project.levels || []).filter(function (l) { return l.enabled && l.hasSlab && l.category !== 'plinth'; }).map(function (l) { return { id: l.id, group: 'Structural Levels', label: l.name, boundsM: null }; });
+            function buildDeadZoneTargetOpts(selId) {
+                var html = '', lastG = '';
+                slabLevels.forEach(function (l) {
+                    var g = l.group || 'Structural Levels';
+                    if (g !== lastG) { if (lastG) html += '</optgroup>'; html += '<optgroup label="' + escHtml(g) + '">'; lastG = g; }
+                    html += '<option value="' + escHtml(l.id) + '"' + (selId === l.id ? ' selected' : '') + '>' + escHtml(l.label || l.name) + '</option>';
+                });
+                if (lastG) html += '</optgroup>';
+                return html;
+            }
             zones.forEach(function (zn, idx) {
                 if (slabLevels.length > 0 && !slabLevels.some(function (l) { return l.id === zn.levelId; })) {
                     zn.levelId = slabLevels[0].id;
                 }
                 var tr = document.createElement('tr');
-                var lvOpts = slabLevels.map(function (l) {
-                    return '<option value="' + escHtml(l.id) + '"' + (zn.levelId === l.id ? ' selected' : '') + '>' + escHtml(l.name) + '</option>';
-                }).join('');
+                var lvOpts = buildDeadZoneTargetOpts(zn.levelId);
                 var zKn = Number(zn.loadKnM2) || 0;
                 var x1 = Number(zn.x1), x2 = Number(zn.x2), z1 = Number(zn.z1), z2 = Number(zn.z2);
                 var stHtml = (![x1, x2, z1, z2].every(isFinite) || x2 <= x1 || z2 <= z1)
@@ -4814,7 +5527,16 @@
                     var evt = (inp.tagName === 'SELECT') ? 'change' : 'input';
                     inp.addEventListener(evt, function () {
                         var curU = dlUnitMeta();
-                        if (f === 'label' || f === 'levelId') zn[f] = inp.value;
+                        if (f === 'label') zn.label = inp.value;
+                        else if (f === 'levelId') {
+                            zn.levelId = inp.value;
+                            var tgtD = slabLevels.find(function (l) { return l.id === inp.value; });
+                            if (tgtD && tgtD.boundsM) {
+                                zn.x1 = tgtD.boundsM.x1; zn.x2 = tgtD.boundsM.x2;
+                                zn.z1 = tgtD.boundsM.z1; zn.z2 = tgtD.boundsM.z2;
+                                renderDeadZonesTable();
+                            }
+                        }
                         else if (f === 'load') zn.loadKnM2 = (inp.value === '' ? null : (Number(inp.value) / curU.areaFactor));
                         else zn[f] = (inp.value === '' ? null : (Number(inp.value) / curU.lFactor));
                         ensureModelGenerated();
@@ -5175,7 +5897,19 @@
             var zones = lc.zones || [];
             wrap.style.display = zones.length > 0 ? 'block' : 'none';
             tbody.innerHTML = '';
-            var slabLevels = (state.project.levels || []).filter(function (l) { return l.enabled && l.hasSlab && l.category !== 'plinth'; });
+            var slabLevels = (typeof LoadingGenerator !== 'undefined' && LoadingGenerator.getZoneTargets)
+                ? LoadingGenerator.getZoneTargets(state.project, state.lastResult && state.lastResult.grid, state.lastResult && state.lastResult.model)
+                : (state.project.levels || []).filter(function (l) { return l.enabled && l.hasSlab && l.category !== 'plinth'; }).map(function (l) { return { id: l.id, group: 'Structural Levels', label: l.name, boundsM: null }; });
+            function buildLiveZoneTargetOpts(selId) {
+                var html = '', lastG = '';
+                slabLevels.forEach(function (l) {
+                    var g = l.group || 'Structural Levels';
+                    if (g !== lastG) { if (lastG) html += '</optgroup>'; html += '<optgroup label="' + escHtml(g) + '">'; lastG = g; }
+                    html += '<option value="' + escHtml(l.id) + '"' + (selId === l.id ? ' selected' : '') + '>' + escHtml(l.label || l.name) + '</option>';
+                });
+                if (lastG) html += '</optgroup>';
+                return html;
+            }
             var zoneExtras = (lc.floorExtraRows || []).concat(lc.roofExtraRows || []).filter(function (er) {
                 return er && er.applyMode !== 'sum';
             });
@@ -5210,9 +5944,7 @@
                     zn.levelId = slabLevels[0].id;
                 }
                 var tr = document.createElement('tr');
-                var lvOpts = slabLevels.map(function (l) {
-                    return '<option value="' + escHtml(l.id) + '"' + (zn.levelId === l.id ? ' selected' : '') + '>' + escHtml(l.name) + '</option>';
-                }).join('');
+                var lvOpts = buildLiveZoneTargetOpts(zn.levelId);
                 var areaOpts =
                     '<option value="ahu"' + (zn.areaType === 'ahu' ? ' selected' : '') + '>' + escHtml(shortLiveLabel(lc.floorLabels.ahuLoad, 'A.H.U. Area')) + '</option>' +
                     '<option value="machine"' + (zn.areaType === 'machine' ? ' selected' : '') + '>' + escHtml(shortLiveLabel(lc.floorLabels.machineRoomLoad, 'Machine Room')) + '</option>' +
@@ -5241,7 +5973,16 @@
                     var evt = (inp.tagName === 'SELECT') ? 'change' : 'input';
                     inp.addEventListener(evt, function () {
                         var curU = dlUnitMeta();
-                        if (f === 'areaType' || f === 'levelId') zn[f] = inp.value;
+                        if (f === 'areaType') zn.areaType = inp.value;
+                        else if (f === 'levelId') {
+                            zn.levelId = inp.value;
+                            var tgtL = slabLevels.find(function (l) { return l.id === inp.value; });
+                            if (tgtL && tgtL.boundsM) {
+                                zn.x1 = tgtL.boundsM.x1; zn.x2 = tgtL.boundsM.x2;
+                                zn.z1 = tgtL.boundsM.z1; zn.z2 = tgtL.boundsM.z2;
+                                renderLiveZonesTable();
+                            }
+                        }
                         else zn[f] = (inp.value === '' ? null : (Number(inp.value) / curU.lFactor));
                         ensureModelGenerated();
                         updateLiveLoadResults();
@@ -5625,7 +6366,11 @@
             ensureModelGenerated();
             renderSampleBanner();
         };
-        $('opt-sec-count').oninput = function (e) { state.project.options.secondaryCountPerBay = Math.max(0, parseInt(e.target.value, 10) || 0); ensureModelGenerated(); };
+        $('opt-sec-count').oninput = function (e) {
+            state.project.options.secondaryCountPerBay = Math.max(0, parseInt(e.target.value, 10) || 0);
+            renderLevelSecCountTable();
+            ensureModelGenerated();
+        };
         $('opt-split-main-at-sec').onchange = function (e) { state.project.options.splitMainAtSecondary = (e.target.value === 'yes'); ensureModelGenerated(); };
         if ($('opt-gen-groups')) {
             $('opt-gen-groups').onchange = function (e) {
@@ -5686,7 +6431,7 @@
         $('cam-side').onclick = function () { ThreePreview.setView('side'); };
         $('cam-fit').onclick = function () { ThreePreview.setView('fit'); };
         function setViewerToolActive(activeId, mode) {
-            ['tool-inspect', 'tool-multi', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure'].forEach(function (id) {
+            ['tool-inspect', 'tool-multi', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].forEach(function (id) {
                 var el = $(id);
                 if (!el) return;
                 el.classList.remove('active', 'multi-active', 'danger-active');
@@ -6078,19 +6823,20 @@
             var elev = pair[0].elev;
             var selSpanMid = ((pair[0].spanMin + pair[0].spanMax) / 2 + (pair[1].spanMin + pair[1].spanMax) / 2) / 2;
 
-            // Resolve enclosing bay from grid.bays first, else overlapping continuous main beam span
+            // Resolve enclosing bay from grid.bays first, else mark as direct non-grid custom secondary beam
             var spanLoInit = null, spanHiInit = null;
             var initLoPos = pair[0].fixed, initHiPos = pair[1].fixed;
             var initSpanAxis = beamDir;
+            var matchedGridBay = null;
             for (var bi = 0; bi < grid.bays.length; bi++) {
                 var gb = grid.bays[bi];
                 if (beamDir === 'X') {
                     if (Math.abs(gb.z1 - initLoPos) < tol && Math.abs(gb.z2 - initHiPos) < tol && selSpanMid >= gb.x1 - tol && selSpanMid <= gb.x2 + tol) {
-                        spanLoInit = gb.x1; spanHiInit = gb.x2; break;
+                        spanLoInit = gb.x1; spanHiInit = gb.x2; matchedGridBay = gb; break;
                     }
                 } else {
                     if (Math.abs(gb.x1 - initLoPos) < tol && Math.abs(gb.x2 - initHiPos) < tol && selSpanMid >= gb.z1 - tol && selSpanMid <= gb.z2 + tol) {
-                        spanLoInit = gb.z1; spanHiInit = gb.z2; break;
+                        spanLoInit = gb.z1; spanHiInit = gb.z2; matchedGridBay = gb; break;
                     }
                 }
             }
@@ -6148,11 +6894,17 @@
             var defDist = Geometry.round(initDG.clearSpan / 2, dec);
 
             var matchedLv = (grid.activeLevels || []).find(function (l) { return Math.abs(l.elevation - elev) < tol; });
+            var isTieLevel = Boolean(matchedLv && (matchedLv.category === 'tie_below' || matchedLv.category === 'tie_above'));
+            if (isTieLevel) {
+                showToast('Tie Beam levels are perimeter column-to-column only — secondary beams are not allowed.', 'warning');
+                return;
+            }
             var isPlinthBlocked = Boolean(matchedLv && matchedLv.category === 'plinth' && !state.project.options.includePlinthSecondaryBeams);
+            var useDirectCustomSec = !matchedGridBay;
 
             var plinthWarnHtml = isPlinthBlocked
                 ? '<div class="alert alert-warning mb-2" style="padding:8px 10px;font-size:12px;"><div>⚠️</div><div><strong>Plinth secondary beams are currently OFF.</strong> <label style="display:inline-flex;align-items:center;gap:5px;margin-left:6px;cursor:pointer;"><input type="checkbox" id="mb-enable-plinth-sec"> Enable Plinth Secondary Beams</label></div></div>'
-                : '';
+                : (useDirectCustomSec ? '<div class="alert alert-info mb-2" style="padding:7px 10px;font-size:12px;"><div>ℹ️</div><div>Non-grid bay detected (additional/raised/merged/custom main beams). Secondary beam(s) will be created directly between the two selected main beam lines.</div></div>' : '');
 
             showModal(
                 'Add Secondary Beam Between Two Main Beams',
@@ -6235,6 +6987,37 @@
                             }
 
                             push3DUndoSnapshot('Add ' + newCoordsU.length + ' secondary beam(s) along ' + dg.beamDir + ' between ' + dg.loLbl + ' & ' + dg.hiLbl);
+
+                            if (useDirectCustomSec) {
+                                if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                                var secDefW = (isFinite(wVal) && wVal > 0) ? wVal : (Number(state.project.beams && state.project.beams.secWidth) || 230);
+                                var secDefD = (isFinite(dVal) && dVal > 0) ? dVal : (Number(state.project.beams && state.project.beams.secDepth) || 400);
+                                var elevM = Geometry.round(elev * toM, 4);
+                                newCoordsU.forEach(function (cu, ci2) {
+                                    var posM = Geometry.round(cu * toM, 4);
+                                    var s1M = Geometry.round(dg.spanLo * toM, 4);
+                                    var s2M = Geometry.round(dg.spanHi * toM, 4);
+                                    state.project.options.customNodeBeams.push({
+                                        id: InputManager.uid('csbm'),
+                                        label: 'SB-' + dg.beamDir + '-' + (state.project.options.customNodeBeams.length + 1),
+                                        kind: 'secondary_beam',
+                                        levelId: matchedLv ? matchedLv.id : 'custom_2node',
+                                        levelName: matchedLv ? matchedLv.name : ('Elev ' + elev),
+                                        widthMm: secDefW,
+                                        depthMm: secDefD,
+                                        beta: 0,
+                                        n1M: dg.beamDir === 'X' ? { x: s1M, y: elevM, z: posM } : { x: posM, y: elevM, z: s1M },
+                                        n2M: dg.beamDir === 'X' ? { x: s2M, y: elevM, z: posM } : { x: posM, y: elevM, z: s2M }
+                                    });
+                                });
+                                ensureModelGenerated();
+                                renderOverviewStats();
+                                renderCustomBeamsList();
+                                renderEntityInspector(null);
+                                if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+                                showToast('Added ' + newCoordsU.length + ' secondary beam(s) along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + newCoordsU.join(', ') + ' ' + u + '. (Ctrl+Z to undo)', 'success');
+                                return;
+                            }
 
                             if (useAsCross) {
                                 var nextCross = st.crossBeamsM.slice();
@@ -6350,6 +7133,387 @@
                 openAddSecBeamModal(selected);
             }
         };
+
+        // Feature #2: Merge collinear touching horizontal beams into one continuous beam (removes orphan split nodes)
+        function mergeSelectedMainBeams() {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) return;
+            var sel = ThreePreview.initialized ? ThreePreview.getSelectedMembers() : [];
+            var horiz = sel.filter(function (x) {
+                return x && x.kind !== 'column' && (x.direction === 'X' || x.direction === 'Z') && x.geomKey;
+            });
+            if (horiz.length < 2) {
+                showToast('Select 2 or more collinear touching horizontal beams to merge.', 'warning');
+                return;
+            }
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var tol = isMM ? 5.0 : 0.005;
+            var toM = isMM ? 0.001 : 1.0;
+            var dec = isMM ? 1 : 4;
+
+            // Collect node IDs that carry a column (preserve column-beam connectivity)
+            var colNodeIds = Object.create(null);
+            (model.members || []).forEach(function (m) {
+                if (m.kind === 'column') { colNodeIds[m.n1] = true; colNodeIds[m.n2] = true; }
+            });
+
+            // Group selected beams by (elev, dir, fixedCoord)
+            var groups = [];
+            horiz.forEach(function (it) {
+                var a = model.nodeById[it.n1], b = model.nodeById[it.n2];
+                if (!a || !b) return;
+                if (Math.abs(a.y - b.y) > tol) return;
+                var dir = Math.abs(a.z - b.z) < tol ? 'X' : (Math.abs(a.x - b.x) < tol ? 'Z' : '');
+                if (!dir) return;
+                var elev = Geometry.round((a.y + b.y) / 2, dec);
+                var fixed = (dir === 'X') ? Geometry.round((a.z + b.z) / 2, dec) : Geometry.round((a.x + b.x) / 2, dec);
+                var sMin = (dir === 'X') ? Math.min(a.x, b.x) : Math.min(a.z, b.z);
+                var sMax = (dir === 'X') ? Math.max(a.x, b.x) : Math.max(a.z, b.z);
+                var nMinId = (dir === 'X') ? (a.x <= b.x ? a.id : b.id) : (a.z <= b.z ? a.id : b.id);
+                var nMaxId = (dir === 'X') ? (a.x <= b.x ? b.id : a.id) : (a.z <= b.z ? b.id : a.id);
+                var grp = groups.find(function (g) {
+                    return g.dir === dir && Math.abs(g.elev - elev) < tol && Math.abs(g.fixed - fixed) < tol;
+                });
+                var seg = { item: it, a: a, b: b, sMin: sMin, sMax: sMax, nMinId: nMinId, nMaxId: nMaxId };
+                if (grp) grp.segs.push(seg);
+                else groups.push({ dir: dir, elev: elev, fixed: fixed, segs: [seg] });
+            });
+
+            var chains = [];
+            var skippedColJunctions = 0;
+            groups.forEach(function (g) {
+                g.segs.sort(function (p, q) { return p.sMin - q.sMin; });
+                var cur = [g.segs[0]];
+                for (var i = 1; i < g.segs.length; i++) {
+                    var prev = cur[cur.length - 1];
+                    var seg = g.segs[i];
+                    var touching = Math.abs(seg.sMin - prev.sMax) <= tol;
+                    var sharedColNode = touching && (colNodeIds[prev.nMaxId] || colNodeIds[seg.nMinId]);
+                    if (sharedColNode) {
+                        skippedColJunctions++;
+                        if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
+                        cur = [seg];
+                    } else if (touching) {
+                        cur.push(seg);
+                    } else {
+                        if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
+                        cur = [seg];
+                    }
+                }
+                if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
+            });
+
+            if (chains.length === 0) {
+                showToast(skippedColJunctions > 0
+                    ? 'Cannot merge across a column node — column-beam connectivity must be preserved.'
+                    : 'No collinear touching beam segments found in selection.', 'warning');
+                return;
+            }
+
+            if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+            if (!Array.isArray(state.project.options.mergedBeamItems)) state.project.options.mergedBeamItems = [];
+            push3DUndoSnapshot('Merge ' + chains.length + ' beam chain(s)');
+
+            var mergedCount = 0;
+            chains.forEach(function (ch) {
+                var first = ch.segs[0], last = ch.segs[ch.segs.length - 1];
+                var ref = first.item;
+                var refMem = (model.members || []).find(function (m) { return m.geomKey === ref.geomKey; }) || ref;
+                ch.segs.forEach(function (s) {
+                    if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === s.item.geomKey; })) {
+                        state.project.options.excludedMemberItems.push({
+                            key: s.item.geomKey,
+                            label: (s.item.kind || 'beam') + ' ' + (s.item.gridInfo || '') + ' (merged)'
+                        });
+                    }
+                });
+                var n1M = (ch.dir === 'X')
+                    ? { x: Geometry.round(first.sMin * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(ch.fixed * toM, 4) }
+                    : { x: Geometry.round(ch.fixed * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(first.sMin * toM, 4) };
+                var n2M = (ch.dir === 'X')
+                    ? { x: Geometry.round(last.sMax * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(ch.fixed * toM, 4) }
+                    : { x: Geometry.round(ch.fixed * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(last.sMax * toM, 4) };
+                state.project.options.mergedBeamItems.push({
+                    id: InputManager.uid('mrg'),
+                    levelId: refMem.levelId || '',
+                    levelName: refMem.levelName || ref.level || '',
+                    kind: (refMem.kind === 'secondary_beam') ? 'secondary_beam' : 'main_beam',
+                    direction: ch.dir,
+                    gridInfo: 'Merged (' + ch.segs.length + ' segs)',
+                    widthMm: Number(refMem.widthMm) || 0,
+                    depthMm: Number(refMem.depthMm) || 0,
+                    beta: Number(refMem.beta) || 0,
+                    n1M: n1M,
+                    n2M: n2M
+                });
+                mergedCount++;
+            });
+
+            ensureModelGenerated();
+            renderOverviewStats();
+            renderRemovedMembersList();
+            renderEntityInspector(null);
+            if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+            var msg = 'Merged ' + mergedCount + ' continuous beam(s) and cleaned orphan split node(s).' + (skippedColJunctions > 0 ? ' (Skipped ' + skippedColJunctions + ' column joint(s).)' : '') + ' (Ctrl+Z to undo)';
+            showToast(msg, 'success');
+        }
+
+        // Feature #4: Shift multi-selected Columns & Beams along X, Y, Z
+        function shiftSelectedEntities() {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) return;
+            var sel = ThreePreview.initialized ? ThreePreview.getSelectedMembers() : [];
+            if (sel.length === 0) {
+                showToast('Select one or more columns or beams in 3D first.', 'warning');
+                return;
+            }
+            var dxU = Number($('input-ent-dx') ? $('input-ent-dx').value : 0) || 0;
+            var dyU = Number($('input-ent-dy') ? $('input-ent-dy').value : 0) || 0;
+            var dzU = Number($('input-ent-dz') ? $('input-ent-dz').value : 0) || 0;
+            if (Math.abs(dxU) < 1e-6 && Math.abs(dyU) < 1e-6 && Math.abs(dzU) < 1e-6) {
+                showToast('Enter at least one non-zero shift value (ΔX, ΔY, or ΔZ).', 'warning');
+                return;
+            }
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var toM = isMM ? 0.001 : 1.0;
+            var dxM = dxU * toM, dyM = dyU * toM, dzM = dzU * toM;
+
+            if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+            if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+            push3DUndoSnapshot('Shift ' + sel.length + ' member(s) by (' + dxU + ', ' + dyU + ', ' + dzU + ')');
+
+            var moved = 0;
+            sel.forEach(function (it) {
+                var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
+                if (!mem) return;
+                var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+                if (!a || !b) return;
+                if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                    state.project.options.excludedMemberItems.push({
+                        key: mem.geomKey,
+                        label: (mem.kind || 'member') + ' ' + (mem.gridInfo || '') + ' (shifted)'
+                    });
+                }
+                state.project.options.customNodeBeams.push({
+                    id: InputManager.uid('shf'),
+                    label: (mem.gridInfo || (mem.kind === 'column' ? 'Col' : 'Beam')) + ' (Shifted)',
+                    kind: mem.kind || 'main_beam',
+                    levelId: mem.levelId || 'custom_2node',
+                    levelName: mem.levelName || '',
+                    widthMm: Number(mem.widthMm) || 0,
+                    depthMm: Number(mem.depthMm) || 0,
+                    dimXMm: Number(mem.dimXMm) || 0,
+                    dimZMm: Number(mem.dimZMm) || 0,
+                    beta: Number(mem.beta) || 0,
+                    n1M: {
+                        x: Geometry.round(a.x * toM + dxM, 4),
+                        y: Geometry.round(a.y * toM + dyM, 4),
+                        z: Geometry.round(a.z * toM + dzM, 4)
+                    },
+                    n2M: {
+                        x: Geometry.round(b.x * toM + dxM, 4),
+                        y: Geometry.round(b.y * toM + dyM, 4),
+                        z: Geometry.round(b.z * toM + dzM, 4)
+                    }
+                });
+                moved++;
+            });
+
+            ensureModelGenerated();
+            renderOverviewStats();
+            renderRemovedMembersList();
+            renderCustomBeamsList();
+            renderEntityInspector(null);
+            if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+            var u = Geometry.unitShort(state.project.lengthUnit);
+            showToast('Shifted ' + moved + ' member(s) by (ΔX=' + dxU + ', ΔY=' + dyU + ', ΔZ=' + dzU + ') ' + u + '. (Ctrl+Z to undo)', 'success');
+        }
+
+        // Feature #5: Copy & Paste selected beams and slabs to another level by distance OR base→destination node
+        function openCopyPasteLevelModal() {
+            var model = state.lastResult && state.lastResult.model;
+            var grid = state.lastResult && state.lastResult.grid;
+            if (!model || !grid) return;
+            var allSel = ThreePreview.initialized ? ThreePreview.getSelectedItems() : [];
+            var beams = allSel.filter(function (x) { return x && x.type === 'Member' && x.kind !== 'column' && x.geomKey; });
+            var plates = allSel.filter(function (x) { return x && x.type === 'Plate' && x.geomKey; });
+            if (beams.length === 0 && plates.length === 0) {
+                showToast('Select one or more beams and/or slab plates in 3D first.', 'warning');
+                return;
+            }
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var toM = isMM ? 0.001 : 1.0;
+            var dec = isMM ? 1 : 4;
+            var u = Geometry.unitShort(state.project.lengthUnit);
+
+            // Detect representative source elevation
+            var srcElev = 0;
+            if (beams.length > 0) {
+                var bm0 = (model.members || []).find(function (m) { return m.geomKey === beams[0].geomKey; });
+                if (bm0 && model.nodeById[bm0.n1]) srcElev = model.nodeById[bm0.n1].y;
+            } else if (plates.length > 0) {
+                var pl0 = (model.plates || []).find(function (p) { return p.geomKey === plates[0].geomKey; });
+                if (pl0 && model.nodeById[pl0.nodes[0]]) srcElev = model.nodeById[pl0.nodes[0]].y;
+            }
+
+            var lvOpts = '<option value="">— Custom ΔY offset —</option>';
+            (grid.activeLevels || []).forEach(function (lv) {
+                if (lv.category === 'founding') return;
+                var dyLv = Geometry.round(lv.elevation - srcElev, dec);
+                lvOpts += '<option value="' + dyLv + '">' + escHtml(lv.name) + ' (Y = ' + lv.elevation + ' ' + u + ', ΔY = ' + (dyLv >= 0 ? '+' : '') + dyLv + ')</option>';
+            });
+
+            var pickedPair = [];
+            if (ThreePreview.initialized) {
+                var bn = ThreePreview.getBeamNodes ? ThreePreview.getBeamNodes() : [];
+                if (bn.length >= 2) pickedPair = [bn[0].id, bn[1].id];
+                else if (ThreePreview.measureNodes && ThreePreview.measureNodes.length >= 2) {
+                    pickedPair = [ThreePreview.measureNodes[0].id, ThreePreview.measureNodes[1].id];
+                }
+            }
+
+            showModal(
+                'Copy / Paste Beams & Slabs to Another Level',
+                '<p style="margin:0 0 10px;font-size:12px;">Selected: <strong>' + beams.length + ' beam(s)</strong> and <strong>' + plates.length + ' slab plate(s)</strong> (reference Y = <code>' + Geometry.round(srcElev, dec) + ' ' + u + '</code>).</p>' +
+                '<div class="field mb-2"><label>Copy Mode</label>' +
+                    '<select id="cp-mode">' +
+                        '<option value="distance">By Distance (ΔX, ΔY, ΔZ) / Target Level</option>' +
+                        '<option value="nodes">By Base Node → Destination Node</option>' +
+                    '</select>' +
+                '</div>' +
+                '<div id="cp-pane-dist" class="rz-group-box">' +
+                    '<div class="field mb-2"><label>Quick Target Level (auto-fills ΔY)</label><select id="cp-target-lv">' + lvOpts + '</select></div>' +
+                    '<div class="rz-fields-row">' +
+                        '<div class="field"><label>ΔX (' + u + ')</label><input type="number" step="any" id="cp-dx" value="0"></div>' +
+                        '<div class="field"><label>ΔY (' + u + ')</label><input type="number" step="any" id="cp-dy" value="' + (isMM ? 3000 : 3) + '"></div>' +
+                        '<div class="field"><label>ΔZ (' + u + ')</label><input type="number" step="any" id="cp-dz" value="0"></div>' +
+                    '</div>' +
+                '</div>' +
+                '<div id="cp-pane-nodes" class="rz-group-box" style="display:none;">' +
+                    '<div class="rz-fields-row">' +
+                        '<div class="field"><label>Base Node ID</label><input type="number" id="cp-base-node" value="' + (pickedPair[0] || '') + '" placeholder="e.g. 12"></div>' +
+                        '<div class="field"><label>Destination Node ID</label><input type="number" id="cp-dest-node" value="' + (pickedPair[1] || '') + '" placeholder="e.g. 48"></div>' +
+                    '</div>' +
+                    '<div id="cp-node-delta-preview" style="font-size:11.5px;color:#0f766e;font-weight:600;margin-top:6px;">Enter Base &amp; Destination node IDs (or pre-pick with Pick 2 Nodes / Measure).</div>' +
+                '</div>',
+                [
+                    { label: 'Cancel', cls: 'btn' },
+                    {
+                        label: 'Copy & Paste to 3D & STAAD',
+                        cls: 'btn btn-primary',
+                        onClick: function () {
+                            var mode = $('cp-mode').value;
+                            var dxU = 0, dyU = 0, dzU = 0;
+                            if (mode === 'nodes') {
+                                var bId = parseInt($('cp-base-node').value, 10);
+                                var dId = parseInt($('cp-dest-node').value, 10);
+                                var bnObj = model.nodeById[bId], dnObj = model.nodeById[dId];
+                                if (!bnObj || !dnObj) {
+                                    showToast('Enter valid existing Base and Destination Node IDs.', 'warning');
+                                    return;
+                                }
+                                dxU = dnObj.x - bnObj.x;
+                                dyU = dnObj.y - bnObj.y;
+                                dzU = dnObj.z - bnObj.z;
+                            } else {
+                                dxU = Number($('cp-dx').value) || 0;
+                                dyU = Number($('cp-dy').value) || 0;
+                                dzU = Number($('cp-dz').value) || 0;
+                            }
+                            if (Math.abs(dxU) < 1e-6 && Math.abs(dyU) < 1e-6 && Math.abs(dzU) < 1e-6) {
+                                showToast('Offset is zero — specify a non-zero distance or distinct nodes.', 'warning');
+                                return;
+                            }
+                            var dxM = dxU * toM, dyM = dyU * toM, dzM = dzU * toM;
+                            if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                            if (!Array.isArray(state.project.options.customPlates)) state.project.options.customPlates = [];
+                            push3DUndoSnapshot('Copy/paste ' + beams.length + ' beam(s), ' + plates.length + ' slab(s)');
+
+                            var cBeams = 0, cPlates = 0;
+                            beams.forEach(function (it) {
+                                var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
+                                if (!mem) return;
+                                var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+                                if (!a || !b) return;
+                                state.project.options.customNodeBeams.push({
+                                    id: InputManager.uid('cpb'),
+                                    label: (mem.gridInfo || 'Beam') + ' (Copy)',
+                                    kind: mem.kind || 'main_beam',
+                                    levelId: 'custom_2node',
+                                    levelName: 'Copied (' + Geometry.round((a.y + dyU + b.y + dyU) * 0.5, dec) + ')',
+                                    widthMm: Number(mem.widthMm) || 0,
+                                    depthMm: Number(mem.depthMm) || 0,
+                                    beta: Number(mem.beta) || 0,
+                                    n1M: { x: Geometry.round(a.x * toM + dxM, 4), y: Geometry.round(a.y * toM + dyM, 4), z: Geometry.round(a.z * toM + dzM, 4) },
+                                    n2M: { x: Geometry.round(b.x * toM + dxM, 4), y: Geometry.round(b.y * toM + dyM, 4), z: Geometry.round(b.z * toM + dzM, 4) }
+                                });
+                                cBeams++;
+                            });
+                            plates.forEach(function (it) {
+                                var pl = (model.plates || []).find(function (p) { return p.geomKey === it.geomKey; });
+                                if (!pl || !Array.isArray(pl.nodes) || pl.nodes.length !== 4) return;
+                                var pts = pl.nodes.map(function (nid) { return model.nodeById[nid]; });
+                                if (pts.some(function (pt) { return !pt; })) return;
+                                state.project.options.customPlates.push({
+                                    id: InputManager.uid('cpp'),
+                                    label: (pl.bayId || 'Slab') + ' (Copy)',
+                                    nodesM: pts.map(function (pt) {
+                                        return {
+                                            x: Geometry.round(pt.x * toM + dxM, 4),
+                                            y: Geometry.round(pt.y * toM + dyM, 4),
+                                            z: Geometry.round(pt.z * toM + dzM, 4)
+                                        };
+                                    }),
+                                    thicknessMm: Number(pl.thicknessMm) || 150,
+                                    meshMode: 'panel',
+                                    meshSizeM: null
+                                });
+                                cPlates++;
+                            });
+
+                            ensureModelGenerated();
+                            renderOverviewStats();
+                            renderCustomBeamsList();
+                            renderCustomPlatesList();
+                            renderEntityInspector(null);
+                            if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+                            showToast('Copied ' + cBeams + ' beam(s) and ' + cPlates + ' slab(s) by (ΔX=' + Geometry.round(dxU, dec) + ', ΔY=' + Geometry.round(dyU, dec) + ', ΔZ=' + Geometry.round(dzU, dec) + ') ' + u + '. (Ctrl+Z to undo)', 'success');
+                        }
+                    }
+                ]
+            );
+
+            function syncCpMode() {
+                var isNodes = ($('cp-mode').value === 'nodes');
+                $('cp-pane-dist').style.display = isNodes ? 'none' : '';
+                $('cp-pane-nodes').style.display = isNodes ? '' : 'none';
+                updateNodeDeltaPreview();
+            }
+            function updateNodeDeltaPreview() {
+                var prev = $('cp-node-delta-preview');
+                if (!prev) return;
+                var bObj = model.nodeById[parseInt($('cp-base-node').value, 10)];
+                var dObj = model.nodeById[parseInt($('cp-dest-node').value, 10)];
+                if (!bObj || !dObj) {
+                    prev.style.color = '#64748b';
+                    prev.textContent = 'Enter valid Base & Destination node IDs (or pre-pick with Pick 2 Nodes / Measure).';
+                    return;
+                }
+                prev.style.color = '#0f766e';
+                prev.textContent = '→ ΔX = ' + Geometry.round(dObj.x - bObj.x, dec) + ' ' + u + ', ΔY = ' + Geometry.round(dObj.y - bObj.y, dec) + ' ' + u + ', ΔZ = ' + Geometry.round(dObj.z - bObj.z, dec) + ' ' + u;
+            }
+            $('cp-mode').onchange = syncCpMode;
+            $('cp-target-lv').onchange = function () {
+                if ($('cp-target-lv').value !== '') $('cp-dy').value = $('cp-target-lv').value;
+            };
+            $('cp-base-node').oninput = updateNodeDeltaPreview;
+            $('cp-dest-node').oninput = updateNodeDeltaPreview;
+            updateNodeDeltaPreview();
+        }
+
+        if ($('btn-merge-beams')) $('btn-merge-beams').onclick = mergeSelectedMainBeams;
+        if ($('btn-shift-entities')) $('btn-shift-entities').onclick = shiftSelectedEntities;
+        if ($('btn-copy-paste-level')) $('btn-copy-paste-level').onclick = openCopyPasteLevelModal;
         $('btn-shift-sec-x').onclick = function () {
             shiftSelectedSecondaryBeams('X', Number($('input-shift-dx').value));
         };
@@ -6438,7 +7602,7 @@
                     var ws = state.lastResult && state.lastResult.model && state.lastResult.model.windSummary;
                     if (ws && ws.valid && ws.peak) {
                         var match = (ws.cases || []).find(function (c) { return c.dir === wdir; });
-                        var fStr = match ? (' | ΣFX=' + match.totalFXKn + ' kN, ΣFZ=' + match.totalFZKn + ' kN') : (ws.enabled ? '' : ' (Preview — enable Emit in Wind tab)');
+                        var fStr = match ? (' | ΣFX=' + match.totalFXKn + ' kN, ΣFZ=' + match.totalFZKn + ' kN') : (ws.enabled ? '' : ' (Preview — enable Apply in Wind tab)');
                         info.textContent = 'Wind ' + wdir + ' (IS 875:2015) · Peak pd = ' + ws.peak.pdKn.toFixed(3) + ' kN/m²' + fStr;
                     } else {
                         info.textContent = 'Wind Direction Preview: ' + wdir + ' (Blue = Windward Pressure, Red = Leeward Suction, Amber = Side)';
@@ -6447,6 +7611,175 @@
             }
         }
         window.__syncWind3D = syncWind3D;
+
+        // Tekla-style 3D Clip View controls (Plan / Elevation / Cross Section)
+        function setClipPresetBtnActive(activeId) {
+            ['clip-btn-full', 'clip-btn-plan', 'clip-btn-elev', 'clip-btn-sec'].forEach(function (id) {
+                var el = $(id);
+                if (el) el.classList.toggle('active', id === activeId);
+            });
+        }
+
+        function syncClipViewUI() {
+            if (!$('clip-enabled') || !ThreePreview.clip) return;
+            var c = ThreePreview.clip;
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var fromM = isMM ? 1000.0 : 1.0;
+            var dec = isMM ? 0 : 2;
+            var step = isMM ? '50' : '0.05';
+            if ($('clip-unit-label')) $('clip-unit-label').textContent = isMM ? 'mm' : 'm';
+            $('clip-enabled').checked = Boolean(c.enabled);
+            if ($('clip-show-box')) $('clip-show-box').checked = Boolean(c.showBox);
+
+            [['x', 'baseMinX', 'baseMaxX', 'xMin', 'xMax'],
+             ['y', 'baseMinY', 'baseMaxY', 'yMin', 'yMax'],
+             ['z', 'baseMinZ', 'baseMaxZ', 'zMin', 'zMax']].forEach(function (ax) {
+                var k = ax[0];
+                var bLo = c[ax[1]] * fromM, bHi = c[ax[2]] * fromM;
+                var lo = c[ax[3]] * fromM, hi = c[ax[4]] * fromM;
+                var numLo = $('clip-' + k + '-min'), numHi = $('clip-' + k + '-max');
+                var rngLo = $('clip-' + k + '-min-r'), rngHi = $('clip-' + k + '-max-r');
+                if (rngLo) { rngLo.min = bLo.toFixed(dec); rngLo.max = bHi.toFixed(dec); rngLo.step = step; rngLo.value = lo.toFixed(dec); }
+                if (rngHi) { rngHi.min = bLo.toFixed(dec); rngHi.max = bHi.toFixed(dec); rngHi.step = step; rngHi.value = hi.toFixed(dec); }
+                if (numLo && document.activeElement !== numLo) { numLo.step = isMM ? '100' : '0.1'; numLo.value = lo.toFixed(dec); }
+                if (numHi && document.activeElement !== numHi) { numHi.step = isMM ? '100' : '0.1'; numHi.value = hi.toFixed(dec); }
+            });
+
+            // Populate Quick Level Plan Slice dropdown from active levels
+            var lvSel = $('clip-level-preset');
+            if (lvSel && state.lastResult && state.lastResult.grid) {
+                var curVal = lvSel.value;
+                var uShort = Geometry.unitShort(state.project.lengthUnit);
+                var toM = isMM ? 0.001 : 1.0;
+                var opts = '<option value="">Quick Level Plan Slice...</option>';
+                (state.lastResult.grid.activeLevels || []).forEach(function (lv) {
+                    var elevM = Geometry.round(lv.elevation * toM, 4);
+                    opts += '<option value="' + elevM + '">' + escHtml(lv.name) + ' (' + lv.elevation + ' ' + uShort + ')</option>';
+                });
+                if (lvSel.innerHTML !== opts) {
+                    lvSel.innerHTML = opts;
+                    lvSel.value = curVal;
+                }
+            }
+            if (!c.enabled) setClipPresetBtnActive('clip-btn-full');
+        }
+        ThreePreview.onClipBoundsChange = syncClipViewUI;
+        window.__syncClip3D = syncClipViewUI;
+
+        if ($('clip-enabled')) {
+            $('clip-enabled').onchange = function (e) {
+                ThreePreview.setClip({ enabled: e.target.checked }, e.target.checked);
+                if (!e.target.checked) setClipPresetBtnActive('clip-btn-full');
+                syncClipViewUI();
+            };
+        }
+        if ($('clip-show-box')) {
+            $('clip-show-box').onchange = function (e) {
+                ThreePreview.setClip({ showBox: e.target.checked });
+            };
+        }
+        ['x', 'y', 'z'].forEach(function (ax) {
+            ['min', 'max'].forEach(function (edge) {
+                var key = ax + (edge === 'min' ? 'Min' : 'Max');
+                var rngEl = $('clip-' + ax + '-' + edge + '-r');
+                var numEl = $('clip-' + ax + '-' + edge);
+                function applyVal(rawVal) {
+                    var v = Number(rawVal);
+                    if (!isFinite(v)) return;
+                    var toM = (state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+                    var patch = { enabled: true };
+                    patch[key] = v * toM;
+                    ThreePreview.setClip(patch, true);
+                    syncClipViewUI();
+                }
+                if (rngEl) rngEl.oninput = function () { applyVal(rngEl.value); };
+                if (numEl) numEl.oninput = function () { applyVal(numEl.value); };
+            });
+        });
+
+        function applyLevelPlanSlice(elevM) {
+            var c = ThreePreview.clip;
+            if (!c || !isFinite(elevM)) return;
+            var halfBand = 0.65; // ±0.65 m captures floor slab, beams & stub columns above/below cleanly
+            ThreePreview.setClip({
+                enabled: true,
+                xMin: c.baseMinX, xMax: c.baseMaxX,
+                yMin: Math.max(c.baseMinY, elevM - halfBand),
+                yMax: Math.min(c.baseMaxY, elevM + halfBand),
+                zMin: c.baseMinZ, zMax: c.baseMaxZ
+            }, true);
+            setClipPresetBtnActive('clip-btn-plan');
+            syncClipViewUI();
+            ThreePreview.setView('top');
+        }
+
+        if ($('clip-level-preset')) {
+            $('clip-level-preset').onchange = function () {
+                if ($('clip-level-preset').value === '') return;
+                applyLevelPlanSlice(Number($('clip-level-preset').value));
+            };
+        }
+        if ($('clip-btn-full')) {
+            $('clip-btn-full').onclick = function () {
+                ThreePreview.resetClip(false);
+                if ($('clip-level-preset')) $('clip-level-preset').value = '';
+                setClipPresetBtnActive('clip-btn-full');
+                syncClipViewUI();
+            };
+        }
+        if ($('clip-btn-reset')) {
+            $('clip-btn-reset').onclick = function () {
+                ThreePreview.resetClip(ThreePreview.clip.enabled);
+                if ($('clip-level-preset')) $('clip-level-preset').value = '';
+                setClipPresetBtnActive(ThreePreview.clip.enabled ? '' : 'clip-btn-full');
+                syncClipViewUI();
+            };
+        }
+        if ($('clip-btn-plan')) {
+            $('clip-btn-plan').onclick = function () {
+                var c = ThreePreview.clip;
+                if (!c) return;
+                var lvVal = $('clip-level-preset') && $('clip-level-preset').value !== '' ? Number($('clip-level-preset').value) : null;
+                var targetY = (lvVal !== null && isFinite(lvVal)) ? lvVal : ((c.baseMinY + c.baseMaxY) * 0.5);
+                applyLevelPlanSlice(targetY);
+            };
+        }
+        if ($('clip-btn-elev')) {
+            $('clip-btn-elev').onclick = function () {
+                var c = ThreePreview.clip;
+                if (!c) return;
+                var midZ = (c.baseMinZ + c.baseMaxZ) * 0.5;
+                var band = Math.min(1.5, Math.max(0.6, (c.baseMaxZ - c.baseMinZ) * 0.12));
+                ThreePreview.setClip({
+                    enabled: true,
+                    xMin: c.baseMinX, xMax: c.baseMaxX,
+                    yMin: c.baseMinY, yMax: c.baseMaxY,
+                    zMin: Math.max(c.baseMinZ, midZ - band),
+                    zMax: Math.min(c.baseMaxZ, midZ + band)
+                }, true);
+                setClipPresetBtnActive('clip-btn-elev');
+                syncClipViewUI();
+                ThreePreview.setView('front');
+            };
+        }
+        if ($('clip-btn-sec')) {
+            $('clip-btn-sec').onclick = function () {
+                var c = ThreePreview.clip;
+                if (!c) return;
+                var midX = (c.baseMinX + c.baseMaxX) * 0.5;
+                var band = Math.min(1.5, Math.max(0.6, (c.baseMaxX - c.baseMinX) * 0.12));
+                ThreePreview.setClip({
+                    enabled: true,
+                    xMin: Math.max(c.baseMinX, midX - band),
+                    xMax: Math.min(c.baseMaxX, midX + band),
+                    yMin: c.baseMinY, yMax: c.baseMaxY,
+                    zMin: c.baseMinZ, zMax: c.baseMaxZ
+                }, true);
+                setClipPresetBtnActive('clip-btn-sec');
+                syncClipViewUI();
+                ThreePreview.setView('side');
+            };
+        }
 
         [
             ['vis-columns', 'columns'], ['vis-main-beams', 'main_beams'], ['vis-sec-beams', 'sec_beams'],
@@ -6634,13 +7967,22 @@
                     var hadBeamNodes = (ThreePreview.getBeamNodes && ThreePreview.getBeamNodes().length > 0);
                     var hadNodes = (ThreePreview.getPickedNodes && ThreePreview.getPickedNodes().length > 0);
                     var hadMeasure = Boolean(ThreePreview.hasMeasure && ThreePreview.hasMeasure());
-                    if (hadSel || hadBeamNodes || hadNodes || hadMeasure) {
+                    var curMode = (ThreePreview.state && ThreePreview.state.interactionMode) || 'inspect';
+                    var nonInspectActive = (curMode !== 'inspect') ||
+                        ['tool-multi', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].some(function (id) {
+                            var btn = $(id);
+                            return Boolean(btn && (btn.classList.contains('active') || btn.classList.contains('multi-active') || btn.classList.contains('danger-active')));
+                        });
+                    if (hadSel || hadBeamNodes || hadNodes || hadMeasure || nonInspectActive) {
                         e.preventDefault();
-                        ThreePreview.clearSelection();
+                        if (hadSel) ThreePreview.clearSelection();
                         if (hadBeamNodes && ThreePreview.clearBeamNodes) ThreePreview.clearBeamNodes();
                         if (hadNodes && ThreePreview.clearPickedNodes) ThreePreview.clearPickedNodes();
                         if (hadMeasure && ThreePreview.clearMeasure) ThreePreview.clearMeasure();
-                        renderEntityInspector(null);
+                        if (nonInspectActive && $('tool-inspect')) {
+                            $('tool-inspect').click();
+                        }
+                        if (hadSel) renderEntityInspector(null);
                     }
                 }
                 return;
@@ -6777,7 +8119,7 @@
                     msgs.push('<div class="alert alert-warning" style="margin-bottom:4px;"><div>⚠️</div><div>' + escHtml(m) + '</div></div>');
                 });
                 if (res.valid && !wc.enabled) {
-                    msgs.push('<div class="alert alert-warning" style="margin-bottom:4px;align-items:center;justify-content:space-between;gap:10px;"><div style="display:flex;gap:8px;align-items:center;"><span>⚠️</span><span><strong>Wind pressure is calculated, but NOT applied to the STAAD model yet.</strong> Check <em>Emit Wind Load Cases in .STD</em> above (or click the button) to add <code>LOAD ' + (wc.startLoadCase || 3) + '…</code> commands.</span></div><button type="button" class="btn btn-sm btn-primary" id="btn-wl-quick-enable" style="white-space:nowrap;">Enable &amp; Apply</button></div>');
+                    msgs.push('<div class="alert alert-warning" style="margin-bottom:4px;align-items:center;justify-content:space-between;gap:10px;"><div style="display:flex;gap:8px;align-items:center;"><span>⚠️</span><span><strong>Wind pressure is calculated, but NOT applied to the STAAD model yet.</strong> Check <em>Apply Wind Load Cases in .STD</em> above (or click the button) to add <code>LOAD ' + (wc.startLoadCase || 3) + '…</code> commands.</span></div><button type="button" class="btn btn-sm btn-primary" id="btn-wl-quick-enable" style="white-space:nowrap;">Enable &amp; Apply</button></div>');
                 } else if (res.enabled && res.cases && res.cases.length > 0) {
                     var cFirst = res.cases[0].num;
                     var cLast = res.cases[res.cases.length - 1].num;
@@ -6857,6 +8199,44 @@
                     cBody.innerHTML = cases.map(function (c) {
                         return '<tr><td><strong>LOAD ' + c.num + '</strong></td><td>' + escHtml(c.title) + '</td><td>' + c.cNet.minX + ' / ' + c.cNet.maxX + '</td><td>' + c.cNet.minZ + ' / ' + c.cNet.maxZ + '</td><td><strong>' + c.totalFXKn.toFixed(2) + '</strong></td><td><strong>' + c.totalFZKn.toFixed(2) + '</strong></td><td>' + (c.roofUpliftKnM2 > 0 ? ('+' + c.roofUpliftKnM2.toFixed(3)) : '—') + '</td></tr>';
                     }).join('');
+                }
+                // Show custom 3D Wind loads with delete buttons
+                var wCustomItems = (state.project.loadings && state.project.loadings.wind && Array.isArray(state.project.loadings.wind.items)) ? state.project.loadings.wind.items : [];
+                if (wCustomItems.length > 0) {
+                    var wlLu = state.project.lengthUnit || 'METER';
+                    var wlFu = state.project.forceUnit || 'KN';
+                    var wlLs = Geometry.unitShort(wlLu), wlFs = Geometry.forceShort(wlFu);
+                    var wlLF = (wlLu === 'MILLIMETER') ? 1000 : 1, wlFF = Geometry.forceFactor('KN', wlFu);
+                    cBody.innerHTML += wCustomItems.map(function (wi) {
+                        var isNd = (wi.targetType === 'node');
+                        var isPl = (wi.targetType === 'plate');
+                        var valS = '';
+                        var tagS = '';
+                        if (isNd) {
+                            var wlMF = wlFF * (wlLu === 'MILLIMETER' ? 1000 : 1);
+                            var jParts = [];
+                            if (Math.abs(Number(wi.fxKn) || 0) > 1e-6) jParts.push('FX ' + fmtLoadNum(Number(wi.fxKn) * wlFF));
+                            if (Math.abs(Number(wi.fyKn) || 0) > 1e-6) jParts.push('FY ' + fmtLoadNum(Number(wi.fyKn) * wlFF));
+                            if (Math.abs(Number(wi.fzKn) || 0) > 1e-6) jParts.push('FZ ' + fmtLoadNum(Number(wi.fzKn) * wlFF));
+                            if (Math.abs(Number(wi.mxKnm) || 0) > 1e-6) jParts.push('MX ' + fmtLoadNum(Number(wi.mxKnm) * wlMF));
+                            if (Math.abs(Number(wi.myKnm) || 0) > 1e-6) jParts.push('MY ' + fmtLoadNum(Number(wi.myKnm) * wlMF));
+                            if (Math.abs(Number(wi.mzKnm) || 0) > 1e-6) jParts.push('MZ ' + fmtLoadNum(Number(wi.mzKnm) * wlMF));
+                            valS = jParts.join(' ');
+                            tagS = 'JOINT LOAD · ' + ((wi.nodeKeys && wi.nodeKeys.length) || 0) + ' node';
+                        } else {
+                            var cf = isPl ? (wlFF / (wlLF * wlLF)) : (wi.kind === 'UNI' ? (wlFF / wlLF) : wlFF);
+                            var un = isPl ? (wlFs + '/' + wlLs + '²') : (wi.kind === 'UNI' ? (wlFs + '/' + wlLs) : (wi.kind === 'UMOM' ? (wlFs + '-' + wlLs + '/' + wlLs) : wlFs));
+                            valS = (Number(wi.sign) < 0 ? '-' : '+') + fmtLoadNum(Number(wi.valueKn) * cf) + ' ' + un;
+                            tagS = (isPl ? ((wi.direction === 'GY') ? 'FLOOR/ONEWAY ' : 'Plate PR ') : ('Member ' + escHtml(wi.kind || 'UNI') + ' ')) + escHtml(wi.direction || '') + ' · ' + ((wi.geomKeys && wi.geomKeys.length) || 0) + ' elem';
+                        }
+                        return '<tr style="background:#f8fafc;">' +
+                            '<td><strong>' + (wi.windCaseNum === 'all' ? 'ALL WL' : ('LOAD ' + wi.windCaseNum)) + '</strong></td>' +
+                            '<td colspan="4">' + escHtml(wi.label || 'Custom Wind') + ' <span class="text-muted" style="font-size:11px;">(3D ' + tagS + ')</span></td>' +
+                            '<td><strong>' + valS + '</strong></td>' +
+                            '<td><button type="button" class="btn btn-sm btn-danger" style="padding:1px 6px;font-size:11px;" data-del-custom-load="' + escHtml(wi.id) + '" data-del-load-case="wind" title="Delete custom wind load">✕</button></td>' +
+                        '</tr>';
+                    }).join('');
+                    bindDeleteCustomLoadButtons(cBody);
                 }
             }
         }
@@ -7068,7 +8448,7 @@
             } else {
                 badge.textContent = (sr && (sr.combCount > 0 || sr.performAnalysis)) ? 'Combs / Analysis Only' : 'Disabled';
                 badge.className = (sr && (sr.combCount > 0 || sr.performAnalysis)) ? 'tag tag-blue' : 'tag tag-slate';
-                parts.push('<div>Seismic Response Spectrum cases are disabled. Toggle the checkbox above to emit <code>FLOOR</code> groups, <code>CUT OFF MODE SHAPE</code>, <code>LOAD R1</code>, and <code>LOAD 11–13</code>.</div>');
+                parts.push('<div>Seismic Response Spectrum cases are disabled. Toggle the checkbox above to apply <code>FLOOR</code> groups, <code>CUT OFF MODE SHAPE</code>, <code>LOAD R1</code>, and <code>LOAD 11–13</code>.</div>');
             }
             if (sr && sr.combCount > 0) {
                 parts.push('<div style="margin-top:5px;"><strong>LOAD COMB Matrix:</strong> <strong>' + sr.combCount + '</strong> combinations generated starting at <code>LOAD COMB ' + (sc.combStartNum || 20) + '</code>.</div>');
@@ -7310,7 +8690,7 @@
                     };
                 } else if (!isCustom && svcCnt === 0 && sr && sr.cfg && sr.cfg.includeServiceComb === false) {
                     missEl.style.display = 'block';
-                    missEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Unfactored / Serviceability combinations are currently unchecked. Check <strong>Include Unfactored Service</strong> above to show and emit them.</div></div>';
+                    missEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Unfactored / Serviceability combinations are currently unchecked. Check <strong>Include Unfactored Service</strong> above to show and apply them.</div></div>';
                 } else {
                     missEl.style.display = 'none';
                     missEl.innerHTML = '';
@@ -7633,9 +9013,9 @@
                 var elNote = (dr.elStats && dr.elStats.scaledCount > 0)
                     ? (' · <code>ELY/ELZ</code> auto-scaled on <strong>' + dr.elStats.scaledCount + '</strong> col(s) (max ELY=' + dr.elStats.maxEly + ', ELZ=' + dr.elStats.maxElz + ')')
                     : '';
-                sumEl.innerHTML = '<div class="alert alert-success" style="margin:0;"><div>✓</div><div><strong>Active in .STD (<code>CODE INDIAN</code>):</strong> <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>FYSEC ' + dr.converted.fySec + '</code> (' + escHtml(uF) + '/' + escHtml(uL) + '²) · Column cover <code>' + dr.converted.colClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.columns + ' cols) · Beam cover <code>' + dr.converted.beamClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.beams + ' beams)' + elNote + (dr.converted.loadList ? (' · <code>LOAD LIST ' + escHtml(dr.converted.loadList) + '</code>') : '') + ' · <em>Auto-emits <code>PERFORM ANALYSIS PRINT STATICS CHECK</code> before design.</em></div></div>';
+                sumEl.innerHTML = '<div class="alert alert-success" style="margin:0;"><div>✓</div><div><strong>Active in .STD (<code>CODE INDIAN</code>):</strong> <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>FYSEC ' + dr.converted.fySec + '</code> (' + escHtml(uF) + '/' + escHtml(uL) + '²) · Column cover <code>' + dr.converted.colClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.columns + ' cols) · Beam cover <code>' + dr.converted.beamClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.beams + ' beams)' + elNote + (dr.converted.loadList ? (' · <code>LOAD LIST ' + escHtml(dr.converted.loadList) + '</code>') : '') + ' · <em>Auto-applies <code>PERFORM ANALYSIS PRINT STATICS CHECK</code> before design.</em></div></div>';
             } else {
-                sumEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Preview values in active STAAD units: <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>CLEAR ' + dr.converted.colClear + '</code> (col) / <code>' + dr.converted.beamClear + '</code> (beam) ' + escHtml(uL) + '. Check <strong>Emit Concrete Design Block</strong> above to include IS 456 design commands in the <code>.STD</code> file.</div></div>';
+                sumEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Preview values in active STAAD units: <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>CLEAR ' + dr.converted.colClear + '</code> (col) / <code>' + dr.converted.beamClear + '</code> (beam) ' + escHtml(uL) + '. Check <strong>Apply Concrete Design Block</strong> above to include IS 456 design commands in the <code>.STD</code> file.</div></div>';
             }
             var elRows = Array.isArray(dr.elRows) ? dr.elRows : [];
             if ($('cd-el-count')) $('cd-el-count').textContent = String(elRows.length);

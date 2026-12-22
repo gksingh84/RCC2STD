@@ -113,11 +113,13 @@
                 excludedPlateItems: [],
                 customPlates: [],
                 customNodeBeams: [],
+                mergedBeamItems: [],
                 memberBetaOverrides: [],
                 memberSizeOverrides: [],
                 plateThicknessOverrides: [],
                 baySecDirOverrides: {},
                 baySecOverrides: {},
+                levelSecCountOverrides: {},
                 additionalColumns: [],
                 autoFrameAdditionalCols: true,
                 columnTopOverrides: [],
@@ -407,6 +409,12 @@
         }
         if (!Array.isArray(merged.options.customNodeBeams)) {
             merged.options.customNodeBeams = [];
+        }
+        if (!Array.isArray(merged.options.mergedBeamItems)) {
+            merged.options.mergedBeamItems = [];
+        }
+        if (!merged.options.levelSecCountOverrides || typeof merged.options.levelSecCountOverrides !== 'object') {
+            merged.options.levelSecCountOverrides = {};
         }
         if (merged.options.releaseSecondaryBeams === undefined) {
             merged.options.releaseSecondaryBeams = true;

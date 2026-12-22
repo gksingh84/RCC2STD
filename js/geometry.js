@@ -385,5 +385,34 @@
         return /^FLOOR\s+BEAM(\s+\d+)?$/i.test(s) || /^FLOOR\s*@\s*(TOC|[+-]?\d+(\.\d+)?(\s*(m|mm))?)(\s+Copy)?$/i.test(s);
     };
 
+    // Parse optional grid range string (e.g. "X1-X4", "Z1 to Z3", "2-5") into { minIdx, maxIdx } (0-indexed inclusive).
+    // Returns null if blank (meaning full grid range).
+    Geometry.parseGridRangeIndices = function (rangeStr, labels) {
+        if (!rangeStr || !Array.isArray(labels) || labels.length < 2) return null;
+        var s = String(rangeStr).trim().toUpperCase();
+        if (!s) return null;
+        var parts = s.split(/\s*(?:TO|[-–—:,])\s*/i).filter(Boolean);
+        if (parts.length === 0) return null;
+        function resolveIdx(tok) {
+            var t = tok.trim().toUpperCase();
+            for (var i = 0; i < labels.length; i++) {
+                if (String(labels[i]).toUpperCase() === t) return i;
+            }
+            var m = t.match(/(\d+)/);
+            if (m) {
+                var num = parseInt(m[1], 10);
+                if (num >= 1 && num <= labels.length) return num - 1;
+            }
+            return -1;
+        }
+        var i1 = resolveIdx(parts[0]);
+        var i2 = (parts.length > 1) ? resolveIdx(parts[parts.length - 1]) : i1;
+        if (i1 < 0 || i2 < 0) return null;
+        var lo = Math.max(0, Math.min(i1, i2));
+        var hi = Math.min(labels.length - 1, Math.max(i1, i2));
+        if (hi <= lo) return null;
+        return { minIdx: lo, maxIdx: hi };
+    };
+
     global.Geometry = Geometry;
 })(typeof window !== 'undefined' ? window : globalThis);

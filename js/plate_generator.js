@@ -149,8 +149,8 @@
 
         if (hasMainSlabs) for (var li = 0; li < levels.length; li++) {
             var lv = levels[li];
-            // Never model slab plates at Plinth level
-            if (!lv.hasSlab || lv.category === 'plinth') continue;
+            // Never model slab plates at Plinth or Tie Beam levels
+            if (!lv.hasSlab || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') continue;
             var thkMm = resolveSlabThicknessMm(project, lv);
             if (!(thkMm > 0)) continue;
 
@@ -356,6 +356,267 @@
         }
 
         return { plates: plates, enabled: true, startPlateId: actualStartPlateId };
+    };
+
+    // Split horizontal axis-aligned rectangular slab plates & supporting beams wherever a
+    // horizontal secondary beam crosses them (covers non-grid/additional/raised/merged/custom bays).
+    PlateGenerator.splitSlabsAtSecondaryBeams = function (members, plates, nodeRegistry, grid, project, startNextId) {
+        if (!Array.isArray(members) || !Array.isArray(plates) || plates.length === 0) {
+            return { splitPlateCount: 0, splitBeamCount: 0, nextId: startNextId };
+        }
+        var opt = (project && project.options) || {};
+        var isMM = (grid.unit === 'MILLIMETER');
+        var tol = isMM ? 5.0 : 0.005;
+        var dec = isMM ? 1 : 4;
+
+        var excludedPlateKeys = Object.create(null);
+        (opt.excludedPlateItems || []).forEach(function (it) {
+            if (it && it.key) excludedPlateKeys[it.key] = true;
+        });
+
+        var secBeams = members.filter(function (m) {
+            if (!m || m.kind !== 'secondary_beam') return false;
+            var a = nodeRegistry.getById(m.n1), b = nodeRegistry.getById(m.n2);
+            if (!a || !b) return false;
+            if (Math.abs(a.y - b.y) > tol) return false;
+            return (Math.abs(a.z - b.z) <= tol && Math.abs(a.x - b.x) > tol) ||
+                   (Math.abs(a.x - b.x) <= tol && Math.abs(a.z - b.z) > tol);
+        });
+        if (secBeams.length === 0) {
+            return { splitPlateCount: 0, splitBeamCount: 0, nextId: startNextId };
+        }
+
+        // Single global ID counter strictly above all existing member & plate IDs (STAAD shares 1 namespace)
+        var maxId = Math.max(0, (parseInt(startNextId, 10) || 1) - 1);
+        members.forEach(function (m) { if (m && m.id > maxId) maxId = m.id; });
+        plates.forEach(function (p) { if (p && p.id > maxId) maxId = p.id; });
+        var nextId = maxId + 1;
+
+        function getRectInfo(pl) {
+            if (!pl || !Array.isArray(pl.nodes) || pl.nodes.length !== 4) return null;
+            var pts = pl.nodes.map(function (nid) { return nodeRegistry.getById(nid); });
+            if (pts.some(function (pt) { return !pt; })) return null;
+            var minY = Math.min(pts[0].y, pts[1].y, pts[2].y, pts[3].y);
+            var maxY = Math.max(pts[0].y, pts[1].y, pts[2].y, pts[3].y);
+            if (maxY - minY > tol) return null;
+            var xs = [], zs = [];
+            pts.forEach(function (pt) {
+                if (!xs.some(function (v) { return Math.abs(v - pt.x) <= tol; })) xs.push(pt.x);
+                if (!zs.some(function (v) { return Math.abs(v - pt.z) <= tol; })) zs.push(pt.z);
+            });
+            if (xs.length !== 2 || zs.length !== 2) return null;
+            xs.sort(function (a, b) { return a - b; });
+            zs.sort(function (a, b) { return a - b; });
+            return {
+                y: Geometry.round((minY + maxY) * 0.5, dec),
+                x1: Geometry.round(xs[0], dec),
+                x2: Geometry.round(xs[1], dec),
+                z1: Geometry.round(zs[0], dec),
+                z2: Geometry.round(zs[1], dec)
+            };
+        }
+
+        function makeCCWPlate(x1, x2, z1, z2, y, template, useId) {
+            var n1 = nodeRegistry.getOrCreate(x1, y, z1, { kind: 'mesh', levelId: template.levelId, levelName: template.levelName });
+            var n2 = nodeRegistry.getOrCreate(x1, y, z2, { kind: 'mesh', levelId: template.levelId, levelName: template.levelName });
+            var n3 = nodeRegistry.getOrCreate(x2, y, z2, { kind: 'mesh', levelId: template.levelId, levelName: template.levelName });
+            var n4 = nodeRegistry.getOrCreate(x2, y, z1, { kind: 'mesh', levelId: template.levelId, levelName: template.levelName });
+            var uq = [n1.id, n2.id, n3.id, n4.id];
+            if (new Set(uq).size !== 4) return null;
+            var gk = PlateGenerator.plateGeomKey(n1, n2, n3, n4, grid.unit);
+            if (excludedPlateKeys[gk]) return null;
+            return {
+                id: useId,
+                geomKey: gk,
+                customSlabId: template.customSlabId,
+                nodes: uq,
+                thicknessMm: template.thicknessMm,
+                hasSizeOverride: template.hasSizeOverride,
+                levelId: template.levelId,
+                levelName: template.levelName,
+                bayId: template.bayId,
+                area: Geometry.round((x2 - x1) * (z2 - z1), 4),
+                source: template.source
+            };
+        }
+
+        // Track extra split nodes created along secondary beams (for full beam-slab FE compatibility)
+        var secBeamSplits = Object.create(null); // secBeam.id -> array of coord along its span
+        var beamEdgeSplits = []; // [{ y, dir: 'X'|'Z', fixed, coord }]
+        var splitPlateCount = 0;
+
+        // 1. Iteratively split every horizontal rectangular plate crossed by a secondary beam
+        var changed = true;
+        var guard = 0;
+        while (changed && guard < 20) {
+            changed = false;
+            guard++;
+            var nextPlates = [];
+            for (var pi = 0; pi < plates.length; pi++) {
+                var pl = plates[pi];
+                var r = getRectInfo(pl);
+                if (!r) { nextPlates.push(pl); continue; }
+
+                var cutX = null, cutZ = null;
+                for (var si = 0; si < secBeams.length; si++) {
+                    var sb = secBeams[si];
+                    var a = nodeRegistry.getById(sb.n1), b = nodeRegistry.getById(sb.n2);
+                    if (!a || !b) continue;
+                    var by = (a.y + b.y) * 0.5;
+                    if (Math.abs(by - r.y) > tol) continue;
+
+                    if (Math.abs(a.z - b.z) <= tol) {
+                        // Secondary beam along X at z = bz
+                        var bz = Geometry.round((a.z + b.z) * 0.5, dec);
+                        var bx1 = Math.min(a.x, b.x), bx2 = Math.max(a.x, b.x);
+                        var ovX = Math.min(bx2, r.x2) - Math.max(bx1, r.x1);
+                        if (bz > r.z1 + tol && bz < r.z2 - tol && ovX > tol) {
+                            cutZ = bz;
+                            beamEdgeSplits.push({ y: r.y, dir: 'Z', fixed: r.x1, coord: bz });
+                            beamEdgeSplits.push({ y: r.y, dir: 'Z', fixed: r.x2, coord: bz });
+                            if (!secBeamSplits[sb.id]) secBeamSplits[sb.id] = [];
+                            if (r.x1 > bx1 + tol && r.x1 < bx2 - tol) secBeamSplits[sb.id].push(r.x1);
+                            if (r.x2 > bx1 + tol && r.x2 < bx2 - tol) secBeamSplits[sb.id].push(r.x2);
+                            break;
+                        }
+                    } else if (Math.abs(a.x - b.x) <= tol) {
+                        // Secondary beam along Z at x = bx
+                        var bx = Geometry.round((a.x + b.x) * 0.5, dec);
+                        var bz1 = Math.min(a.z, b.z), bz2 = Math.max(a.z, b.z);
+                        var ovZ = Math.min(bz2, r.z2) - Math.max(bz1, r.z1);
+                        if (bx > r.x1 + tol && bx < r.x2 - tol && ovZ > tol) {
+                            cutX = bx;
+                            beamEdgeSplits.push({ y: r.y, dir: 'X', fixed: r.z1, coord: bx });
+                            beamEdgeSplits.push({ y: r.y, dir: 'X', fixed: r.z2, coord: bx });
+                            if (!secBeamSplits[sb.id]) secBeamSplits[sb.id] = [];
+                            if (r.z1 > bz1 + tol && r.z1 < bz2 - tol) secBeamSplits[sb.id].push(r.z1);
+                            if (r.z2 > bz1 + tol && r.z2 < bz2 - tol) secBeamSplits[sb.id].push(r.z2);
+                            break;
+                        }
+                    }
+                }
+
+                if (cutZ !== null) {
+                    var c1 = makeCCWPlate(r.x1, r.x2, r.z1, cutZ, r.y, pl, pl.id);
+                    var c2 = makeCCWPlate(r.x1, r.x2, cutZ, r.z2, r.y, pl, nextId++);
+                    if (c1) nextPlates.push(c1);
+                    if (c2) nextPlates.push(c2);
+                    splitPlateCount++;
+                    changed = true;
+                } else if (cutX !== null) {
+                    var d1 = makeCCWPlate(r.x1, cutX, r.z1, r.z2, r.y, pl, pl.id);
+                    var d2 = makeCCWPlate(cutX, r.x2, r.z1, r.z2, r.y, pl, nextId++);
+                    if (d1) nextPlates.push(d1);
+                    if (d2) nextPlates.push(d2);
+                    splitPlateCount++;
+                    changed = true;
+                } else {
+                    nextPlates.push(pl);
+                }
+            }
+            plates.length = 0;
+            for (var npi = 0; npi < nextPlates.length; npi++) plates.push(nextPlates[npi]);
+        }
+
+        // Also register secondary beam endpoints as splits on perpendicular supporting beams (even if no slab)
+        secBeams.forEach(function (sb) {
+            var a = nodeRegistry.getById(sb.n1), b = nodeRegistry.getById(sb.n2);
+            if (!a || !b) return;
+            var by = Geometry.round((a.y + b.y) * 0.5, dec);
+            if (Math.abs(a.z - b.z) <= tol) {
+                var bz = Geometry.round((a.z + b.z) * 0.5, dec);
+                beamEdgeSplits.push({ y: by, dir: 'Z', fixed: Geometry.round(a.x, dec), coord: bz });
+                beamEdgeSplits.push({ y: by, dir: 'Z', fixed: Geometry.round(b.x, dec), coord: bz });
+            } else if (Math.abs(a.x - b.x) <= tol) {
+                var bx = Geometry.round((a.x + b.x) * 0.5, dec);
+                beamEdgeSplits.push({ y: by, dir: 'X', fixed: Geometry.round(a.z, dec), coord: bx });
+                beamEdgeSplits.push({ y: by, dir: 'X', fixed: Geometry.round(b.z, dec), coord: bx });
+            }
+        });
+
+        // 2. Split perpendicular main/additional/secondary beams at registered split coords for exact shared FE nodes
+        var splitBeamCount = 0;
+        function splitMemberAtCoords(mem, isDirX, coords) {
+            var a = nodeRegistry.getById(mem.n1), b = nodeRegistry.getById(mem.n2);
+            if (!a || !b) return null;
+            var loPt = isDirX ? (a.x <= b.x ? a : b) : (a.z <= b.z ? a : b);
+            var hiPt = isDirX ? (a.x <= b.x ? b : a) : (a.z <= b.z ? b : a);
+            var loV = isDirX ? loPt.x : loPt.z;
+            var hiV = isDirX ? hiPt.x : hiPt.z;
+            var fixedV = isDirX ? Geometry.round((loPt.z + hiPt.z) * 0.5, dec) : Geometry.round((loPt.x + hiPt.x) * 0.5, dec);
+            var yV = Geometry.round((loPt.y + hiPt.y) * 0.5, dec);
+
+            var cuts = [];
+            coords.forEach(function (cv) {
+                if (cv > loV + tol && cv < hiV - tol) {
+                    if (!cuts.some(function (u) { return Math.abs(u - cv) <= tol; })) cuts.push(Geometry.round(cv, dec));
+                }
+            });
+            if (cuts.length === 0) return null;
+            cuts.sort(function (p, q) { return p - q; });
+            var stations = [loV].concat(cuts, [hiV]);
+            var outSegs = [];
+            for (var si = 0; si < stations.length - 1; si++) {
+                var s1 = stations[si], s2 = stations[si + 1];
+                var na = isDirX
+                    ? nodeRegistry.getOrCreate(s1, yV, fixedV, { kind: 'secondary', levelId: mem.levelId, levelName: mem.levelName })
+                    : nodeRegistry.getOrCreate(fixedV, yV, s1, { kind: 'secondary', levelId: mem.levelId, levelName: mem.levelName });
+                var nb = isDirX
+                    ? nodeRegistry.getOrCreate(s2, yV, fixedV, { kind: 'secondary', levelId: mem.levelId, levelName: mem.levelName })
+                    : nodeRegistry.getOrCreate(fixedV, yV, s2, { kind: 'secondary', levelId: mem.levelId, levelName: mem.levelName });
+                if (na.id === nb.id) continue;
+                var seg = Object.assign({}, mem, {
+                    id: (si === 0) ? mem.id : nextId++,
+                    n1: na.id,
+                    n2: nb.id,
+                    geomKey: MemberGenerator.memberGeomKey(na, nb, grid.unit),
+                    length: Geometry.round(Geometry.dist3D(na, nb), 4)
+                });
+                outSegs.push(seg);
+            }
+            return outSegs.length > 1 ? outSegs : null;
+        }
+
+        if (beamEdgeSplits.length > 0 || Object.keys(secBeamSplits).length > 0) {
+            var nextMembers = [];
+            for (var mi = 0; mi < members.length; mi++) {
+                var m = members[mi];
+                if (!m || m.kind === 'column') { nextMembers.push(m); continue; }
+                var ma = nodeRegistry.getById(m.n1), mb = nodeRegistry.getById(m.n2);
+                if (!ma || !mb || Math.abs(ma.y - mb.y) > tol) { nextMembers.push(m); continue; }
+                var my = (ma.y + mb.y) * 0.5;
+                var mIsX = Math.abs(ma.z - mb.z) <= tol;
+                var mIsZ = Math.abs(ma.x - mb.x) <= tol;
+                if (!mIsX && !mIsZ) { nextMembers.push(m); continue; }
+
+                var candCoords = [];
+                if (m.kind === 'secondary_beam' && secBeamSplits[m.id]) {
+                    secBeamSplits[m.id].forEach(function (v) { candCoords.push(v); });
+                }
+                if (m.kind !== 'secondary_beam') {
+                    var mDir = mIsX ? 'X' : 'Z';
+                    var mFixed = mIsX ? (ma.z + mb.z) * 0.5 : (ma.x + mb.x) * 0.5;
+                    for (var esi = 0; esi < beamEdgeSplits.length; esi++) {
+                        var es = beamEdgeSplits[esi];
+                        if (es.dir === mDir && Math.abs(es.y - my) <= tol && Math.abs(es.fixed - mFixed) <= tol) {
+                            candCoords.push(es.coord);
+                        }
+                    }
+                }
+                if (candCoords.length === 0) { nextMembers.push(m); continue; }
+                var segs = splitMemberAtCoords(m, mIsX, candCoords);
+                if (segs) {
+                    segs.forEach(function (sg) { nextMembers.push(sg); });
+                    splitBeamCount++;
+                } else {
+                    nextMembers.push(m);
+                }
+            }
+            members.length = 0;
+            for (var nmi = 0; nmi < nextMembers.length; nmi++) members.push(nextMembers[nmi]);
+        }
+
+        return { splitPlateCount: splitPlateCount, splitBeamCount: splitBeamCount, nextId: nextId };
     };
 
     global.PlateGenerator = PlateGenerator;

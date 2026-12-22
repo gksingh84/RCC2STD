@@ -397,30 +397,34 @@
         assignFaceTribs(faceMinZ, 'xM', 'FACE C (MIN Z)');
         assignFaceTribs(faceMaxZ, 'xM', 'FACE D (MAX Z)');
 
-        // Roof periphery beams for optional parapet horizontal wind load
-        var roofLv = null;
+        // Roof periphery beams & plates across ALL Roof levels (supports stepped / multi-level roofs!)
         var beamLevels = (grid.activeLevels || []).filter(function (l) { return l.hasBeams; });
-        for (var rli = beamLevels.length - 1; rli >= 0; rli--) {
-            if (beamLevels[rli].category === 'roof') { roofLv = beamLevels[rli]; break; }
-        }
-        if (!roofLv && beamLevels.length > 0) roofLv = beamLevels[beamLevels.length - 1];
+        var roofLevels = beamLevels.filter(function (l) { return l.category === 'roof'; });
+        if (roofLevels.length === 0 && beamLevels.length > 0) roofLevels = [beamLevels[beamLevels.length - 1]];
+        var roofLevelIds = Object.create(null);
+        roofLevels.forEach(function (rl) { roofLevelIds[rl.id] = true; });
         var parapetBeams = { minX: [], maxX: [], minZ: [], maxZ: [] };
-        if (roofLv && cfg.includeParapet && numVal(cfg.parapetHeightM) > 0) {
-            model.members.forEach(function (m) {
-                if (m.kind !== 'main_beam' && m.kind !== 'additional_beam') return;
-                var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
-                if (!a || !b) return;
-                if (Math.abs(a.y - roofLv.elevation) > tol || Math.abs(b.y - roofLv.elevation) > tol) return;
-                var mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;
-                if (Math.abs(a.x - b.x) <= tol && Math.abs(mx - minX) <= tol) parapetBeams.minX.push(m.id);
-                if (Math.abs(a.x - b.x) <= tol && Math.abs(mx - maxX) <= tol) parapetBeams.maxX.push(m.id);
-                if (Math.abs(a.z - b.z) <= tol && Math.abs(mz - minZ) <= tol) parapetBeams.minZ.push(m.id);
-                if (Math.abs(a.z - b.z) <= tol && Math.abs(mz - maxZ) <= tol) parapetBeams.maxZ.push(m.id);
+        if (roofLevels.length > 0 && cfg.includeParapet && numVal(cfg.parapetHeightM) > 0) {
+            roofLevels.forEach(function (rLv) {
+                var rLvBeams = model.members.filter(function (m) {
+                    if (m.kind !== 'main_beam' && m.kind !== 'additional_beam') return false;
+                    var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
+                    if (!a || !b) return false;
+                    return Math.abs(a.y - rLv.elevation) <= tol && Math.abs(b.y - rLv.elevation) <= tol;
+                });
+                if (typeof LoadingGenerator !== 'undefined' && LoadingGenerator.detectPeripheryBeams) {
+                    LoadingGenerator.detectPeripheryBeams(rLvBeams, model.nodeById, tol).forEach(function (p) {
+                        if (p.side === 'MIN_X') parapetBeams.minX.push(p.mem.id);
+                        else if (p.side === 'MAX_X') parapetBeams.maxX.push(p.mem.id);
+                        else if (p.side === 'MIN_Z') parapetBeams.minZ.push(p.mem.id);
+                        else if (p.side === 'MAX_Z') parapetBeams.maxZ.push(p.mem.id);
+                    });
+                }
             });
         }
         var roofPlates = [];
-        if (roofLv && cfg.includeRoofUplift && Array.isArray(model.plates)) {
-            roofPlates = model.plates.filter(function (pl) { return pl.levelId === roofLv.id; }).map(function (pl) { return pl.id; });
+        if (roofLevels.length > 0 && cfg.includeRoofUplift && Array.isArray(model.plates)) {
+            roofPlates = model.plates.filter(function (pl) { return Boolean(roofLevelIds[pl.levelId]); }).map(function (pl) { return pl.id; });
         }
 
         // 4. Generate Load Cases (default 8 cases: LOAD 3..10 matching Koradi file)
@@ -550,6 +554,130 @@
                             PropertyGenerator.wrapStaadList('', rpToks, 'PR GY ' + rAct, 75)
                                 .forEach(function (wl) { cLines.push(wl); });
                         }
+                    }
+                }
+
+                // Custom Wind loads applied to selected 3D members/plates for this Wind case (or 'all')
+                var windRawItems = (project && project.loadings && project.loadings.wind && Array.isArray(project.loadings.wind.items))
+                    ? project.loadings.wind.items : [];
+                if (windRawItems.length > 0 && typeof PropertyGenerator !== 'undefined') {
+                    var memByKey = Object.create(null);
+                    (model.members || []).forEach(function (mm) { if (mm && mm.geomKey) memByKey[mm.geomKey] = mm.id; });
+                    var plByKey = Object.create(null);
+                    var plObjByKey = Object.create(null);
+                    var nodeByKeyW = Object.create(null);
+                    var toMW = isMM ? 0.001 : 1.0;
+                    (model.nodes || []).forEach(function (nd) {
+                        nodeByKeyW[Geometry.coordKey(nd.x * toMW, nd.y * toMW, nd.z * toMW, 4)] = nd.id;
+                    });
+                    (model.plates || []).forEach(function (pp) {
+                        if (pp && pp.geomKey) {
+                            plByKey[pp.geomKey] = pp.id;
+                            plObjByKey[pp.geomKey] = pp;
+                        }
+                    });
+                    var cMemLines = [];
+                    var cElemLines = [];
+                    var cFloorLines = [];
+                    var cOneWayLines = [];
+                    var cJointLines = [];
+                    windRawItems.forEach(function (it) {
+                        if (!it) return;
+                        var tgtCase = it.windCaseNum;
+                        if (tgtCase !== 'all' && Number(tgtCase) !== cs.num) return;
+                        if (it.targetType === 'node') {
+                            var nIdsW = [];
+                            (it.nodeKeys || []).forEach(function (ck) { if (nodeByKeyW[ck]) nIdsW.push(nodeByKeyW[ck]); });
+                            if (nIdsW.length === 0) return;
+                            var jp = [];
+                            var momFW = fFactor * (isMM ? 1000.0 : 1.0);
+                            var decW = (fu === 'NEWTON' ? 1 : (isMM ? 5 : 3));
+                            if (Math.abs(numVal(it.fxKn)) > 1e-6) jp.push('FX ' + roundN(numVal(it.fxKn) * fFactor, decW));
+                            if (Math.abs(numVal(it.fyKn)) > 1e-6) jp.push('FY ' + roundN(numVal(it.fyKn) * fFactor, decW));
+                            if (Math.abs(numVal(it.fzKn)) > 1e-6) jp.push('FZ ' + roundN(numVal(it.fzKn) * fFactor, decW));
+                            if (Math.abs(numVal(it.mxKnm)) > 1e-6) jp.push('MX ' + roundN(numVal(it.mxKnm) * momFW, decW));
+                            if (Math.abs(numVal(it.myKnm)) > 1e-6) jp.push('MY ' + roundN(numVal(it.myKnm) * momFW, decW));
+                            if (Math.abs(numVal(it.mzKnm)) > 1e-6) jp.push('MZ ' + roundN(numVal(it.mzKnm) * momFW, decW));
+                            if (jp.length === 0) return;
+                            cJointLines.push('* Custom 3D Wind: ' + (it.label || 'Nodal Wind Load'));
+                            PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(nIdsW), jp.join(' '), 75)
+                                .forEach(function (wl) { cJointLines.push(wl); });
+                            return;
+                        }
+                        if (!(numVal(it.valueKn) > 0)) return;
+                        var signStr = (Number(it.sign) < 0) ? '-' : '';
+                        var dirStr = String(it.direction || ('G' + dd.axis)).toUpperCase();
+                        if (it.targetType === 'plate') {
+                            var pObjsW = [];
+                            (it.geomKeys || []).forEach(function (k) { if (plObjByKey[k]) pObjsW.push(plObjByKey[k]); });
+                            if (pObjsW.length === 0) return;
+                            var pvAct = roundN(numVal(it.valueKn) * areaFactor, (fu === 'NEWTON' ? 1 : (isMM ? 5 : 3)));
+                            if (dirStr === 'GY' && typeof LoadingGenerator !== 'undefined' && LoadingGenerator.buildSelectedSlabFloorLines) {
+                                var wFl = LoadingGenerator.buildSelectedSlabFloorLines(
+                                    pObjsW, model.nodeById, signStr + pvAct, 'Custom 3D Wind: ' + (it.label || 'Wind Floor Load'),
+                                    { isMM: isMM, decL: isMM ? 1 : 3 }
+                                );
+                                wFl.floorLines.forEach(function (l) { cFloorLines.push(l); });
+                                wFl.oneWayLines.forEach(function (l) { cOneWayLines.push(l); });
+                                if (wFl.fallbackPlates.length > 0) {
+                                    var fbWIds = wFl.fallbackPlates.map(function (pl) { return pl.id; });
+                                    cElemLines.push('* Custom 3D Wind: ' + (it.label || 'Wind Plate Load'));
+                                    PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(fbWIds), 'PR GY ' + signStr + pvAct, 75)
+                                        .forEach(function (wl) { cElemLines.push(wl); });
+                                }
+                            } else {
+                                var pIdsW = pObjsW.map(function (pl) { return pl.id; });
+                                cElemLines.push('* Custom 3D Wind: ' + (it.label || 'Wind Plate Load'));
+                                var pCmdW = (dirStr === 'LOCAL') ? ('PR ' + signStr + pvAct) : ('PR ' + dirStr + ' ' + signStr + pvAct);
+                                PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(pIdsW), pCmdW, 75)
+                                    .forEach(function (wl) { cElemLines.push(wl); });
+                            }
+                        } else {
+                            var mIdsW = [];
+                            (it.geomKeys || []).forEach(function (k) { if (memByKey[k]) mIdsW.push(memByKey[k]); });
+                            if (mIdsW.length === 0) return;
+                            var kindW = it.kind || 'UNI';
+                            var convW = (kindW === 'UNI') ? lineFactor : (kindW === 'UMOM' ? lineFactor * lFactor : fFactor);
+                            var mvAct = roundN(numVal(it.valueKn) * convW, (fu === 'NEWTON' ? 1 : (isMM ? 5 : 3)));
+                            cMemLines.push('* Custom 3D Wind: ' + (it.label || 'Wind Member Load'));
+                            var mCmdW;
+                            if (kindW === 'CON') {
+                                var dStrW = (it.distM !== null && it.distM !== undefined && isFinite(Number(it.distM))) ? (' ' + roundN(Number(it.distM) * lFactor, 3)) : '';
+                                mCmdW = 'CON ' + dirStr + ' ' + signStr + mvAct + dStrW;
+                            } else if (kindW === 'UMOM') {
+                                mCmdW = 'UMOM ' + dirStr + ' ' + signStr + mvAct;
+                            } else {
+                                mCmdW = 'UNI ' + dirStr + ' ' + signStr + mvAct;
+                            }
+                            PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(mIdsW), mCmdW, 75)
+                                .forEach(function (wl) { cMemLines.push(wl); });
+                        }
+                    });
+                    if (cMemLines.length > 0) {
+                        var elIdx = cLines.indexOf('ELEMENT LOAD');
+                        if (elIdx !== -1) {
+                            Array.prototype.splice.apply(cLines, [elIdx, 0].concat(cMemLines));
+                        } else {
+                            cMemLines.forEach(function (l) { cLines.push(l); });
+                        }
+                    }
+                    if (cElemLines.length > 0) {
+                        if (cLines.indexOf('ELEMENT LOAD') === -1) cLines.push('ELEMENT LOAD');
+                        cElemLines.forEach(function (l) { cLines.push(l); });
+                    }
+                    if (cFloorLines.length > 0) {
+                        cLines.push('FLOOR LOAD');
+                        cFloorLines.forEach(function (l) { cLines.push(l); });
+                    }
+                    if (cOneWayLines.length > 0) {
+                        cLines.push('ONEWAY LOAD');
+                        cOneWayLines.forEach(function (l) { cLines.push(l); });
+                    }
+                    if (cJointLines.length > 0) {
+                        var mlIdx = cLines.indexOf('MEMBER LOAD');
+                        var jBlock = ['JOINT LOAD'].concat(cJointLines);
+                        if (mlIdx !== -1) Array.prototype.splice.apply(cLines, [mlIdx, 0].concat(jBlock));
+                        else jBlock.forEach(function (l) { cLines.push(l); });
                     }
                 }
 

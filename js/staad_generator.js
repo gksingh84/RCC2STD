@@ -46,6 +46,12 @@
             plates = plateRes.plates;
             plateStartId = plateRes.startPlateId !== undefined ? plateRes.startPlateId : null;
 
+            // Break/split horizontal slab plates & supporting beams wherever a secondary beam crosses them
+            if (typeof PlateGenerator.splitSlabsAtSecondaryBeams === 'function') {
+                var splitRes = PlateGenerator.splitSlabsAtSecondaryBeams(members, plates, nodeRegistry, grid, project, Math.max(nextMemberId, (plateStartId || 1) + plates.length));
+                if (splitRes && splitRes.nextId > nextMemberId) nextMemberId = splitRes.nextId;
+            }
+
             // If members were removed or column heights overridden, clear dangling supports & orphan nodes
             var hasMemberExclusions = Boolean((opt.excludedMemberItems && opt.excludedMemberItems.length > 0) ||
                 (opt.excludedPlateItems && opt.excludedPlateItems.length > 0) ||

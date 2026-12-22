@@ -368,6 +368,194 @@
         return (ly / lx > 2.0) ? 'ONEWAY' : 'FLOAD';
     }
 
+    // Convert selected horizontal slab plates into STAAD FLOOR LOAD (two-way, L/W <= 2.0)
+    // or ONEWAY LOAD (one-way, L/W > 2.0) so load transfers to the surrounding beams.
+    // Contiguous rectangular selections at the same elevation are merged so L/W reflects the full panel.
+    LoadingGenerator.buildSelectedSlabFloorLines = function (plateObjs, nodeById, signedValStr, label, opts) {
+        var o = opts || {};
+        var isMM = Boolean(o.isMM);
+        var yPad = isMM ? 10 : 0.01;
+        var tol = isMM ? 5.0 : 0.005;
+        var decL = (o.decL !== undefined) ? o.decL : (isMM ? 1 : 3);
+        var fmt = o.fmtNum || function (n, d) {
+            var p = Math.pow(10, d === undefined ? 3 : d);
+            return String(Math.round(Number(n) * p) / p);
+        };
+        var floorLines = [];
+        var oneWayLines = [];
+        var fallbackPlates = [];
+        var usedOneWay = false;
+        var usedTwoWay = false;
+
+        var byElev = [];
+        (plateObjs || []).forEach(function (pl) {
+            if (!pl || !Array.isArray(pl.nodes) || pl.nodes.length < 3) return;
+            var pts = pl.nodes.map(function (nid) { return nodeById[nid]; });
+            if (pts.some(function (pt) { return !pt; })) return;
+            var ys = pts.map(function (pt) { return pt.y; });
+            var yMin = Math.min.apply(null, ys), yMax = Math.max.apply(null, ys);
+            if (yMax - yMin > tol) {
+                fallbackPlates.push(pl); // vertical/sloped plate -> ELEMENT LOAD
+                return;
+            }
+            var xs = pts.map(function (pt) { return pt.x; });
+            var zs = pts.map(function (pt) { return pt.z; });
+            var pInfo = {
+                pl: pl,
+                y: (yMin + yMax) * 0.5,
+                x1: Math.min.apply(null, xs), x2: Math.max.apply(null, xs),
+                z1: Math.min.apply(null, zs), z2: Math.max.apply(null, zs),
+                area: Math.abs(pl.area || 0) || ((Math.max.apply(null, xs) - Math.min.apply(null, xs)) * (Math.max.apply(null, zs) - Math.min.apply(null, zs)))
+            };
+            var grp = byElev.find(function (g) { return Math.abs(g.y - pInfo.y) <= tol; });
+            if (grp) grp.items.push(pInfo);
+            else byElev.push({ y: pInfo.y, items: [pInfo] });
+        });
+
+        function emitRect(x1, x2, z1, z2, y, note) {
+            var dx = Math.abs(x2 - x1), dz = Math.abs(z2 - z1);
+            var lx = Math.min(dx, dz), ly = Math.max(dx, dz);
+            if (lx <= 1e-6) return;
+            var ratio = ly / lx;
+            var isOne = (ratio > 2.0);
+            var line = 'YRANGE ' + fmt(y - yPad, decL) + ' ' + fmt(y + yPad, decL) +
+                ' ' + (isOne ? 'ONE' : 'FLOAD') + ' ' + signedValStr +
+                ' XRANGE ' + fmt(x1, decL) + ' ' + fmt(x2, decL) +
+                ' ZRANGE ' + fmt(z1, decL) + ' ' + fmt(z2, decL) + ' GY';
+            var comment = '* ' + label + (note ? (' ' + note) : '') + ' (' + (isOne ? 'ONE-WAY' : 'TWO-WAY') + ', L/W=' + ratio.toFixed(2) + ')';
+            if (isOne) {
+                oneWayLines.push(comment);
+                oneWayLines.push(line);
+                usedOneWay = true;
+            } else {
+                floorLines.push(comment);
+                floorLines.push(line);
+                usedTwoWay = true;
+            }
+        }
+
+        byElev.forEach(function (grp) {
+            var minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, sumArea = 0;
+            grp.items.forEach(function (it) {
+                if (it.x1 < minX) minX = it.x1; if (it.x2 > maxX) maxX = it.x2;
+                if (it.z1 < minZ) minZ = it.z1; if (it.z2 > maxZ) maxZ = it.z2;
+                sumArea += it.area;
+            });
+            var bboxArea = (maxX - minX) * (maxZ - minZ);
+            var isContiguousRect = (grp.items.length === 1) || (bboxArea > 0 && Math.abs(sumArea - bboxArea) <= 0.02 * Math.max(1e-6, bboxArea));
+            if (isContiguousRect) {
+                emitRect(minX, maxX, minZ, maxZ, grp.y, grp.items.length > 1 ? ('[' + grp.items.length + ' plates]') : '');
+            } else {
+                grp.items.forEach(function (it) {
+                    emitRect(it.x1, it.x2, it.z1, it.z2, it.y, '[P' + it.pl.id + ']');
+                });
+            }
+        });
+
+        var kindSummary = (usedOneWay && usedTwoWay) ? 'ONE/FLOAD' : (usedOneWay ? 'ONEWAY' : 'FLOAD');
+        return { floorLines: floorLines, oneWayLines: oneWayLines, fallbackPlates: fallbackPlates, kindSummary: kindSummary };
+    };
+
+    // Collect ALL valid floor/slab targets for Special Area Zones:
+    // 1) Active structural levels with slabs
+    // 2) Raised / partial level framing zones (options.raisedZones)
+    // 3) Custom 4-node slabs (options.customPlates)
+    LoadingGenerator.getZoneTargets = function (project, grid, model) {
+        var targets = [];
+        var lu = (project && project.lengthUnit) || 'METER';
+        var isMM = (lu === 'MILLIMETER');
+        var toM = isMM ? 0.001 : 1.0;
+        var mToU = isMM ? 1000.0 : 1.0;
+        var uShort = isMM ? 'mm' : 'm';
+        var dec = isMM ? 0 : 2;
+
+        // 1. Standard active structural levels with slabs
+        var lvSrc = (grid && Array.isArray(grid.activeLevels))
+            ? grid.activeLevels
+            : ((project && Array.isArray(project.levels)) ? project.levels.filter(function (l) {
+                return l && l.enabled && l.elevation !== null && l.elevation !== '' && isFinite(Number(l.elevation));
+            }) : []);
+        lvSrc.forEach(function (l) {
+            if (!l || !l.hasSlab) return;
+            if (l.category === 'plinth' || l.category === 'founding' || l.category === 'tie_below' || l.category === 'tie_above') return;
+            targets.push({
+                id: l.id,
+                group: 'Structural Levels',
+                name: l.name,
+                label: l.name + ' (' + Number(l.elevation).toFixed(dec) + ' ' + uShort + ')',
+                elevation: Number(l.elevation),
+                boundsM: null
+            });
+        });
+
+        var opt = (project && project.options) || {};
+        function plateBoundsM(matchFn) {
+            if (!model || !Array.isArray(model.plates) || !model.nodeById) return null;
+            var x1 = Infinity, x2 = -Infinity, z1 = Infinity, z2 = -Infinity;
+            var found = false;
+            model.plates.forEach(function (pl) {
+                if (!pl || !matchFn(pl)) return;
+                (pl.nodes || []).forEach(function (nid) {
+                    var n = model.nodeById[nid];
+                    if (!n) return;
+                    var xm = n.x * toM, zm = n.z * toM;
+                    if (xm < x1) x1 = xm; if (xm > x2) x2 = xm;
+                    if (zm < z1) z1 = zm; if (zm > z2) z2 = zm;
+                    found = true;
+                });
+            });
+            return found ? { x1: roundN(x1, 4), x2: roundN(x2, 4), z1: roundN(z1, 4), z2: roundN(z2, 4) } : null;
+        }
+
+        // 2. Raised / partial level framing zones (additional floors/slabs between columns)
+        (opt.raisedZones || []).forEach(function (rz, idx) {
+            if (!rz || rz.elevation === null || rz.elevation === '' || !isFinite(Number(rz.elevation))) return;
+            var rzElev = Number(rz.elevation);
+            var rzName = (rz.name && String(rz.name).trim()) ? String(rz.name).trim() : ('Raised Zone ' + (idx + 1));
+            var bounds = plateBoundsM(function (pl) {
+                return pl.levelId === 'raised_zone' && pl.bayId === rzName;
+            });
+            targets.push({
+                id: 'rz:' + (rz.id || idx),
+                group: 'Additional / Raised Zones',
+                name: rzName,
+                label: rzName + ' (Raised @ ' + rzElev.toFixed(dec) + ' ' + uShort + ')',
+                elevation: rzElev,
+                boundsM: bounds
+            });
+        });
+
+        // 3. Custom 4-node slabs (added via Pick 4 Nodes or Copy / Paste to Level)
+        (opt.customPlates || []).forEach(function (cp, idx) {
+            if (!cp || !Array.isArray(cp.nodesM) || cp.nodesM.length !== 4) return;
+            var pts = cp.nodesM;
+            var valid = pts.every(function (pt) { return pt && isFinite(Number(pt.x)) && isFinite(Number(pt.y)) && isFinite(Number(pt.z)); });
+            if (!valid) return;
+            var ys = pts.map(function (pt) { return Number(pt.y); });
+            if (Math.max.apply(null, ys) - Math.min.apply(null, ys) > 0.05) return; // skip vertical/sloped quads
+            var avgYm = (ys[0] + ys[1] + ys[2] + ys[3]) * 0.25;
+            var xs = pts.map(function (pt) { return Number(pt.x); });
+            var zs = pts.map(function (pt) { return Number(pt.z); });
+            var cName = (cp.label && String(cp.label).trim()) ? String(cp.label).trim() : ('Custom Slab ' + (idx + 1));
+            var cElevU = avgYm * mToU;
+            targets.push({
+                id: 'cp:' + (cp.id || idx),
+                group: 'Custom 4-Node Slabs',
+                name: cName,
+                label: cName + ' (Custom @ ' + cElevU.toFixed(dec) + ' ' + uShort + ')',
+                elevation: cElevU,
+                boundsM: {
+                    x1: roundN(Math.min.apply(null, xs), 4),
+                    x2: roundN(Math.max.apply(null, xs), 4),
+                    z1: roundN(Math.min.apply(null, zs), 4),
+                    z2: roundN(Math.max.apply(null, zs), 4)
+                }
+            });
+        });
+
+        return targets;
+    };
+
     // Emits STAAD LOAD 1 (Dead Load) commands + detailed engineering summary for UI display
     LoadingGenerator.generateCommands = function (project, model) {
         var emptyRes = { lines: [], summary: { enabled: false, rows: [], floorRows: [], parapet: null, selfWeight: false } };
@@ -405,11 +593,12 @@
         var grid = model.grid;
         var levels = (grid && grid.activeLevels) ? grid.activeLevels : [];
         var beamLevels = levels.filter(function (l) { return l.hasBeams; }).slice().sort(function (a, b) { return a.elevation - b.elevation; });
-        var roofLv = null;
-        for (var ri = beamLevels.length - 1; ri >= 0; ri--) {
-            if (beamLevels[ri].category === 'roof') { roofLv = beamLevels[ri]; break; }
-        }
-        if (!roofLv && beamLevels.length > 0) roofLv = beamLevels[beamLevels.length - 1];
+        // Collect ALL roof levels so roof-specific loads (Parapet, Roof DL, Roof LL) apply to every roof slab!
+        var roofLevels = beamLevels.filter(function (l) { return l.category === 'roof'; });
+        if (roofLevels.length === 0 && beamLevels.length > 0) roofLevels = [beamLevels[beamLevels.length - 1]];
+        var roofLv = roofLevels.length > 0 ? roofLevels[roofLevels.length - 1] : null;
+        var roofLevelIds = Object.create(null);
+        roofLevels.forEach(function (rl) { roofLevelIds[rl.id] = true; });
 
         var hasPlateSlabs = Boolean(project.slabs && (project.slabs.mode === 'plates' || project.slabs.mode === 'panels'));
         var slabsZeroDensity = Boolean(project.materials && project.materials.assignZeroDensityToSlabs !== false);
@@ -439,7 +628,7 @@
         if (runDead && dc.applyBrickwork !== false && r.brickWall.intensity > 0 && beamLevels.length >= 2) {
             for (var li = 0; li < beamLevels.length; li++) {
                 var lv = beamLevels[li];
-                if (roofLv && lv.id === roofLv.id) continue; // Roof gets Parapet Wall
+                if (roofLevelIds[lv.id]) continue; // All Roof levels get Parapet Wall instead of full-height Brickwork
                 var lvAbove = beamLevels[li + 1];
                 if (!lvAbove) continue;
 
@@ -479,22 +668,27 @@
             }
         }
 
-        // 2. Parapet Wall UDL (+ optional eccentric UMOM) on ALL Roof periphery beams
-        if (runDead && dc.applyParapet !== false && r.parapet.udl > 0 && roofLv) {
-            var rBeams = getBeamsAtElev(roofLv.elevation);
-            var rPeriph = LoadingGenerator.detectPeripheryBeams(rBeams, model.nodeById, tol);
-            if (rPeriph.length > 0) {
+        // 2. Parapet Wall UDL (+ optional eccentric UMOM) on ALL Roof levels' periphery beams
+        if (runDead && dc.applyParapet !== false && r.parapet.udl > 0 && roofLevels.length > 0) {
+            var allParaIds = [];
+            var allParaNames = [];
+            var momIncludedAny = false;
+            var pUdlAct = r.parapet.udl * lineFactor;
+            var momIncluded = Boolean(dc.includeParapetMoment !== false && r.parapet.moment > 0);
+            roofLevels.forEach(function (rLv) {
+                var rBeams = getBeamsAtElev(rLv.elevation);
+                var rPeriph = LoadingGenerator.detectPeripheryBeams(rBeams, model.nodeById, tol);
+                if (rPeriph.length === 0) return;
                 var pIds = rPeriph.map(function (p) { return p.mem.id; });
-                var pUdlAct = r.parapet.udl * lineFactor;
-                memberLoadLines.push('* Parapet Wall UDL - ' + roofLv.name + ' Periphery Beams (' + r.parapet.materialLabel + ')');
+                allParaIds = allParaIds.concat(pIds);
+                allParaNames.push(rLv.name);
+                memberLoadLines.push('* Parapet Wall UDL - ' + rLv.name + ' Periphery Beams (' + r.parapet.materialLabel + ')');
                 PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(pIds), 'UNI GY -' + fmtNum(pUdlAct), 72)
                     .forEach(function (wl) { memberLoadLines.push(wl); });
 
-                var momIncluded = Boolean(dc.includeParapetMoment !== false && r.parapet.moment > 0);
                 if (momIncluded) {
+                    momIncludedAny = true;
                     var momAct = r.parapet.moment * momFactor;
-                    // Right-hand rule for downward (-Y) parapet load offset outward from beam centerline:
-                    // MIN_Z (-Z): UMOM GX -M | MAX_Z (+Z): UMOM GX +M | MIN_X (-X): UMOM GZ +M | MAX_X (+X): UMOM GZ -M
                     var edgeGroups = { MIN_Z: [], MAX_Z: [], MIN_X: [], MAX_X: [] };
                     rPeriph.forEach(function (p) { if (edgeGroups[p.side]) edgeGroups[p.side].push(p.mem.id); });
                     var momSpecs = [
@@ -503,21 +697,23 @@
                         { side: 'MIN_X', cmd: 'UMOM GZ ' + fmtNum(momAct), note: '-X edge' },
                         { side: 'MAX_X', cmd: 'UMOM GZ -' + fmtNum(momAct), note: '+X edge' }
                     ];
-                    memberLoadLines.push('* Parapet Eccentric Moment (p = ' + numVal(dc.roofProjection).toFixed(3) + ' m)');
+                    memberLoadLines.push('* Parapet Eccentric Moment - ' + rLv.name + ' (p = ' + numVal(dc.roofProjection).toFixed(3) + ' m)');
                     momSpecs.forEach(function (ms) {
                         if (edgeGroups[ms.side].length === 0) return;
                         PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(edgeGroups[ms.side]), ms.cmd, 72)
                             .forEach(function (wl) { memberLoadLines.push(wl); });
                     });
                 }
+            });
+            if (allParaIds.length > 0) {
                 parapetSummary = {
-                    level: roofLv.name,
-                    count: pIds.length,
-                    beamIds: pIds.slice(),
+                    level: allParaNames.join(' + '),
+                    count: allParaIds.length,
+                    beamIds: allParaIds.slice(),
                     udlKnM: r.parapet.udl,
                     udlActive: pUdlAct,
                     momentKnMm: r.parapet.moment,
-                    momentIncluded: momIncluded
+                    momentIncluded: momIncludedAny
                 };
             }
         }
@@ -528,7 +724,7 @@
             var decG = isMM ? 1 : 4;
             levels.forEach(function (lv) {
                 if (!lv.hasSlab || lv.category === 'plinth') return;
-                var isRoof = (lv.category === 'roof') || (roofLv && lv.id === roofLv.id);
+                var isRoof = (lv.category === 'roof') || Boolean(roofLevelIds[lv.id]);
                 var loadKnM2 = isRoof
                     ? (useSuperimposed ? r.roof.superimposed : r.roof.total)
                     : (useSuperimposed ? r.floor.superimposed : r.floor.total);
@@ -544,7 +740,8 @@
                     var bKey = MemberGenerator.bayKey(lv.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
                     var ovDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[bKey]) || null;
                     var bayOv = (opt.baySecOverrides && opt.baySecOverrides[bKey]) || null;
-                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, opt.beamArrangement, opt.secondaryCountPerBay, decG, ovDir, bayOv, grid.unit);
+                    var lvSecCntD = (MemberGenerator.resolveSecCountForLevel) ? MemberGenerator.resolveSecCountForLevel(lv, opt) : opt.secondaryCountPerBay;
+                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCntD, decG, ovDir, bayOv, grid.unit);
                     var dist = classifyBaySlabDist(bay, secPlan, dc.floorDistMode || 'auto');
                     if (dist === 'ONEWAY') onewayBays.push(bay);
                     else twowayBays.push(bay);
@@ -593,13 +790,16 @@
             });
         }
 
+        // Collect ALL valid floor/slab targets (structural levels + raised zones + custom 4-node slabs)
+        var zoneTargets = LoadingGenerator.getZoneTargets(project, grid, model);
+
         // 3b. Dead Load Special Area Zones (extra X-Z dead load regions)
         var deadZoneRows = [];
         if (runDead && dc.applyZonesDead !== false && Array.isArray(dc.zones) && dc.zones.length > 0) {
             var dZoneMode = dc.zoneDistMode || 'same';
             dc.zones.forEach(function (zn) {
                 if (!zn) return;
-                var zLv = levels.find(function (l) { return l.id === zn.levelId && l.hasSlab && l.category !== 'plinth'; });
+                var zLv = zoneTargets.find(function (l) { return l.id === zn.levelId; });
                 if (!zLv) return;
                 var zKn = numVal(zn.loadKnM2);
                 if (!(zKn > 0)) return;
@@ -636,14 +836,55 @@
         var memByGeomKey = Object.create(null);
         model.members.forEach(function (m) { if (m.geomKey) memByGeomKey[m.geomKey] = m.id; });
         var plateByGeomKey = Object.create(null);
-        (model.plates || []).forEach(function (pl) { if (pl.geomKey) plateByGeomKey[pl.geomKey] = pl.id; });
+        var plateObjByGeomKey = Object.create(null);
+        (model.plates || []).forEach(function (pl) {
+            if (pl.geomKey) {
+                plateByGeomKey[pl.geomKey] = pl.id;
+                plateObjByGeomKey[pl.geomKey] = pl;
+            }
+        });
+
+        var nodeByCoordKey = Object.create(null);
+        (model.nodes || []).forEach(function (nd) {
+            var ck = Geometry.coordKey(nd.x * toM, nd.y * toM, nd.z * toM, 4);
+            nodeByCoordKey[ck] = nd.id;
+        });
 
         function buildCustomItemsLines(items) {
             var mLines = [];
             var eLines = [];
+            var fLines = [];
+            var oLines = [];
+            var jLines = [];
             var dispRows = [];
             (Array.isArray(items) ? items : []).forEach(function (it) {
-                if (!it || !Array.isArray(it.geomKeys) || it.geomKeys.length === 0) return;
+                if (!it) return;
+                if (it.targetType === 'node') {
+                    var nIds = [];
+                    (it.nodeKeys || []).forEach(function (ck) { if (nodeByCoordKey[ck]) nIds.push(nodeByCoordKey[ck]); });
+                    if (nIds.length === 0) return;
+                    var parts = [];
+                    var fx = numVal(it.fxKn), fy = numVal(it.fyKn), fz = numVal(it.fzKn);
+                    var mx = numVal(it.mxKnm), my = numVal(it.myKnm), mz = numVal(it.mzKnm);
+                    if (Math.abs(fx) > 1e-6) parts.push('FX ' + fmtNum(fx * fFactor));
+                    if (Math.abs(fy) > 1e-6) parts.push('FY ' + fmtNum(fy * fFactor));
+                    if (Math.abs(fz) > 1e-6) parts.push('FZ ' + fmtNum(fz * fFactor));
+                    if (Math.abs(mx) > 1e-6) parts.push('MX ' + fmtNum(mx * momFactor));
+                    if (Math.abs(my) > 1e-6) parts.push('MY ' + fmtNum(my * momFactor));
+                    if (Math.abs(mz) > 1e-6) parts.push('MZ ' + fmtNum(mz * momFactor));
+                    if (parts.length === 0) return;
+                    var nLbl = String(it.label || 'Nodal Load').trim();
+                    jLines.push('* ' + nLbl + ' (' + nIds.length + ' node(s))');
+                    PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(nIds), parts.join(' '), 72)
+                        .forEach(function (wl) { jLines.push(wl); });
+                    dispRows.push({
+                        id: it.id, targetType: 'node', label: nLbl, kind: 'JOINT', count: nIds.length,
+                        dir: parts.join(' '), sign: 1, valueKn: Math.max(Math.abs(fx), Math.abs(fy), Math.abs(fz), Math.abs(mx), Math.abs(my), Math.abs(mz)), distM: null,
+                        fxKn: fx, fyKn: fy, fzKn: fz, mxKnm: mx, myKnm: my, mzKnm: mz
+                    });
+                    return;
+                }
+                if (!Array.isArray(it.geomKeys) || it.geomKeys.length === 0) return;
                 var valSi = numVal(it.valueKn);
                 if (!(valSi > 0)) return;
                 var sign = (it.sign === 1) ? 1 : -1;
@@ -652,19 +893,41 @@
                 var lbl = String(it.label || it.kind || 'Custom Load').trim();
 
                 if (it.targetType === 'plate') {
-                    var pIds = [];
-                    it.geomKeys.forEach(function (k) { if (plateByGeomKey[k]) pIds.push(plateByGeomKey[k]); });
-                    if (pIds.length === 0) return;
+                    var pObjs = [];
+                    it.geomKeys.forEach(function (k) { if (plateObjByGeomKey[k]) pObjs.push(plateObjByGeomKey[k]); });
+                    if (pObjs.length === 0) return;
                     var pAct = valSi * areaFactor;
-                    var pDirStr = (dir === 'LOCAL') ? '' : (dir + ' ');
-                    eLines.push('* ' + lbl + ' (' + pIds.length + ' slab plate(s))');
-                    var pToks = PropertyGenerator.compressRanges(pIds);
-                    PropertyGenerator.wrapStaadList('', pToks, 'PR ' + pDirStr + signStr + fmtNum(pAct), 72)
-                        .forEach(function (wl) { eLines.push(wl); });
-                    dispRows.push({
-                        id: it.id, targetType: 'plate', label: lbl, kind: 'PR', count: pIds.length,
-                        dir: dir === 'LOCAL' ? 'Local Z' : dir, sign: sign, valueKn: valSi, distM: null
-                    });
+                    // For vertical floor loads (GY) on horizontal plates, apply as FLOOR LOAD / ONEWAY LOAD (auto L/W)
+                    // so STAAD distributes loads onto the surrounding beams instead of plate ELEMENT LOAD!
+                    if (dir === 'GY') {
+                        var flRes = LoadingGenerator.buildSelectedSlabFloorLines(
+                            pObjs, model.nodeById, signStr + fmtNum(pAct), lbl,
+                            { isMM: isMM, decL: decL, fmtNum: fmtNum }
+                        );
+                        flRes.floorLines.forEach(function (l) { fLines.push(l); });
+                        flRes.oneWayLines.forEach(function (l) { oLines.push(l); });
+                        if (flRes.fallbackPlates.length > 0) {
+                            var fbIds = flRes.fallbackPlates.map(function (pl) { return pl.id; });
+                            eLines.push('* ' + lbl + ' (' + fbIds.length + ' non-horizontal plate(s))');
+                            PropertyGenerator.wrapStaadList('', PropertyGenerator.compressRanges(fbIds), 'PR GY ' + signStr + fmtNum(pAct), 72)
+                                .forEach(function (wl) { eLines.push(wl); });
+                        }
+                        dispRows.push({
+                            id: it.id, targetType: 'plate', label: lbl, kind: flRes.kindSummary, count: pObjs.length,
+                            dir: 'GY', sign: sign, valueKn: valSi, distM: null
+                        });
+                    } else {
+                        var pIds = pObjs.map(function (pl) { return pl.id; });
+                        var pDirStr = (dir === 'LOCAL') ? '' : (dir + ' ');
+                        eLines.push('* ' + lbl + ' (' + pIds.length + ' slab plate(s))');
+                        var pToks = PropertyGenerator.compressRanges(pIds);
+                        PropertyGenerator.wrapStaadList('', pToks, 'PR ' + pDirStr + signStr + fmtNum(pAct), 72)
+                            .forEach(function (wl) { eLines.push(wl); });
+                        dispRows.push({
+                            id: it.id, targetType: 'plate', label: lbl, kind: 'PR', count: pIds.length,
+                            dir: dir === 'LOCAL' ? 'Local Z' : dir, sign: sign, valueKn: valSi, distM: null
+                        });
+                    }
                 } else {
                     var mIds = [];
                     it.geomKeys.forEach(function (k) { if (memByGeomKey[k]) mIds.push(memByGeomKey[k]); });
@@ -689,21 +952,32 @@
                     });
                 }
             });
-            return { memberLines: mLines, elementLines: eLines, rows: dispRows };
+            return { memberLines: mLines, elementLines: eLines, floorLines: fLines, oneWayLines: oLines, jointLines: jLines, rows: dispRows };
         }
 
         var deadCustom = buildCustomItemsLines(deadObj.items);
         if (deadCustom.memberLines.length > 0) {
             deadCustom.memberLines.forEach(function (l) { memberLoadLines.push(l); });
         }
+        if (deadCustom.floorLines.length > 0) {
+            deadCustom.floorLines.forEach(function (l) { floorLoadLines.push(l); });
+        }
+        if (deadCustom.oneWayLines.length > 0) {
+            deadCustom.oneWayLines.forEach(function (l) { oneWayLoadLines.push(l); });
+        }
         var deadElemLoadLines = deadCustom.elementLines;
+        var deadJointLoadLines = deadCustom.jointLines || [];
 
         var lines = [];
-        var deadEnabled = Boolean((dc.applyToStaad !== false) && (dc.includeSelfWeight || memberLoadLines.length > 0 || floorLoadLines.length > 0 || oneWayLoadLines.length > 0 || deadElemLoadLines.length > 0));
+        var deadEnabled = Boolean((dc.applyToStaad !== false) && (dc.includeSelfWeight || deadJointLoadLines.length > 0 || memberLoadLines.length > 0 || floorLoadLines.length > 0 || oneWayLoadLines.length > 0 || deadElemLoadLines.length > 0));
         if (deadEnabled) {
             lines.push('LOAD 1 LOADTYPE Dead  TITLE DEAD LOAD');
             if (dc.includeSelfWeight) {
                 lines.push('SELFWEIGHT Y -1');
+            }
+            if (deadJointLoadLines.length > 0) {
+                lines.push('JOINT LOAD');
+                deadJointLoadLines.forEach(function (l) { lines.push(l); });
             }
             if (memberLoadLines.length > 0) {
                 lines.push('MEMBER LOAD');
@@ -746,7 +1020,7 @@
 
             levels.forEach(function (lv) {
                 if (!lv.hasSlab || lv.category === 'plinth') return;
-                var isRoof = (lv.category === 'roof') || (roofLv && lv.id === roofLv.id);
+                var isRoof = (lv.category === 'roof') || Boolean(roofLevelIds[lv.id]);
                 if (isRoof && !useRoofL) return;
                 if (!isRoof && !useFloorL) return;
                 var wKnM2 = isRoof ? lr.roofTotal : lr.floorTotal;
@@ -760,7 +1034,8 @@
                     var bKey = MemberGenerator.bayKey(lv.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
                     var ovDir = (optL.baySecDirOverrides && optL.baySecDirOverrides[bKey]) || null;
                     var bayOv = (optL.baySecOverrides && optL.baySecOverrides[bKey]) || null;
-                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, optL.beamArrangement, optL.secondaryCountPerBay, decGL, ovDir, bayOv, grid.unit);
+                    var lvSecCntL = (MemberGenerator.resolveSecCountForLevel) ? MemberGenerator.resolveSecCountForLevel(lv, optL) : optL.secondaryCountPerBay;
+                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, optL.beamArrangement, lvSecCntL, decGL, ovDir, bayOv, grid.unit);
                     var dist = classifyBaySlabDist(bay, secPlan, lc.floorDistMode || 'auto');
                     if (dist === 'ONEWAY') owBays.push(bay); else twBays.push(bay);
                 });
@@ -819,7 +1094,7 @@
                 var zoneMode = lc.zoneDistMode || 'same';
                 (lc.zones || []).forEach(function (zn) {
                     if (!zn) return;
-                    var zLv = levels.find(function (l) { return l.id === zn.levelId && l.hasSlab && l.category !== 'plinth'; });
+                    var zLv = zoneTargets.find(function (l) { return l.id === zn.levelId; });
                     if (!zLv) return;
                     var zKn = 0;
                     var zName = zn.label || 'Zone';
@@ -876,9 +1151,20 @@
         }
 
         var liveCustom = buildCustomItemsLines(liveObj.items);
-        if (liveCustom.memberLines.length > 0 || liveCustom.elementLines.length > 0 || liveFloorLines.length > 0 || liveOneWayLines.length > 0) {
+        var liveJointLoadLines = liveCustom.jointLines || [];
+        if (liveCustom.floorLines.length > 0) {
+            liveCustom.floorLines.forEach(function (ll) { liveFloorLines.push(ll); });
+        }
+        if (liveCustom.oneWayLines.length > 0) {
+            liveCustom.oneWayLines.forEach(function (ll) { liveOneWayLines.push(ll); });
+        }
+        if (liveJointLoadLines.length > 0 || liveCustom.memberLines.length > 0 || liveCustom.elementLines.length > 0 || liveFloorLines.length > 0 || liveOneWayLines.length > 0) {
             liveEnabled = true;
             lines.push('LOAD 2 LOADTYPE Live  TITLE LIVE LOAD');
+            if (liveJointLoadLines.length > 0) {
+                lines.push('JOINT LOAD');
+                liveJointLoadLines.forEach(function (ll) { lines.push(ll); });
+            }
             if (liveCustom.memberLines.length > 0) {
                 lines.push('MEMBER LOAD');
                 liveCustom.memberLines.forEach(function (ll) { lines.push(ll); });
