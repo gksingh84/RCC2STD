@@ -1,0 +1,245 @@
+{
+  "schemaVersion": "1.0",
+  "isSample": true,
+  "projectName": "Sample RCC Building (From Supplied Input Document)",
+  "buildingName": "Main RCC Building",
+  "unitNumber": "SAMPLE-01",
+  "description": "Sample 30x15m RCC frame. NOTE: Orientation (BETA 0), Beam layout (1 sec/bay), Plates (2.5m mesh), FIXED supports, and M25 material constants are explicit example selections.",
+  "outputFileName": "sample_model.std",
+  "lengthUnit": "METER",
+  "forceUnit": "KN",
+  "geometry": {
+    "xMode": "uniform",
+    "zMode": "uniform",
+    "lengthX": 30,
+    "lengthZ": 15,
+    "intervalsX": 6,
+    "intervalsZ": 3,
+    "customSpacingsX": "5, 5, 5, 5, 5, 5",
+    "customSpacingsZ": "5, 5, 5"
+  },
+  "levels": [
+    {
+      "id": "lv_founding",
+      "name": "Founding Level",
+      "category": "founding",
+      "elevation": -2,
+      "reference": "As specified",
+      "mandatory": true,
+      "enabled": true,
+      "hasBeams": false,
+      "hasSlab": false
+    },
+    {
+      "id": "lv_tie_below",
+      "name": "Tie Beam Below Ground",
+      "category": "tie_below",
+      "elevation": null,
+      "reference": "As specified",
+      "mandatory": false,
+      "enabled": false,
+      "hasBeams": true,
+      "hasSlab": false
+    },
+    {
+      "id": "lv_plinth",
+      "name": "Plinth Beam",
+      "category": "plinth",
+      "elevation": -0.5,
+      "reference": "TOC",
+      "mandatory": true,
+      "enabled": true,
+      "hasBeams": true,
+      "hasSlab": false
+    },
+    {
+      "id": "lv_tie_above",
+      "name": "Tie Beam Above Ground",
+      "category": "tie_above",
+      "elevation": null,
+      "reference": "As specified",
+      "mandatory": false,
+      "enabled": false,
+      "hasBeams": true,
+      "hasSlab": false
+    },
+    {
+      "id": "lv_floor",
+      "name": "FLOOR @ +3.500 m",
+      "category": "floor",
+      "elevation": 3.5,
+      "reference": "TOC",
+      "mandatory": true,
+      "enabled": true,
+      "hasBeams": true,
+      "hasSlab": true
+    },
+    {
+      "id": "lv_roof",
+      "name": "Roof Beam",
+      "category": "roof",
+      "elevation": 8,
+      "reference": "ROC",
+      "mandatory": true,
+      "enabled": true,
+      "hasBeams": true,
+      "hasSlab": true
+    }
+  ],
+  "column": {
+    "dimX": 400,
+    "dimZ": 700,
+    "sectionType": "PRISMATIC",
+    "orientation": "0"
+  },
+  "beams": {
+    "plinth": {
+      "label": "Plinth Beams",
+      "mainW": 300,
+      "mainD": 600,
+      "secW": 250,
+      "secD": 500
+    },
+    "tie": {
+      "label": "Tie Beams",
+      "mainW": 250,
+      "mainD": 500,
+      "secW": 250,
+      "secD": 500
+    },
+    "floor": {
+      "label": "Floor Beams",
+      "mainW": 300,
+      "mainD": 600,
+      "secW": 250,
+      "secD": 500
+    },
+    "roof": {
+      "label": "Roof Beams",
+      "mainW": 300,
+      "mainD": 600,
+      "secW": 250,
+      "secD": 500
+    },
+    "additional": {
+      "label": "Additional Beams",
+      "mainW": null,
+      "mainD": null,
+      "secW": null,
+      "secD": null
+    }
+  },
+  "extraBeamSections": [],
+  "slabs": {
+    "mode": "plates",
+    "floorThickness": 150,
+    "roofThickness": 150,
+    "meshSize": 2.5,
+    "splitBeamsAtMesh": true,
+    "extraThicknesses": []
+  },
+  "materials": {
+    "name": "CONC_M25",
+    "e": 25000000,
+    "poisson": 0.17,
+    "density": 25,
+    "alpha": 0.00001,
+    "damping": 0.05,
+    "assignZeroDensityToSlabs": true,
+    "slabMatName": "CONC_M25_ZERO",
+    "slabMatDensity": 0.001
+  },
+  "overrides": {
+    "columns": [],
+    "beams": []
+  },
+  "options": {
+    "scopePreset": "custom",
+    "selectedLevelIds": [],
+    "genColumns": true,
+    "genMainBeams": true,
+    "genSecBeams": true,
+    "includePlinthSecondaryBeams": false,
+    "genSupports": true,
+    "includeJobInfo": true,
+    "supportType": "FIXED",
+    "supportReleases": [],
+    "beamArrangement": "sec_larger_span_auto",
+    "beamArrangementNote": "Source document note: \"SECONDARY BEAMS ALONG LARGER SPAN\". Please select the desired arrangement and secondary beam count per bay.",
+    "secondaryCountPerBay": 1,
+    "splitMainAtSecondary": true,
+    "releaseSecondaryBeams": true,
+    "secBeamReleaseScope": "outer_ends",
+    "secBeamReleaseStart": [
+      "MY",
+      "MZ"
+    ],
+    "secBeamReleaseEnd": [
+      "MY",
+      "MZ"
+    ],
+    "startNodeId": 1,
+    "startMemberId": 1,
+    "plateNumberingMode": "auto_after_member",
+    "startPlateId": 1,
+    "nodeIncrement": 1,
+    "memberOrder": "columns_first",
+    "excludeColumns": "",
+    "excludeBeams": "",
+    "excludedMemberItems": [],
+    "excludedPlateItems": [],
+    "customPlates": [],
+    "customNodeBeams": [],
+    "memberBetaOverrides": [],
+    "memberSizeOverrides": [],
+    "plateThicknessOverrides": [],
+    "baySecDirOverrides": {},
+    "baySecOverrides": {},
+    "additionalColumns": [],
+    "autoFrameAdditionalCols": true,
+    "columnTopOverrides": [],
+    "raisedZones": [],
+    "manualBeams": []
+  },
+  "loadings": {
+    "dead": {
+      "enabled": false,
+      "items": [],
+      "calc": {}
+    },
+    "live": {
+      "enabled": false,
+      "items": [],
+      "calc": {}
+    },
+    "equipment": {
+      "enabled": false,
+      "items": []
+    },
+    "wind": {
+      "enabled": false,
+      "items": []
+    },
+    "seismic": {
+      "enabled": false,
+      "items": []
+    },
+    "crane": {
+      "enabled": false,
+      "items": []
+    },
+    "other": {
+      "enabled": false,
+      "items": []
+    }
+  },
+  "unconfirmedNotes": [
+    "Tie Beam Below Ground elevation is Not Specified — no beams will be generated there.",
+    "Tie Beam Above Ground elevation is Not Specified — no beams will be generated there.",
+    "Column orientation (BETA 0° vs 90°) must be explicitly confirmed.",
+    "Beam arrangement at grid intersections must be explicitly confirmed.",
+    "Slab modelling option (Frame Only vs Plate Mesh) must be explicitly confirmed.",
+    "Foundation support condition (Fixed / Pinned / User-defined) must be explicitly confirmed.",
+    "Material constants (E, Poisson's ratio, Density) must be entered or explicitly loaded from a preset."
+  ]
+}

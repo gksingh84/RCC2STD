@@ -1,0 +1,20 @@
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+
+# STAAD solver run outputs (if ever run inside this folder)
+*.ANL
+*.App.log
+*.cod
+*.cut
+*.day
+*.emf
+*.log
+*.sbk
+*.slg
+*.uid
+*.metadata
+*.REI_SPRO_Auxilary_Data

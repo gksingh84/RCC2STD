@@ -1,0 +1,807 @@
+/*
+ * staad_generator.js — Orchestrates Analytical Model Pipeline & Generates STAAD.Pro .STD File
+ */
+(function (global) {
+    'use strict';
+
+    var StaadGenerator = {};
+
+    function staadUnitLine(lengthUnit, forceUnit) {
+        var l = lengthUnit === 'MILLIMETER' ? 'MMS' : 'METER';
+        var f = forceUnit === 'NEWTON' ? 'NEWTON' : (forceUnit === 'KG' ? 'KG' : (forceUnit === 'MTON' ? 'MTON' : 'KN'));
+        return 'UNIT ' + l + ' ' + f;
+    }
+
+    function fmtSciOrNum(val) {
+        var n = Number(val);
+        if (!isFinite(n)) return '0';
+        var abs = Math.abs(n);
+        if (abs !== 0 && (abs >= 1e6 || abs < 1e-3)) {
+            return n.toExponential(4).replace('e+', 'E+').replace('e-', 'E-');
+        }
+        return Geometry.fmtNum(n, 6);
+    }
+
+    StaadGenerator.buildModel = function (project) {
+        var grid = Geometry.buildGrid(project);
+        var inputVal = Validation.validateInputs(project, grid);
+
+        var opt = project.options || {};
+        var nodeRegistry = new NodeRegistry(opt.startNodeId, opt.nodeIncrement, project.lengthUnit);
+        var members = [];
+        var levelPlans = {};
+        var plates = [];
+        var properties = { memberGroups: [], betaGroups: [], plateGroups: [], unassignedMembers: [], unassignedPlates: [] };
+
+        var nextMemberId = 1;
+        var plateStartId = null;
+
+        if (grid.errors.length === 0 && grid.xCoords.length >= 2 && grid.zCoords.length >= 2 && grid.activeLevels.length >= 1) {
+            var memRes = MemberGenerator.generate(project, grid, nodeRegistry);
+            members = memRes.members;
+            levelPlans = memRes.levelPlans;
+            nextMemberId = memRes.nextMemberId || (members.length + 1);
+
+            var plateRes = PlateGenerator.generate(project, grid, nodeRegistry, levelPlans, nextMemberId, memRes.raisedZonePlans);
+            plates = plateRes.plates;
+            plateStartId = plateRes.startPlateId !== undefined ? plateRes.startPlateId : null;
+
+            // If members were removed or column heights overridden, clear dangling supports & orphan nodes
+            var hasMemberExclusions = Boolean((opt.excludedMemberItems && opt.excludedMemberItems.length > 0) ||
+                (opt.excludedPlateItems && opt.excludedPlateItems.length > 0) ||
+                (opt.excludeColumns && opt.excludeColumns.trim()) ||
+                (opt.excludeBeams && opt.excludeBeams.trim()) ||
+                (opt.columnTopOverrides && opt.columnTopOverrides.length > 0));
+            if (hasMemberExclusions) {
+                var usedNodeIds = Object.create(null);
+                var colNodeIds = Object.create(null);
+                members.forEach(function (m) {
+                    usedNodeIds[m.n1] = true;
+                    usedNodeIds[m.n2] = true;
+                    if (m.kind === 'column') {
+                        colNodeIds[m.n1] = true;
+                        colNodeIds[m.n2] = true;
+                    }
+                });
+                plates.forEach(function (p) {
+                    p.nodes.forEach(function (nid) { usedNodeIds[nid] = true; });
+                });
+                var keptNodes = [];
+                var keptById = Object.create(null);
+                nodeRegistry.nodes.forEach(function (n) {
+                    if (!usedNodeIds[n.id]) return;
+                    if (n.isSupport && !colNodeIds[n.id]) n.isSupport = false;
+                    keptNodes.push(n);
+                    keptById[n.id] = n;
+                });
+                nodeRegistry.nodes = keptNodes;
+                nodeRegistry.byId = keptById;
+            }
+
+            properties = PropertyGenerator.build(project, members, plates);
+        }
+
+        var model = {
+            grid: grid,
+            nodes: nodeRegistry.nodes,
+            nodeById: nodeRegistry.byId,
+            members: members,
+            plates: plates,
+            plateStartId: plateStartId,
+            nextMemberId: nextMemberId,
+            supports: nodeRegistry.getSupportNodes(),
+            properties: properties,
+            memberReleases: { startIds: [], endIds: [], startDofs: [], endDofs: [], enabled: false, scope: opt.secBeamReleaseScope || 'outer_ends', splitSkippedCount: 0 },
+            loadingsSummary: null,
+            windSummary: null,
+            seismicSummary: null,
+            concreteDesignSummary: null
+        };
+
+        // Compute secondary beam Start & End releases when enabled
+        if (opt.releaseSecondaryBeams) {
+            var sDofs = (Array.isArray(opt.secBeamReleaseStart) ? opt.secBeamReleaseStart : ['MY', 'MZ']).filter(Boolean);
+            var eDofs = (Array.isArray(opt.secBeamReleaseEnd) ? opt.secBeamReleaseEnd : ['MY', 'MZ']).filter(Boolean);
+            var scope = opt.secBeamReleaseScope || 'outer_ends';
+            var startIds = [];
+            var endIds = [];
+            var splitSkipped = 0;
+
+            // Map nodeId -> collinear secondary beams & supporting primary members (main/add beams, columns)
+            var secByNode = Object.create(null);
+            var primarySupportNodes = Object.create(null);
+            members.forEach(function (m) {
+                if (m.kind === 'secondary_beam') {
+                    if (!secByNode[m.n1]) secByNode[m.n1] = [];
+                    if (!secByNode[m.n2]) secByNode[m.n2] = [];
+                    secByNode[m.n1].push(m);
+                    secByNode[m.n2].push(m);
+                } else {
+                    primarySupportNodes[m.n1] = true;
+                    primarySupportNodes[m.n2] = true;
+                }
+            });
+
+            // True if another secondary beam continues straight through `nodeId` along the same line (opposite side of `mem`)
+            function hasCollinearContinuation(mem, nodeId, otherEndId) {
+                var nAt = nodeRegistry.getById(nodeId);
+                var nOpp = nodeRegistry.getById(otherEndId);
+                if (!nAt || !nOpp) return false;
+                // Direction pointing outward from mem through nodeId
+                var dx1 = nAt.x - nOpp.x, dy1 = nAt.y - nOpp.y, dz1 = nAt.z - nOpp.z;
+                var len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
+                if (len1 < 1e-6) return false;
+
+                var list = secByNode[nodeId] || [];
+                for (var i = 0; i < list.length; i++) {
+                    var o = list[i];
+                    if (o.id === mem.id) continue;
+                    var oOtherId = (o.n1 === nodeId) ? o.n2 : o.n1;
+                    var nO = nodeRegistry.getById(oOtherId);
+                    if (!nO) continue;
+                    var dx2 = nO.x - nAt.x, dy2 = nO.y - nAt.y, dz2 = nO.z - nAt.z;
+                    var len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+                    if (len2 < 1e-6) continue;
+                    var cosAng = (dx1 * dx2 + dy1 * dy2 + dz1 * dz2) / (len1 * len2);
+                    if (cosAng > 0.99) return true;
+                }
+                return false;
+            }
+
+            members.forEach(function (m) {
+                if (m.kind !== 'secondary_beam') return;
+                var relS = false, relE = false;
+                if (scope === 'all_segments') {
+                    relS = (sDofs.length > 0);
+                    relE = (eDofs.length > 0);
+                } else if (scope === 'each_bay_ends') {
+                    // Release at every supporting main beam / column, skip pure interior mesh splits
+                    var contS = !primarySupportNodes[m.n1] && hasCollinearContinuation(m, m.n1, m.n2);
+                    var contE = !primarySupportNodes[m.n2] && hasCollinearContinuation(m, m.n2, m.n1);
+                    if (contS || contE) splitSkipped++;
+                    relS = (sDofs.length > 0 && !contS);
+                    relE = (eDofs.length > 0 && !contE);
+                } else {
+                    // Default ('outer_ends' / continuous line): release START of first beam & END of last beam
+                    // along each continuous collinear secondary beam line (even across intermediate main beams!)
+                    var contLineS = hasCollinearContinuation(m, m.n1, m.n2);
+                    var contLineE = hasCollinearContinuation(m, m.n2, m.n1);
+                    if (contLineS || contLineE) splitSkipped++;
+                    relS = (sDofs.length > 0 && !contLineS);
+                    relE = (eDofs.length > 0 && !contLineE);
+                }
+                if (relS) startIds.push(m.id);
+                if (relE) endIds.push(m.id);
+                m.releaseStart = relS ? sDofs.join(' ') : '';
+                m.releaseEnd = relE ? eDofs.join(' ') : '';
+            });
+
+            model.memberReleases = {
+                enabled: true,
+                scope: scope,
+                startIds: startIds,
+                endIds: endIds,
+                startDofs: sDofs,
+                endDofs: eDofs,
+                splitSkippedCount: splitSkipped
+            };
+        }
+
+        var modelVal = Validation.validateModel(project, model);
+        var validation = Validation.combine(inputVal, modelVal);
+
+        var stdData = StaadGenerator.generateStdText(project, model, validation);
+
+        return {
+            grid: grid,
+            model: model,
+            validation: validation,
+            stdText: stdData.text,
+            sectionLines: stdData.sectionLines,
+            lineCount: stdData.lineCount,
+            canExportFinal: validation.errors.length === 0
+        };
+    };
+
+    StaadGenerator.buildGroups = function (project, model) {
+        var usedNames = Object.create(null);
+        function makeGroupName(base) {
+            var cleaned = '_' + String(base || 'GROUP').toUpperCase().replace(/^_+/, '').replace(/[^A-Z0-9_]/g, '_').replace(/_+/g, '_');
+            cleaned = cleaned.replace(/_+$/, '');
+            if (cleaned.length < 2) cleaned = '_GROUP';
+            var cand = cleaned.slice(0, 24);
+            var n = 2;
+            while (usedNames[cand]) {
+                var suf = '_' + n;
+                cand = cleaned.slice(0, 24 - suf.length) + suf;
+                n++;
+            }
+            usedNames[cand] = true;
+            return cand;
+        }
+
+        var levels = (project && Array.isArray(project.levels) ? project.levels : []).slice();
+        var levelById = Object.create(null);
+        levels.forEach(function (l) { if (l && l.id) levelById[l.id] = l; });
+
+        var catOrder = { plinth: 1, tie_below: 2, tie_above: 3, tie: 4, floor: 5, roof: 6 };
+        var byElevAsc = function (a, b) {
+            var ea = Number(a.elevation), eb = Number(b.elevation);
+            if (!isFinite(ea)) ea = 0;
+            if (!isFinite(eb)) eb = 0;
+            return ea - eb;
+        };
+
+        var members = (model && model.members) || [];
+        var plates = (model && model.plates) || [];
+        var nodeById = (model && model.nodeById) || {};
+        var gTol = (project && project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
+
+        function matchMainLevelByElev(yVal, slabOnly) {
+            if (!isFinite(yVal)) return null;
+            for (var li = 0; li < levels.length; li++) {
+                var lv = levels[li];
+                if (!lv || !lv.enabled || lv.elevation === null || lv.elevation === '' || !isFinite(Number(lv.elevation))) continue;
+                var cat = lv.category || '';
+                if (slabOnly) {
+                    if (cat !== 'floor' && cat !== 'roof') continue;
+                } else {
+                    if (cat !== 'floor' && cat !== 'roof' && cat !== 'plinth' && cat !== 'tie_below' && cat !== 'tie_above' && cat !== 'tie') continue;
+                }
+                if (Math.abs(Number(lv.elevation) - yVal) <= gTol) return lv;
+            }
+            return null;
+        }
+
+        // Bucket members
+        var colIds = [];
+        var memByLevelId = Object.create(null);
+        var raisedFloorMemIds = [];
+        var extraMemIds = [];
+
+        members.forEach(function (m) {
+            if (m.kind === 'column') {
+                colIds.push(m.id);
+            } else if (m.levelId && levelById[m.levelId]) {
+                if (!memByLevelId[m.levelId]) memByLevelId[m.levelId] = [];
+                memByLevelId[m.levelId].push(m.id);
+            } else if (m.levelId === 'raised_zone') {
+                var nA = nodeById[m.n1], nB = nodeById[m.n2];
+                var mY = (nA && nB) ? ((nA.y + nB.y) * 0.5) : NaN;
+                var matchedLv = matchMainLevelByElev(mY, false);
+                if (matchedLv) {
+                    if (!memByLevelId[matchedLv.id]) memByLevelId[matchedLv.id] = [];
+                    memByLevelId[matchedLv.id].push(m.id);
+                } else {
+                    raisedFloorMemIds.push(m.id);
+                }
+            } else {
+                extraMemIds.push(m.id);
+            }
+        });
+
+        var memberGroups = [];
+        if (colIds.length > 0) {
+            memberGroups.push({ name: makeGroupName('COLUMN'), ids: colIds, label: 'All Columns' });
+        }
+
+        // Count active levels per category that actually have members
+        var activeBeamLevels = Object.keys(memByLevelId)
+            .map(function (id) { return levelById[id]; })
+            .filter(Boolean)
+            .sort(function (a, b) {
+                var oa = catOrder[a.category] || 9, ob = catOrder[b.category] || 9;
+                if (oa !== ob) return oa - ob;
+                return byElevAsc(a, b);
+            });
+
+        var memCatCounts = Object.create(null);
+        activeBeamLevels.forEach(function (lv) {
+            var c = lv.category || 'floor';
+            memCatCounts[c] = (memCatCounts[c] || 0) + 1;
+        });
+        var memCatIdx = Object.create(null);
+
+        activeBeamLevels.forEach(function (lv) {
+            var c = lv.category || 'floor';
+            memCatIdx[c] = (memCatIdx[c] || 0) + 1;
+            var total = memCatCounts[c];
+            var idx = memCatIdx[c];
+            var base = 'BEAMS';
+            if (c === 'plinth') base = total > 1 ? ('PLINTHBEAMS_' + idx) : 'PLINTHBEAMS';
+            else if (c === 'tie_below') base = total > 1 ? ('TIEBEAMS_BG_' + idx) : 'TIEBEAMS_BG';
+            else if (c === 'tie_above') base = total > 1 ? ('TIEBEAMS_AG_' + idx) : 'TIEBEAMS_AG';
+            else if (c === 'tie') base = total > 1 ? ('TIEBEAMS_' + idx) : 'TIEBEAMS';
+            else if (c === 'floor') base = total > 1 ? ('FLOORBEAMS_' + idx) : 'FLOORBEAMS';
+            else if (c === 'roof') base = total > 1 ? ('ROOFBEAMS_' + idx) : 'ROOFBEAMS';
+            else base = total > 1 ? ('BEAMS_' + idx) : 'BEAMS';
+            memberGroups.push({ name: makeGroupName(base), ids: memByLevelId[lv.id], label: lv.name });
+        });
+
+        if (raisedFloorMemIds.length > 0) {
+            memberGroups.push({ name: makeGroupName('RAISED_FLOORS'), ids: raisedFloorMemIds, label: 'Raised Floors (separate from main floors/roof)' });
+        }
+
+        if (extraMemIds.length > 0) {
+            memberGroups.push({ name: makeGroupName('ADDITIONALBEAMS'), ids: extraMemIds, label: 'Additional / Custom Beams' });
+        }
+
+        // Bucket slab plates (ELEMENT groups)
+        var plateByLevelId = Object.create(null);
+        var raisedFloorPlateIds = [];
+        var customPlateIds = [];
+
+        plates.forEach(function (pl) {
+            if (pl.levelId && levelById[pl.levelId]) {
+                if (!plateByLevelId[pl.levelId]) plateByLevelId[pl.levelId] = [];
+                plateByLevelId[pl.levelId].push(pl.id);
+            } else if (pl.levelId === 'raised_zone') {
+                var pYs = (pl.nodes || []).map(function (nid) { return nodeById[nid] ? nodeById[nid].y : NaN; }).filter(isFinite);
+                var pY = pYs.length ? (pYs.reduce(function (s, v) { return s + v; }, 0) / pYs.length) : NaN;
+                var matchedPlLv = matchMainLevelByElev(pY, true);
+                if (matchedPlLv) {
+                    if (!plateByLevelId[matchedPlLv.id]) plateByLevelId[matchedPlLv.id] = [];
+                    plateByLevelId[matchedPlLv.id].push(pl.id);
+                } else {
+                    raisedFloorPlateIds.push(pl.id);
+                }
+            } else {
+                customPlateIds.push(pl.id);
+            }
+        });
+
+        var elementGroups = [];
+        var activeSlabLevels = Object.keys(plateByLevelId)
+            .map(function (id) { return levelById[id]; })
+            .filter(Boolean)
+            .sort(function (a, b) {
+                var oa = catOrder[a.category] || 9, ob = catOrder[b.category] || 9;
+                if (oa !== ob) return oa - ob;
+                return byElevAsc(a, b);
+            });
+
+        var plateCatCounts = Object.create(null);
+        activeSlabLevels.forEach(function (lv) {
+            var c = lv.category || 'floor';
+            plateCatCounts[c] = (plateCatCounts[c] || 0) + 1;
+        });
+        var plateCatIdx = Object.create(null);
+
+        activeSlabLevels.forEach(function (lv) {
+            var c = lv.category || 'floor';
+            plateCatIdx[c] = (plateCatIdx[c] || 0) + 1;
+            var total = plateCatCounts[c];
+            var idx = plateCatIdx[c];
+            var base = 'SLAB';
+            if (c === 'floor') base = total > 1 ? ('FLOORSLAB_' + idx) : 'FLOORSLAB';
+            else if (c === 'roof') base = total > 1 ? ('ROOFSLAB_' + idx) : 'ROOFSLAB';
+            else base = total > 1 ? ('SLAB_' + idx) : 'SLAB';
+            elementGroups.push({ name: makeGroupName(base), ids: plateByLevelId[lv.id], label: lv.name + ' Slab' });
+        });
+
+        if (raisedFloorPlateIds.length > 0) {
+            elementGroups.push({ name: makeGroupName('RAISED_SLABS'), ids: raisedFloorPlateIds, label: 'Raised Floor Slabs' });
+        }
+
+        if (customPlateIds.length > 0) {
+            elementGroups.push({ name: makeGroupName('CUSTOMSLAB'), ids: customPlateIds, label: 'Custom 4-Node Slabs' });
+        }
+
+        // FLOOR groups (beam members on each active floor/roof slab level) — used by Seismic LOAD R1 FLOAD
+        var floorGroups = [];
+        var floorGroupIdx = 0;
+        var activeFloorRefLevels = activeBeamLevels.filter(function (lv) {
+            return lv && lv.category !== 'plinth' && lv.category !== 'tie_below' && lv.category !== 'tie_above' &&
+                (lv.hasSlab || lv.category === 'floor' || lv.category === 'roof');
+        });
+        activeFloorRefLevels.forEach(function (lv) {
+            var bIds = memByLevelId[lv.id] || [];
+            if (bIds.length === 0) return;
+            floorGroupIdx++;
+            var base = (lv.category === 'roof') ? 'ROOF_FLOOR' : ('FLOOR_L' + floorGroupIdx);
+            floorGroups.push({ name: makeGroupName(base), ids: bIds.slice(), label: lv.name });
+        });
+
+        return { memberGroups: memberGroups, elementGroups: elementGroups, floorGroups: floorGroups };
+    };
+
+    StaadGenerator.generateStdText = function (project, model, validation) {
+        var lines = [];
+        var sectionLines = {};
+        var opt = project.options || {};
+        var mat = project.materials || {};
+        var unit = project.lengthUnit || 'METER';
+        var forceUnit = project.forceUnit || 'KN';
+
+        function mark(key) {
+            sectionLines[key] = lines.length; // 0-indexed
+        }
+
+        lines.push('STAAD SPACE');
+        if (opt.includeJobInfo) {
+            lines.push('START JOB INFORMATION');
+            var jobName = (project.projectName || 'UNTITLED PROJECT').replace(/\r?\n/g, ' ').slice(0, 68);
+            var bldgName = (project.buildingName || 'RCC BUILDING').replace(/\r?\n/g, ' ').slice(0, 68);
+            lines.push('ENGINEER DATE ' + new Date().toISOString().slice(0, 10));
+            lines.push('JOB NAME ' + jobName);
+            lines.push('JOB COMMENT ' + bldgName + (project.unitNumber ? ' (' + project.unitNumber + ')' : ''));
+            lines.push('END JOB INFORMATION');
+        }
+
+        lines.push('* ------------------------------------------------------------------');
+        lines.push('* Generated by RCC2STD (Standalone Offline App)');
+        lines.push('* Project: ' + (project.projectName || 'Not Specified'));
+        lines.push('* Building: ' + (project.buildingName || 'Not Specified'));
+        if (project.description) {
+            lines.push('* Notes: ' + project.description.replace(/\r?\n/g, ' ').slice(0, 68));
+        }
+        lines.push('* Coordinate System: X=Length, Y=Elevation (Up), Z=Width');
+        if (validation.errors.length > 0) {
+            lines.push('* [WARNING] MODEL HAS ' + validation.errors.length + ' VALIDATION ERROR(S) - DO NOT ANALYSE');
+            validation.errors.slice(0, 5).forEach(function (e) {
+                lines.push('*   ERR: ' + e.title.slice(0, 68));
+            });
+        }
+        lines.push('* ------------------------------------------------------------------');
+        lines.push('INPUT WIDTH 79');
+        lines.push(staadUnitLine(unit, forceUnit));
+
+        // 1. JOINT COORDINATES
+        mark('JOINTS');
+        lines.push('JOINT COORDINATES');
+        var nodes = model.nodes || [];
+        var jointRow = '';
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            var entry = n.id + ' ' + Geometry.fmtCoord(n.x, unit) + ' ' + Geometry.fmtCoord(n.y, unit) + ' ' + Geometry.fmtCoord(n.z, unit) + ';';
+            if (jointRow.length + entry.length + 1 > 75 && jointRow.length > 0) {
+                lines.push(jointRow);
+                jointRow = entry;
+            } else {
+                jointRow = jointRow ? (jointRow + ' ' + entry) : entry;
+            }
+        }
+        if (jointRow) lines.push(jointRow);
+
+        // 2. MEMBER INCIDENCES
+        if (model.members && model.members.length > 0) {
+            mark('MEMBERS');
+            lines.push('MEMBER INCIDENCES');
+            var memRow = '';
+            for (var m = 0; m < model.members.length; m++) {
+                var mem = model.members[m];
+                var mEntry = mem.id + ' ' + mem.n1 + ' ' + mem.n2 + ';';
+                if (memRow.length + mEntry.length + 1 > 75 && memRow.length > 0) {
+                    lines.push(memRow);
+                    memRow = mEntry;
+                } else {
+                    memRow = memRow ? (memRow + ' ' + mEntry) : mEntry;
+                }
+            }
+            if (memRow) lines.push(memRow);
+        }
+
+        // 3. ELEMENT INCIDENCES SHELL (if slabs enabled)
+        if (model.plates && model.plates.length > 0) {
+            mark('PLATES');
+            lines.push('ELEMENT INCIDENCES SHELL');
+            var plRow = '';
+            for (var p = 0; p < model.plates.length; p++) {
+                var pl = model.plates[p];
+                var pEntry = pl.id + ' ' + pl.nodes[0] + ' ' + pl.nodes[1] + ' ' + pl.nodes[2] + ' ' + pl.nodes[3] + ';';
+                if (plRow.length + pEntry.length + 1 > 75 && plRow.length > 0) {
+                    lines.push(plRow);
+                    plRow = pEntry;
+                } else {
+                    plRow = plRow ? (plRow + ' ' + pEntry) : pEntry;
+                }
+            }
+            if (plRow) lines.push(plRow);
+        }
+
+        // 3b. START GROUP DEFINITION (Separate groups for Columns, Plinth, Tie, Floor, Roof Beams & Slabs per level; FLOOR groups when Seismic enabled)
+        var seismicEnabled = Boolean(project.loadings && project.loadings.seismic && project.loadings.seismic.calc && project.loadings.seismic.calc.enabled);
+        var emitStandardGroups = (opt.generateGroups !== false);
+        if ((emitStandardGroups || seismicEnabled) && ((model.members && model.members.length > 0) || (model.plates && model.plates.length > 0))) {
+            var grpData = StaadGenerator.buildGroups(project, model);
+            model.groups = grpData;
+            var hasMemberGrp = emitStandardGroups && grpData.memberGroups.length > 0;
+            var hasElemGrp = emitStandardGroups && grpData.elementGroups.length > 0;
+            var hasFloorGrp = seismicEnabled && grpData.floorGroups && grpData.floorGroups.length > 0;
+            if (hasMemberGrp || hasElemGrp || hasFloorGrp) {
+                mark('GROUPS');
+                lines.push('START GROUP DEFINITION');
+                var emitGroupEntry = function (gName, ids) {
+                    var toks = PropertyGenerator.compressRanges(ids);
+                    var maxLen = 75;
+                    var cur = gName;
+                    for (var gi = 0; gi < toks.length; gi++) {
+                        var t = toks[gi];
+                        var needed = cur.length + 1 + t.length + (gi === toks.length - 1 ? 0 : 2);
+                        if (needed > maxLen && cur !== gName) {
+                            lines.push(cur + ' -');
+                            cur = t;
+                        } else {
+                            cur += ' ' + t;
+                        }
+                    }
+                    if (cur) lines.push(cur);
+                };
+                if (hasMemberGrp) {
+                    lines.push('MEMBER');
+                    grpData.memberGroups.forEach(function (g) { emitGroupEntry(g.name, g.ids); });
+                }
+                if (hasElemGrp) {
+                    lines.push('ELEMENT');
+                    grpData.elementGroups.forEach(function (g) { emitGroupEntry(g.name, g.ids); });
+                }
+                if (hasFloorGrp) {
+                    lines.push('FLOOR');
+                    grpData.floorGroups.forEach(function (g) { emitGroupEntry(g.name, g.ids); });
+                }
+                lines.push('END GROUP DEFINITION');
+            }
+        }
+
+        // 4. DEFINE MATERIAL
+        var matName = (mat.name || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+        var hasCompleteMat = Boolean(matName && Number(mat.e) > 0 && mat.poisson !== null && mat.poisson !== '' && Number(mat.density) > 0);
+        var useSlabZeroMat = Boolean(hasCompleteMat && mat.assignZeroDensityToSlabs !== false);
+        var slabMatName = ((mat.slabMatName || '').trim() || (matName + '_ZERO')).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+        var slabZeroDens = (mat.slabMatDensity !== null && mat.slabMatDensity !== '' && isFinite(Number(mat.slabMatDensity)) && Number(mat.slabMatDensity) > 0)
+            ? Number(mat.slabMatDensity)
+            : Number(Geometry.convertDensity(0.001, 'KN', 'METER', forceUnit, unit).toPrecision(6));
+        mark('MATERIAL');
+        if (hasCompleteMat) {
+            var matType = /^STEEL/i.test(matName) ? 'STEEL'
+                : (/^ALUM/i.test(matName) ? 'ALUMINUM'
+                    : (/^TIMB/i.test(matName) ? 'TIMBER' : 'CONCRETE'));
+            var gVal = Number(mat.e) / (2 * (1 + Number(mat.poisson)));
+            lines.push('DEFINE MATERIAL START');
+            lines.push('ISOTROPIC ' + matName);
+            lines.push('E ' + fmtSciOrNum(mat.e));
+            lines.push('POISSON ' + Geometry.fmtNum(mat.poisson, 4));
+            lines.push('DENSITY ' + fmtSciOrNum(mat.density));
+            if (mat.alpha !== null && mat.alpha !== '' && isFinite(Number(mat.alpha)) && Number(mat.alpha) > 0) {
+                lines.push('ALPHA ' + fmtSciOrNum(mat.alpha));
+            }
+            if (mat.damping !== null && mat.damping !== '' && isFinite(Number(mat.damping)) && Number(mat.damping) > 0) {
+                lines.push('DAMP ' + Geometry.fmtNum(mat.damping, 4));
+            }
+            if (isFinite(gVal) && gVal > 0) {
+                lines.push('G ' + fmtSciOrNum(gVal));
+            }
+            lines.push('TYPE ' + matType);
+            if (useSlabZeroMat) {
+                lines.push('ISOTROPIC ' + slabMatName);
+                lines.push('E ' + fmtSciOrNum(mat.e));
+                lines.push('POISSON ' + Geometry.fmtNum(mat.poisson, 4));
+                lines.push('DENSITY ' + fmtSciOrNum(slabZeroDens));
+                if (mat.alpha !== null && mat.alpha !== '' && isFinite(Number(mat.alpha)) && Number(mat.alpha) > 0) {
+                    lines.push('ALPHA ' + fmtSciOrNum(mat.alpha));
+                }
+                if (mat.damping !== null && mat.damping !== '' && isFinite(Number(mat.damping)) && Number(mat.damping) > 0) {
+                    lines.push('DAMP ' + Geometry.fmtNum(mat.damping, 4));
+                }
+                if (isFinite(gVal) && gVal > 0) {
+                    lines.push('G ' + fmtSciOrNum(gVal));
+                }
+                lines.push('TYPE ' + matType);
+            }
+            lines.push('END DEFINE MATERIAL');
+        } else {
+            lines.push('* [MISSING] MATERIAL CONSTANTS NOT CONFIRMED - DEFINE MATERIAL OMITTED');
+        }
+
+        // 5. MEMBER PROPERTY
+        if (model.properties && model.properties.memberGroups.length > 0) {
+            mark('PROPERTIES');
+            lines.push('MEMBER PROPERTY');
+            var kindLabels = {
+                column: 'Column',
+                main_beam: 'Main Beam',
+                secondary_beam: 'Secondary Beam',
+                additional_beam: 'Additional Beam'
+            };
+            model.properties.memberGroups.forEach(function (grp) {
+                var label = kindLabels[grp.kind] || grp.kind;
+                var desc = grp.kind === 'column'
+                    ? (label + ' (' + grp.ydMm + 'x' + grp.zdMm + ' mm: YD=DimX, ZD=DimZ)')
+                    : (label + ' (W=' + grp.zdMm + ' x D=' + grp.ydMm + ' mm: YD=Depth, ZD=Width)');
+                lines.push('* ' + desc);
+                var tokens = PropertyGenerator.compressRanges(grp.memberIds);
+                var suffix = 'PRIS YD ' + Geometry.fmtCoord(grp.yd, unit) + ' ZD ' + Geometry.fmtCoord(grp.zd, unit);
+                var wrapped = PropertyGenerator.wrapStaadList('', tokens, suffix, 72);
+                wrapped.forEach(function (wl) { lines.push(wl); });
+            });
+        }
+
+        // 6. ELEMENT PROPERTY
+        if (model.properties && model.properties.plateGroups.length > 0) {
+            lines.push('ELEMENT PROPERTY');
+            model.properties.plateGroups.forEach(function (pg) {
+                lines.push('* Slab Plate Thickness = ' + pg.thicknessMm + ' mm');
+                var tokens = PropertyGenerator.compressRanges(pg.plateIds);
+                var suffix = 'THICKNESS ' + Geometry.fmtCoord(pg.thicknessModel, unit);
+                PropertyGenerator.wrapStaadList('', tokens, suffix, 72).forEach(function (wl) { lines.push(wl); });
+            });
+        }
+
+        // 7. CONSTANTS (Material & Beta angles)
+        var hasBeta = model.properties && model.properties.betaGroups.length > 0;
+        if (hasCompleteMat || hasBeta) {
+            mark('CONSTANTS');
+            lines.push('CONSTANTS');
+            if (hasCompleteMat) {
+                if (useSlabZeroMat && model.plates && model.plates.length > 0) {
+                    // Per Bentley TR.26.2: MATERIAL <name> accepts ONLY ALL or MEMB <member/element-list> (NOT PLATE keyword!)
+                    var allMemIds = (model.members || []).map(function (m) { return m.id; });
+                    var allPlateIds = model.plates.map(function (pl) { return pl.id; });
+                    if (allMemIds.length > 0) {
+                        var mMatTokens = PropertyGenerator.compressRanges(allMemIds);
+                        PropertyGenerator.wrapStaadList('MATERIAL ' + matName + ' MEMB', mMatTokens, '', 72)
+                            .forEach(function (wl) { lines.push(wl); });
+                    }
+                    var pMatTokens = PropertyGenerator.compressRanges(allPlateIds);
+                    PropertyGenerator.wrapStaadList('MATERIAL ' + slabMatName + ' MEMB', pMatTokens, '', 72)
+                        .forEach(function (wl) { lines.push(wl); });
+                } else {
+                    lines.push('MATERIAL ' + matName + ' ALL');
+                }
+            }
+            if (hasBeta) {
+                model.properties.betaGroups.forEach(function (bg) {
+                    var tokens = PropertyGenerator.compressRanges(bg.memberIds);
+                    PropertyGenerator.wrapStaadList('BETA ' + Geometry.fmtNum(bg.beta, 2) + ' MEMB', tokens, '', 72)
+                        .forEach(function (wl) { lines.push(wl); });
+                });
+            }
+        }
+
+        // 8. SUPPORTS
+        mark('SUPPORTS');
+        if (opt.genSupports && model.supports && model.supports.length > 0) {
+            if (opt.supportType) {
+                lines.push('SUPPORTS');
+                var sIds = model.supports.map(function (s) { return s.id; });
+                var sTokens = PropertyGenerator.compressRanges(sIds);
+                var sSuffix = opt.supportType;
+                if (opt.supportType === 'CUSTOM') {
+                    var rels = (opt.supportReleases || []).filter(Boolean);
+                    sSuffix = rels.length > 0 ? ('FIXED BUT ' + rels.join(' ')) : 'FIXED';
+                }
+                PropertyGenerator.wrapStaadList('', sTokens, sSuffix, 72).forEach(function (wl) { lines.push(wl); });
+            } else {
+                lines.push('* [MISSING] SUPPORT CONDITION NOT CONFIRMED - SUPPORTS OMITTED');
+            }
+        } else if (opt.genSupports) {
+            lines.push('* [WARNING] NO SUPPORT NODES IDENTIFIED');
+        }
+
+        // 8b. MEMBER RELEASE (Secondary Beam Start / End Releases — exact STAAD.Pro syntax)
+        if (model.memberReleases && model.memberReleases.enabled) {
+            var mr = model.memberReleases;
+            var hasStart = (mr.startIds.length > 0 && mr.startDofs.length > 0);
+            var hasEnd = (mr.endIds.length > 0 && mr.endDofs.length > 0);
+            if (hasStart || hasEnd) {
+                mark('MEMBER RELEASE');
+                lines.push('MEMBER RELEASE');
+                var emitReleaseCommand = function (ids, suffix) {
+                    var toks = PropertyGenerator.compressRanges(ids);
+                    var maxLen = 75;
+                    var cur = '';
+                    for (var ri = 0; ri < toks.length; ri++) {
+                        var t = toks[ri];
+                        var isLast = (ri === toks.length - 1);
+                        var needed = (cur ? (cur.length + 1) : 0) + t.length + (isLast ? (suffix.length + 1) : 2);
+                        if (needed > maxLen && cur) {
+                            lines.push(cur + ' -');
+                            cur = t;
+                        } else {
+                            cur = cur ? (cur + ' ' + t) : t;
+                        }
+                    }
+                    if (cur) {
+                        if (cur.length + 1 + suffix.length > maxLen + 4) {
+                            lines.push(cur + ' -');
+                            lines.push(suffix);
+                        } else {
+                            lines.push(cur + ' ' + suffix);
+                        }
+                    }
+                };
+                if (hasStart) emitReleaseCommand(mr.startIds, 'START ' + mr.startDofs.join(' '));
+                if (hasEnd) emitReleaseCommand(mr.endIds, 'END ' + mr.endDofs.join(' '));
+            }
+        }
+
+        // 9. LOAD CASES — Koradi Exact Order:
+        //    CUT OFF MODE SHAPE + DEFINE REFERENCE LOADS (LOAD R1) ->
+        //    LOAD 1 (DL), LOAD 2 (LL) -> LOAD 3-10 (Wind IS 875:2015) ->
+        //    LOAD 11-13 (Seismic IS 1893:2016) -> LOAD COMB -> PERFORM ANALYSIS PRINT STATICS CHECK -> FINISH
+        var loadRes = null;
+        if (typeof LoadingGenerator !== 'undefined' && LoadingGenerator.generateCommands) {
+            loadRes = LoadingGenerator.generateCommands(project, model);
+            model.loadingsSummary = loadRes && loadRes.summary ? loadRes.summary : null;
+        }
+        var windRes = (typeof WindLoadGenerator !== 'undefined' && WindLoadGenerator.compute)
+            ? WindLoadGenerator.compute(project, model)
+            : null;
+        model.windSummary = windRes;
+        var seisRes = (typeof SeismicLoadGenerator !== 'undefined' && SeismicLoadGenerator.generate)
+            ? SeismicLoadGenerator.generate(project, model, loadRes, windRes)
+            : null;
+        model.seismicSummary = seisRes;
+
+        if (seisRes && Array.isArray(seisRes.refLines) && seisRes.refLines.length > 0) {
+            mark('REF MASS');
+            seisRes.refLines.forEach(function (rl) { lines.push(rl); });
+        }
+        if (loadRes && Array.isArray(loadRes.lines) && loadRes.lines.length > 0) {
+            mark('LOAD 1');
+            loadRes.lines.forEach(function (ll) { lines.push(ll); });
+        }
+        if (windRes && windRes.enabled && Array.isArray(windRes.lines) && windRes.lines.length > 0) {
+            mark('WIND');
+            windRes.lines.forEach(function (wl) { lines.push(wl); });
+        }
+        if (seisRes && Array.isArray(seisRes.specLines) && seisRes.specLines.length > 0) {
+            mark('SEISMIC');
+            seisRes.specLines.forEach(function (sl) { lines.push(sl); });
+        }
+        if (seisRes && Array.isArray(seisRes.combLines) && seisRes.combLines.length > 0) {
+            mark('LOAD COMB');
+            seisRes.combLines.forEach(function (cl) { lines.push(cl); });
+        }
+        var designRes = (typeof ConcreteDesignGenerator !== 'undefined' && ConcreteDesignGenerator.generate)
+            ? ConcreteDesignGenerator.generate(project, model, seisRes)
+            : null;
+        model.concreteDesignSummary = designRes;
+
+        if ((seisRes && seisRes.performAnalysis) || (designRes && designRes.enabled)) {
+            mark('ANALYSIS');
+            lines.push('PERFORM ANALYSIS PRINT STATICS CHECK');
+        }
+        if (designRes && designRes.enabled && Array.isArray(designRes.lines) && designRes.lines.length > 0) {
+            mark('DESIGN');
+            designRes.lines.forEach(function (dl) { lines.push(dl); });
+        }
+
+        lines.push('FINISH');
+
+        return {
+            text: lines.join('\r\n'),
+            lines: lines,
+            sectionLines: sectionLines,
+            lineCount: lines.length
+        };
+    };
+
+    function escapeHtml(s) {
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
+    // Syntax highlighter for STAAD Command Preview
+    StaadGenerator.highlightLine = function (line) {
+        var trimmed = line.trim();
+        if (trimmed.indexOf('*') === 0) {
+            var isErr = /\[MISSING\]|\[WARNING\]|\bERR:/.test(trimmed);
+            return '<span class="' + (isErr ? 'tok-err' : 'tok-comment') + '">' + escapeHtml(line) + '</span>';
+        }
+        var html = escapeHtml(line);
+        // Keywords
+        html = html.replace(/\b(STAAD|SPACE|START|JOB|INFORMATION|ENGINEER|DATE|NAME|COMMENT|END|INPUT|WIDTH|UNIT|JOINT|COORDINATES|MEMBER|INCIDENCES|ELEMENT|SHELL|GROUP|DEFINITION|DEFINE|MATERIAL|ISOTROPIC|PROPERTY|CONSTANTS|RELEASE|RELEASES|SUPPORTS|CUT|OFF|MODE|SHAPE|REFERENCE|LOADS|LOAD|LIST|LOADTYPE|TITLE|SELFWEIGHT|FLOOR|YRANGE|XRANGE|ZRANGE|FLOAD|ONEWAY|ONE|UNI|UMOM|CON|PR|SPECTRUM|SRSS|CQC|ACC|SCALE|DAMP|SOIL|TYPE|COMB|PERFORM|ANALYSIS|PRINT|STATICS|CHECK|CONCRETE|DESIGN|CODE|INDIAN|FYMAIN|FYSEC|FC|CLEAR|RATIO|RFACE|BRACE|ELY|ELZ|MINMAIN|MAXMAIN|MINSEC|COLUMN|BEAM|TRACK|Mass|Wind|Seismic-H|Seismic-V|Seismic|R1|FINISH|ALL|MEMB|PLATE|TO)\b/g, '<span class="tok-kw">$1</span>');
+        // Properties & restraints
+        html = html.replace(/\b(PRIS|YD|ZD|THICKNESS|BETA|POISSON|DENSITY|ALPHA|DAMP|FIXED|PINNED|BUT|FX|FY|FZ|MX|MY|MZ)\b/g, '<span class="tok-prop">$1</span>');
+        // Units
+        html = html.replace(/\b(METER|MMS|KN|NEWTON|KG|MTON)\b/g, '<span class="tok-unit">$1</span>');
+        // Numbers (standalone)
+        html = html.replace(/(^|\s)(-?\d+(?:\.\d+)?(?:E[+-]?\d+)?)(?=[\s;]|$)/gi, '$1<span class="tok-num">$2</span>');
+        return html;
+    };
+
+    global.StaadGenerator = StaadGenerator;
+})(typeof window !== 'undefined' ? window : globalThis);
