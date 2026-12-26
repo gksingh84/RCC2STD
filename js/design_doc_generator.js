@@ -238,7 +238,7 @@
         var curType = 'Strength';
         for (var j = 0; j < logical.length; j++) {
             var line = logical[j];
-            if (/^\*.*servici?ability\s+loads/i.test(line)) { curType = 'Serviceability'; continue; }
+            if (/^\*.*(serviceability|serviciability)/i.test(line)) { curType = 'Serviceability'; continue; }
             if (/^\*.*strength\s+loads/i.test(line)) { curType = 'Strength'; continue; }
             var cm = line.match(/^LOAD\s+COMB\s+(\d+)\s*(.*)$/i);
             if (cm) {
@@ -294,13 +294,18 @@
             } catch (e) { combs = []; }
         }
         if (!combs.length) return '<p class="muted">No load combinations defined.</p>';
-        var rows = combs.map(function (c) {
-            return '<tr><td class="num">' + esc(c.num) + '</td><td>' + esc(c.kind) + '</td><td>' + esc(c.title) + '</td><td>' + esc(c.expr) + '</td></tr>';
-        }).join('');
-        var strCnt = combs.filter(function (c) { return c.kind === 'Strength'; }).length;
-        var srvCnt = combs.length - strCnt;
-        return '<p class="meta-line"><strong>Total Load Combinations:</strong> ' + combs.length + ' (' + strCnt + ' Strength · ' + srvCnt + ' Serviceability)</p>' +
-            '<table class="compact"><thead><tr><th>Comb #</th><th>Type</th><th>Title</th><th>Load Factors</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        var strength = combs.filter(function (c) { return c.kind !== 'Serviceability'; });
+        var service = combs.filter(function (c) { return c.kind === 'Serviceability'; });
+        function makeTable(list) {
+            return '<table class="compact"><thead><tr><th>Comb #</th><th>Type</th><th>Title</th><th>Load Factors</th></tr></thead><tbody>' +
+                list.map(function (c) {
+                    return '<tr><td class="num">' + esc(c.num) + '</td><td>' + esc(c.kind) + '</td><td>' + esc(c.title) + '</td><td>' + esc(c.expr) + '</td></tr>';
+                }).join('') + '</tbody></table>';
+        }
+        var out = '<p class="meta-line"><strong>Total Load Combinations:</strong> ' + combs.length + ' (' + strength.length + ' Strength · ' + service.length + ' Serviceability)</p>';
+        if (strength.length) out += '<h3>Strength Load Combinations (' + strength.length + ')</h3>' + makeTable(strength);
+        if (service.length) out += '<h3>Serviceability Load Combinations (' + service.length + ')</h3>' + makeTable(service);
+        return out;
     }
 
     DesignDocGenerator.buildDocumentHtml = function (opts) {
@@ -401,13 +406,12 @@
             var sB = nextSec('Beam Design Summary');
             var bHtml = '';
             if (designRes && Array.isArray(designRes.beamRows) && designRes.beamRows.length) {
-                bHtml = '<p class="meta-line"><strong>Code Basis:</strong> ' + esc(designRes.meta.codeLabel) + ' · <strong>Source:</strong> ' + esc((designRes.meta.anlSources || []).join(', ')) + ' · <strong>Chains:</strong> ' + designRes.beamRows.length + '</p>' +
-                    '<table class="compact"><thead><tr><th>Mark</th><th>Members</th><th>Level</th><th>Size (mm)</th><th>Top Cont.</th><th>Top Extra (S / E)</th><th>Bot Cont.</th><th>Bot Extra (Mid)</th><th>Stirrups</th><th>Status</th></tr></thead><tbody>' +
+                bHtml = '<table class="compact"><thead><tr><th>Mark</th><th>Members</th><th>Level</th><th>Size (mm)</th><th>Top Cont.</th><th>Top Extra (S / E)</th><th>Bot Cont.</th><th>Bot Extra (Mid)</th><th>Stirrups</th></tr></thead><tbody>' +
                     designRes.beamRows.map(function (b) {
                         var cls = b.statusClass === 'err' ? ' class="row-err"' : (b.statusClass === 'warn' ? ' class="row-warn"' : (b.isOverride ? ' class="row-ov"' : ''));
                         return '<tr' + cls + '><td><b>' + esc(b.beamMark) + '</b></td><td>' + esc(b.memberIds) + '</td><td>' + esc(b.levelName) + '</td><td>' + esc(b.sectionLabel) + '</td>' +
                             '<td>' + esc(b.commonTopBars) + '</td><td>' + esc(b.topStartExtra) + ' / ' + esc(b.topEndExtra) + '</td>' +
-                            '<td>' + esc(b.commonBottomBars) + '</td><td>' + esc(b.botMidExtra) + '</td><td>' + esc(b.stirrupLabel) + '</td><td>' + esc(b.status) + '</td></tr>';
+                            '<td>' + esc(b.commonBottomBars) + '</td><td>' + esc(b.botMidExtra) + '</td><td>' + esc(b.stirrupLabel) + '</td></tr>';
                     }).join('') + '</tbody></table>';
             } else {
                 bHtml = '<p class="muted">No STAAD.Pro design output (<code>.ANL</code>) loaded yet. Upload your <code>.ANL</code> file in <strong>Tab 8. Design Summary &amp; BOQ</strong> and regenerate this document to populate Beam Design Summary.</p>';
@@ -419,13 +423,12 @@
             var sC = nextSec('Column Design Summary');
             var cHtml = '';
             if (designRes && Array.isArray(designRes.columnRows) && designRes.columnRows.length) {
-                cHtml = '<p class="meta-line"><strong>Code Basis:</strong> ' + esc(designRes.meta.codeLabel) + ' · <strong>Columns:</strong> ' + designRes.columnRows.length + ' (' + designRes.kpis.columnStacks + ' vertical stacks)</p>' +
-                    '<table class="compact"><thead><tr><th>Mark</th><th>Member</th><th>Elev. (m)</th><th>Shape</th><th>Size (mm)</th><th>Gov. Ast (mm²)</th><th>Main Bars</th><th>% Steel</th><th>Ties</th><th>Cross-Ties</th><th>IR</th><th>Status</th></tr></thead><tbody>' +
+                cHtml = '<table class="compact"><thead><tr><th>Mark</th><th>Member</th><th>Elev. (m)</th><th>Shape</th><th>Size (mm)</th><th>Gov. Ast (mm²)</th><th>Main Bars</th><th>% Steel</th><th>Ties</th><th>Cross-Ties</th></tr></thead><tbody>' +
                     designRes.columnRows.map(function (c) {
                         var cls = c.statusClass === 'err' ? ' class="row-err"' : (c.statusClass === 'warn' ? ' class="row-warn"' : (c.isOverride ? ' class="row-ov"' : ''));
                         return '<tr' + cls + '><td><b>' + esc(c.columnMark) + '</b></td><td>' + esc(c.memberId) + '</td><td>' + esc(c.levelName) + '</td><td>' + esc(c.shape) + '</td><td>' + esc(c.sectionLabel) + '</td>' +
                             '<td class="num">' + esc(c.governingAst !== null ? c.governingAst : '—') + '</td><td>' + esc(c.selectedBars) + '</td><td class="num">' + esc(c.steelPct !== null ? c.steelPct + '%' : '—') + '</td>' +
-                            '<td>' + esc(c.tieLabel) + '</td><td>' + esc(c.crossTieNote) + '</td><td class="num">' + esc(c.ir !== null ? c.ir : '—') + '</td><td>' + esc(c.status) + '</td></tr>';
+                            '<td>' + esc(c.tieLabel) + '</td><td>' + esc(c.crossTieNote) + '</td></tr>';
                     }).join('') + '</tbody></table>';
             } else {
                 cHtml = '<p class="muted">No STAAD.Pro design output (<code>.ANL</code>) loaded yet. Upload your <code>.ANL</code> file in <strong>Tab 8. Design Summary &amp; BOQ</strong> and regenerate this document to populate Column Design Summary.</p>';
