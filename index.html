@@ -63,8 +63,10 @@
             <li><button class="nav-item" data-tab="preview-3d"><span class="nav-num">5</span>3D Model Preview</button></li>
             <li><button class="nav-item" data-tab="staad-preview"><span class="nav-num">6</span>STAAD Command Preview</button></li>
             <li><button class="nav-item" data-tab="generate"><span class="nav-num">7</span>Generate STAAD File<span class="nav-badge" id="badge-generate"></span></button></li>
-            <li><button class="nav-item" data-tab="drawings"><span class="nav-num">8</span>Generate AutoCAD Drawing</button></li>
-            <li><button class="nav-item" data-tab="save-load"><span class="nav-num">9</span>Project Save / Load</button></li>
+            <li><button class="nav-item" data-tab="design-summary"><span class="nav-num">8</span>Design Summary &amp; BOQ<span class="nav-badge" id="badge-design-summary"></span></button></li>
+            <li><button class="nav-item" data-tab="drawings"><span class="nav-num">9</span>Generate AutoCAD Drawing</button></li>
+            <li><button class="nav-item" data-tab="design-doc"><span class="nav-num">10</span>Generate Document</button></li>
+            <li><button class="nav-item" data-tab="save-load"><span class="nav-num">11</span>Project Save / Load</button></li>
         </ul>
 
         <div class="sidebar-footer">
@@ -2480,11 +2482,215 @@
                 </div>
             </section>
 
-            <!-- 8. GENERATE AUTOCAD DRAWING -->
+            <!-- 8. DESIGN SUMMARY & BOQ (IS 456:2000 + IS 13920:2016) -->
+            <section class="tab-panel" id="tab-design-summary">
+                <div class="section-heading">
+                    <div>
+                        <h2>8. Beam &amp; Column Design Summary &amp; BOQ</h2>
+                        <p>Import STAAD.Pro design output (<code>.ANL</code> / <code>.OUT</code>) to prepare IS 456:2000 &amp; IS 13920:2016 beam/column schedules, BBS, and preliminary BOQ with live inline bar overrides (100% offline).</p>
+                    </div>
+                    <div class="btn-group">
+                        <label style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid #93c5fd;border-radius:6px;background:#eff6ff;font-size:12px;font-weight:600;color:#1e3a8a;cursor:pointer;margin:0;" title="When checked, Tab 9 AutoCAD Drawings use finalised MB/C marks and include Beam & Column R/F cross-sections.">
+                            <input type="checkbox" id="ds-finalised-chk" disabled>
+                            <span>Design Finalised</span>
+                        </label>
+                        <button type="button" class="btn btn-sm" id="btn-ds-goto-dwg" disabled>Update Drawings →</button>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-ds-recalc">Recalculate</button>
+                        <button type="button" class="btn btn-sm" id="btn-ds-export-csv" disabled>Export Active CSV</button>
+                        <button type="button" class="btn btn-sm btn-success" id="btn-ds-export-report" disabled>Export Report (HTML / PDF)</button>
+                    </div>
+                </div>
+
+                <!-- Source Files -->
+                <div class="grid-2 mb-2">
+                    <div class="card">
+                        <div class="card-header">
+                            <h3>1. Geometry Source</h3>
+                            <span class="tag tag-blue" id="ds-geom-badge">Active Model</span>
+                        </div>
+                        <div class="card-body">
+                            <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px;">
+                                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                    <input type="radio" name="ds-geom-mode" id="ds-geom-active" value="active" checked>
+                                    <span>Use Active RCC2STD Model</span>
+                                </label>
+                                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                    <input type="radio" name="ds-geom-mode" id="ds-geom-std" value="std">
+                                    <span>Upload External <code>.STD</code> File</span>
+                                </label>
+                            </div>
+                            <div id="ds-geom-active-info" class="ds-info-box">No model generated yet. Click <strong>Recalculate</strong> to generate from current project inputs.</div>
+                            <div id="ds-std-upload-wrap" style="display:none;">
+                                <div class="ds-dropzone" id="ds-std-dropzone">
+                                    <strong>Drop <code>.STD</code> file here or click to browse</strong>
+                                    <span class="text-muted">Parsed via existing <code>StdSync.parseStd()</code> (supports groups &amp; circular columns)</span>
+                                </div>
+                                <input type="file" id="ds-std-file-input" accept=".std,.txt" style="display:none;">
+                                <div id="ds-std-file-status" class="mt-1" style="font-size:11.5px;"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <h3>2. STAAD Design Output (.ANL / .OUT)</h3>
+                            <button type="button" class="btn btn-sm" id="btn-ds-clear-anl">Clear ANL</button>
+                        </div>
+                        <div class="card-body">
+                            <div class="ds-dropzone" id="ds-anl-dropzone">
+                                <strong>Drop one or more <code>.ANL</code> / <code>.OUT</code> / <code>.TXT</code> files here or click</strong>
+                                <span class="text-muted">Reads IS 456 beams, columns (incl. circular), shear schedules, torsion &amp; τc,max warnings</span>
+                            </div>
+                            <input type="file" id="ds-anl-file-input" accept=".anl,.out,.txt" multiple style="display:none;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+                                <label style="font-size:11.5px;color:#475569;">Duplicate Member Policy:
+                                    <select id="ds-dup-policy" style="font-size:11.5px;padding:3px 6px;margin-left:4px;">
+                                        <option value="overwrite_latest" selected>Overwrite with latest file</option>
+                                        <option value="keep_first">Keep first file</option>
+                                    </select>
+                                </label>
+                                <span class="text-muted" id="ds-anl-summary" style="font-size:11.5px;">No .ANL files loaded</span>
+                            </div>
+                            <div id="ds-anl-file-list" class="ds-file-list mt-1"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Code & Detailing Settings (Always Visible / Collapsible) -->
+                <details class="card mb-2" open id="ds-settings-details">
+                    <summary class="card-header" style="cursor:pointer;list-style:none;">
+                        <h3>3. IS 456:2000 &amp; IS 13920:2016 Design Settings</h3>
+                        <span class="tag tag-green" id="ds-code-badge">IS 456 + IS 13920 Ductile</span>
+                    </summary>
+                    <div class="card-body">
+                        <div class="ds-settings-grid">
+                            <div class="field">
+                                <label>Detailing Code Basis</label>
+                                <select id="ds-ductile-mode">
+                                    <option value="1" selected>IS 456:2000 + IS 13920:2016 (Ductile)</option>
+                                    <option value="0">IS 456:2000 Only (Ordinary)</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Beam Cover Fallback (mm)</label>
+                                <input type="number" id="ds-cover-beam" value="40" min="15" max="100" step="5">
+                            </div>
+                            <div class="field">
+                                <label>Col Cover Fallback (mm)</label>
+                                <input type="number" id="ds-cover-col" value="40" min="20" max="100" step="5">
+                            </div>
+                            <div class="field">
+                                <label>Max Aggregate (mm)</label>
+                                <input type="number" id="ds-agg-size" value="20" min="10" max="40" step="2">
+                            </div>
+                            <div class="field">
+                                <label>Extra Bar Curtailment</label>
+                                <select id="ds-curtailment">
+                                    <option value="is13920" selected>0.30L Top / 0.70L Bot (Verify Ld)</option>
+                                    <option value="full_length">Full Member Length (Conservative)</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Lap Length (×d) / Explicit (mm)</label>
+                                <div style="display:flex;gap:4px;">
+                                    <input type="number" id="ds-lap-d" value="48" min="20" max="80" title="Lap factor × dia (used when explicit mm = 0)" style="width:52%;">
+                                    <input type="number" id="ds-lap-mm" value="0" min="0" max="4000" step="50" title="Explicit lap length mm (0 = use factor ×d)" style="width:48%;">
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Hook Allowance (mm)</label>
+                                <div style="display:flex;gap:6px;align-items:center;">
+                                    <label style="font-size:11px;display:flex;align-items:center;gap:4px;margin:0;white-space:nowrap;">
+                                        <input type="checkbox" id="ds-auto-hook" checked>24d
+                                    </label>
+                                    <input type="number" id="ds-hook-mm" value="160" min="50" max="500" step="10" disabled>
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Ast Margin Min / Max (%)</label>
+                                <div style="display:flex;gap:4px;">
+                                    <input type="number" id="ds-min-margin" value="0" min="0" max="50" step="1" title="Min % above required Ast" style="width:50%;">
+                                    <input type="number" id="ds-max-margin" value="" min="0" max="200" step="5" placeholder="Any" title="Max % above required Ast (blank = unlimited)" style="width:50%;">
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Max Steel % (Beam / Col)</label>
+                                <div style="display:flex;gap:4px;">
+                                    <input type="number" id="ds-beam-max-pct" value="2.5" min="1" max="4" step="0.1" title="Max Beam Steel %" style="width:50%;">
+                                    <input type="number" id="ds-col-max-pct" value="4.0" min="1" max="6" step="0.1" title="Max Column Steel %" style="width:50%;">
+                                </div>
+                            </div>
+                            <div class="field">
+                                <label>Column Cross-Tie Rule</label>
+                                <select id="ds-xtie-rule">
+                                    <option value="alternate" selected>Alternate Interm. Bars (IS 13920)</option>
+                                    <option value="every">Every Intermediate Bar</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:12px;">
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <strong style="color:#334155;">Beam Bar Ø (mm):</strong>
+                                <span id="ds-beam-dias"></span>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <strong style="color:#334155;">Col Bar Ø (mm):</strong>
+                                <span id="ds-col-dias"></span>
+                            </div>
+                            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin:0;">
+                                <input type="checkbox" id="ds-snap-fy" checked>
+                                <span>Snap MTON Fe490/Fe407 → Fe500/Fe415</span>
+                            </label>
+                        </div>
+                    </div>
+                </details>
+
+                <!-- KPI Strip -->
+                <div class="ds-kpi-grid mb-2" id="ds-kpi-grid"></div>
+
+                <!-- Results & Inline Overrides -->
+                <div class="card">
+                    <div class="card-body" style="padding-top:12px;">
+                        <div class="ds-subtabs" id="ds-subtabs">
+                            <button type="button" class="ds-subtab active" data-ds-tab="beams">Beam Design Summary</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="columns">Column Design Summary</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="stations">Detailed Station R/F</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="bbs">BBS (Bar Bending)</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="boq">BOQ Summary</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="warnings">Diagnostics &amp; Warnings</button>
+                        </div>
+
+                        <div class="ds-toolbar">
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                <select id="ds-filter-level" title="Filter by level or group"><option value="">All Levels / Groups</option></select>
+                                <select id="ds-filter-status" title="Filter by status">
+                                    <option value="">All Statuses</option>
+                                    <option value="err">Errors Only</option>
+                                    <option value="warn">Review / Warnings</option>
+                                    <option value="override">Overridden Only</option>
+                                    <option value="ok">OK Only</option>
+                                </select>
+                                <input type="search" id="ds-search" placeholder="Search mark, member #, size, bars...">
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                <span id="ds-row-meta" class="text-muted" style="font-size:11.5px;">—</span>
+                                <button type="button" class="btn btn-sm" id="btn-ds-clear-ov" style="display:none;">Reset All Overrides</button>
+                            </div>
+                        </div>
+
+                        <div class="ds-table-wrap" id="ds-table-wrap">
+                            <div class="ds-empty">Upload a STAAD.Pro <code>.ANL</code> / <code>.OUT</code> design output file above to generate Beam &amp; Column Design Summaries, BBS, and BOQ.</div>
+                        </div>
+                        <div class="ds-pager" id="ds-pager" style="display:none;"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 9. GENERATE AUTOCAD DRAWING -->
             <section class="tab-panel" id="tab-drawings">
                 <div class="section-heading">
                     <div>
-                        <h2>8. Generate AutoCAD Drawing (.DXF)</h2>
+                        <h2>9. Generate AutoCAD Drawing (.DXF)</h2>
                         <p>Prepare and export construction drawings directly from the final synced RCC model geometry and member sizes (100% offline).</p>
                     </div>
                     <div class="btn-group">
@@ -2507,11 +2713,14 @@
                         <span class="tag tag-green">R12 / AC1009 · 1:1 Scale</span>
                     </div>
                     <div class="card-body">
-                        <div class="alert alert-info mb-2" style="font-size:12px;">
-                            <div>ℹ️</div>
-                            <div><strong>About .DWG format:</strong> Native binary <code>.DWG</code> is Autodesk's proprietary format and cannot be generated reliably inside a 100% offline browser HTML file without external CAD SDKs. This tool exports clean, layered AutoCAD-native <strong><code>.DXF</code></strong> files (true 1:1 scale, grids, grid spacings, columns, double-line beams, beam spacings, slab tags, and title blocks) that open directly in AutoCAD — press <strong>Ctrl+S → Save As .DWG</strong> in AutoCAD (or Autodesk DWG TrueView) for a lossless <code>.DWG</code>.</div>
-                        </div>
-                        <div class="grid-2 mb-2" style="align-items:end;">
+                        <div class="grid-3 mb-2" style="align-items:end;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+                            <div class="field">
+                                <label>Drawing Type</label>
+                                <select id="dwg-plan-type">
+                                    <option value="framing" selected>Framing Plan (Columns + Beams + Slabs)</option>
+                                    <option value="columns">Column Layout Plan Only (No Beams)</option>
+                                </select>
+                            </div>
                             <div class="field">
                                 <label>Select Floor / Roof Level to Preview &amp; Export</label>
                                 <select id="dwg-level-select"></select>
@@ -2524,12 +2733,16 @@
                                 </select>
                             </div>
                         </div>
-                        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:10px;">
+                        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:10px;align-items:center;">
                             <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-beam-lbl" checked><span>Beam Size Labels (<code>B</code> / <code>SB</code>)</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-sec-sp" checked><span>Secondary Beam Spacings</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-col-lbl" checked><span>Column Size Labels</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-slabs" checked><span>Slab Outlines &amp; Thickness Tags</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;"><input type="checkbox" id="dwg-opt-use-design"><span>Use Finalised Design Marks (<code>MB</code> / <code>C</code>)</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:5px;"><input type="checkbox" id="dwg-opt-beam-sections"><span>Include Beam Cross-Sections</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:5px;"><input type="checkbox" id="dwg-opt-col-sections"><span>Include Column Cross-Sections</span></label>
                         </div>
+                        <div id="dwg-design-link-status" class="text-muted mb-2" style="font-size:11.5px;">Design Summary not finalised yet — drawings show generic geometry marks (<code>FB</code> / <code>SB</code> / size).</div>
                         <div class="btn-group mb-2">
                             <button type="button" class="btn btn-primary" id="btn-dwg-dl-one">Download Selected Level (.DXF)</button>
                             <button type="button" class="btn btn-success" id="btn-dwg-dl-all">Download ALL Levels Combined (.DXF)</button>
@@ -2541,10 +2754,64 @@
                 </div>
             </section>
 
+            <!-- 10. GENERATE DESIGN DOCUMENT -->
+            <section class="tab-panel" id="tab-design-doc">
+                <div class="section-heading">
+                    <div>
+                        <h2>10. Generate Design Document</h2>
+                        <p>Compile a print-ready A4 Structural Design Calculation Report with Cover Page, Building Details, 3D Geometry, Load Calculations, Beam Design Summary, and Column Design Summary (100% offline).</p>
+                    </div>
+                    <div class="btn-group">
+                        <button type="button" class="btn btn-sm" id="btn-doc-capture-3d">Capture 3D View</button>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-doc-refresh">Refresh Preview</button>
+                        <button type="button" class="btn btn-sm" id="btn-doc-print">Print / Save PDF</button>
+                        <button type="button" class="btn btn-sm btn-success" id="btn-doc-dl-html">Download HTML Report</button>
+                        <button type="button" class="btn btn-sm" id="btn-doc-dl-word">Download Word (.doc)</button>
+                    </div>
+                </div>
+
+                <div class="card mb-2">
+                    <div class="card-header"><h3>Front Page &amp; Document Control Details</h3></div>
+                    <div class="card-body">
+                        <div class="ds-settings-grid">
+                            <div class="field"><label>Document Title</label><input type="text" id="doc-title" value="Structural Design Basis & Calculation Report"></div>
+                            <div class="field"><label>Document No.</label><input type="text" id="doc-no" value="STR-CAL-001"></div>
+                            <div class="field"><label>Revision</label><input type="text" id="doc-rev" value="R0"></div>
+                            <div class="field"><label>Date</label><input type="date" id="doc-date"></div>
+                            <div class="field"><label>Client / Owner</label><input type="text" id="doc-client" placeholder="Enter client name"></div>
+                            <div class="field"><label>Location / Site</label><input type="text" id="doc-location" placeholder="Enter site location"></div>
+                            <div class="field"><label>Prepared By</label><input type="text" id="doc-prepared" placeholder="Engineer name"></div>
+                            <div class="field"><label>Checked / Approved By</label><input type="text" id="doc-checked" placeholder="Reviewer name"></div>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:12px;">
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-cover" checked><span>Front Page</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-toc" checked><span>Revision &amp; TOC</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-geom" checked><span>3D Geometry &amp; Properties</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-loads" checked><span>Load Calculations</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-combs" checked><span>Load Combinations</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-beams" checked><span>Beam Design Summary</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-cols" checked><span>Column Design Summary</span></label>
+                            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="doc-sec-boq" checked><span>Preliminary BOQ</span></label>
+                        </div>
+                        <div id="doc-status-line" class="text-muted mt-1" style="font-size:11.5px;"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Live Document Preview (A4 Print Layout)</h3>
+                        <span class="tag tag-blue" id="doc-3d-badge">Isometric SVG 3D View</span>
+                    </div>
+                    <div class="card-body" style="padding:8px;">
+                        <iframe id="doc-preview-frame" title="Design Document Preview" style="width:100%;height:680px;border:1px solid #cbd5e1;border-radius:6px;background:#e2e8f0;"></iframe>
+                    </div>
+                </div>
+            </section>
+
             <section class="tab-panel" id="tab-save-load">
                 <div class="section-heading">
                     <div>
-                        <h2>9. Project Save / Load (JSON &amp; Updated .STD Sync)</h2>
+                        <h2>11. Project Save / Load (JSON &amp; Updated .STD Sync)</h2>
                         <p>Save your complete structural inputs, sync revised member sizes/additions/deletions/loads back from STAAD.Pro, or restore a saved JSON file.</p>
                     </div>
                 </div>
@@ -2664,7 +2931,10 @@
 <script src="js/validation.js"></script>
 <script src="js/staad_generator.js"></script>
 <script src="js/std_sync.js"></script>
+<script src="js/design_summary.js"></script>
+<script src="js/design_summary_ui.js"></script>
 <script src="js/dxf_generator.js"></script>
+<script src="js/design_doc_generator.js"></script>
 <script src="js/file_manager.js"></script>
 <script src="js/three_d_preview.js"></script>
 <script src="js/license_gate.js"></script>

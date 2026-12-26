@@ -6,7 +6,7 @@
 
     var TAB_ORDER = [
         'new-project', 'import-docx', 'geometry', 'loadings',
-        'preview-3d', 'staad-preview', 'generate', 'drawings', 'save-load'
+        'preview-3d', 'staad-preview', 'generate', 'design-summary', 'drawings', 'design-doc', 'save-load'
     ];
     var GEOM_SUBTABS = ['grids', 'levels', 'properties', 'options'];
     var LOAD_SUBTABS = ['dead', 'live', 'wind', 'seismic', 'equipment', 'crane', 'other', 'combs'];
@@ -232,9 +232,15 @@
             updateMultiSelectUI(ThreePreview.initialized ? ThreePreview.getSelectedMembers() : []);
             updatePickedBeamNodesUI(ThreePreview.initialized ? ThreePreview.getBeamNodes() : []);
             updatePickedNodesUI(ThreePreview.initialized ? ThreePreview.getPickedNodes() : []);
+        } else if (tabId === 'design-summary') {
+            ensureModelGenerated();
+            if (window.DesignSummaryUI) window.DesignSummaryUI.onActivate();
         } else if (tabId === 'drawings') {
             ensureModelGenerated();
             renderDrawingsTabSummary();
+        } else if (tabId === 'design-doc') {
+            ensureModelGenerated();
+            renderDesignDocPreview();
         } else if (tabId === 'staad-preview') {
             ensureModelGenerated();
             renderStaadPreview();
@@ -9810,17 +9816,46 @@
             kpi(secB, 'Secondary Beams', 'Interior framing') +
             kpi(pls, 'Slab Plates', 'Floor & roof panels') +
             kpi(ovs, 'Size Overrides', 'Synced / edited sizes');
+        updateDwgDesignLinkBanner();
         renderDrawingPlanPreview();
     }
 
     function getDwgExportOpts() {
+        var dMap = (window.DesignSummaryUI && window.DesignSummaryUI.getDesignMap) ? window.DesignSummaryUI.getDesignMap() : null;
+        var columnsOnly = Boolean($('dwg-plan-type') && $('dwg-plan-type').value === 'columns');
+        var useDesign = Boolean($('dwg-opt-use-design') && $('dwg-opt-use-design').checked && dMap);
+        var showBeamSec = !columnsOnly && Boolean($('dwg-opt-beam-sections') && $('dwg-opt-beam-sections').checked && dMap);
+        var showColSec = Boolean($('dwg-opt-col-sections') && $('dwg-opt-col-sections').checked && dMap);
         return {
             unit: ($('dwg-unit') && $('dwg-unit').value === 'm') ? 'm' : 'mm',
-            showBeamLabels: !$('dwg-opt-beam-lbl') || $('dwg-opt-beam-lbl').checked,
-            showSecSpacing: !$('dwg-opt-sec-sp') || $('dwg-opt-sec-sp').checked,
+            columnsOnly: columnsOnly,
+            showBeamLabels: !columnsOnly && (!$('dwg-opt-beam-lbl') || $('dwg-opt-beam-lbl').checked),
+            showSecSpacing: !columnsOnly && (!$('dwg-opt-sec-sp') || $('dwg-opt-sec-sp').checked),
             showColLabels: !$('dwg-opt-col-lbl') || $('dwg-opt-col-lbl').checked,
-            showSlabs: !$('dwg-opt-slabs') || $('dwg-opt-slabs').checked
+            showSlabs: !columnsOnly && (!$('dwg-opt-slabs') || $('dwg-opt-slabs').checked),
+            useDesignMarks: useDesign,
+            showBeamSections: showBeamSec,
+            showColSections: showColSec,
+            showRfSections: showBeamSec || showColSec,
+            designData: dMap
         };
+    }
+
+    function updateDwgDesignLinkBanner() {
+        var el = $('dwg-design-link-status');
+        var cbM = $('dwg-opt-use-design'), cbB = $('dwg-opt-beam-sections'), cbC = $('dwg-opt-col-sections');
+        var dMap = (window.DesignSummaryUI && window.DesignSummaryUI.getDesignMap) ? window.DesignSummaryUI.getDesignMap() : null;
+        if (!dMap) {
+            [cbM, cbB, cbC].forEach(function (cb) { if (cb) { cb.disabled = true; cb.checked = false; } });
+            if (el) el.innerHTML = 'Design Summary not loaded yet — upload <code>.ANL</code> in <strong>Tab 8. Design Summary &amp; BOQ</strong> to enable <code>MB</code>/<code>C</code> marks &amp; R/F cross-sections.';
+            return;
+        }
+        [cbM, cbB, cbC].forEach(function (cb) { if (cb) cb.disabled = false; });
+        if (el) {
+            el.innerHTML = dMap.finalised
+                ? ('<span style="color:#059669;font-weight:700;">✓ Design Finalised:</span> ' + dMap.beamCount + ' beam marks, ' + dMap.colCount + ' column marks' + (dMap.overrideCount ? (' (' + dMap.overrideCount + ' inline override(s))') : '') + ' · ' + escHtml(dMap.codeLabel) + '.')
+                : ('<span style="color:#b45309;font-weight:600;">Draft Design Available:</span> ' + dMap.beamCount + ' beam marks, ' + dMap.colCount + ' column marks. Check <strong>Design Finalised</strong> in Tab 8 (or toggle boxes above) to apply to drawings.');
+        }
     }
 
     function renderDrawingPlanPreview() {
@@ -9848,9 +9883,14 @@
         var plan = DxfGenerator.buildLevelPlan(state.project, res.grid, res.model, active, opts);
         wrap.innerHTML = DxfGenerator.buildLevelSvg(plan, opts);
         if (meta) {
-            meta.textContent = active.name + ' · ' + plan.xGrids.length + ' X-grids × ' + plan.zGrids.length + ' Z-grids · ' +
-                plan.cols.length + ' columns · ' + plan.mainBeams.length + ' main beam segs · ' +
-                plan.secBeams.length + ' sec. beam segs · ' + plan.secSpacings.length + ' beam spacing dims · Units: ' + opts.unit;
+            var bmCnt = (opts.useDesignMarks && !opts.columnsOnly) ? plan.mainBeams.concat(plan.secBeams).filter(function (b) { return b.designMark; }).length : 0;
+            var cmCnt = opts.useDesignMarks ? plan.cols.filter(function (c) { return c.designMark; }).length : 0;
+            meta.textContent = active.name + ' · ' + (opts.columnsOnly ? 'COLUMNS ONLY · ' : '') + plan.xGrids.length + ' X-grids × ' + plan.zGrids.length + ' Z-grids · ' +
+                plan.cols.length + ' columns' +
+                (opts.columnsOnly ? '' : (' · ' + plan.mainBeams.length + ' main beam segs · ' + plan.secBeams.length + ' sec. beam segs · ' + plan.secSpacings.length + ' beam spacing dims')) +
+                (opts.useDesignMarks ? (' · Marks linked: ' + (opts.columnsOnly ? (cmCnt + 'C') : (bmCnt + 'B / ' + cmCnt + 'C'))) : '') +
+                (opts.showBeamSections ? ' · Beam R/F ON' : '') +
+                (opts.showColSections ? ' · Col R/F ON' : '') + ' · Units: ' + opts.unit;
         }
     }
 
@@ -9875,7 +9915,7 @@
         var dxfText = DxfGenerator.generateDxf(plans, opts);
         var baseName = (state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_');
         var lvTag = allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-        var fname = baseName + '_' + lvTag + '_FRAMING.dxf';
+        var fname = baseName + '_' + lvTag + (opts.columnsOnly ? '_COLUMNS_ONLY.dxf' : '_FRAMING.dxf');
         if (typeof FileManager !== 'undefined' && FileManager.dirHandle && FileManager.saveToSelectedFolder) {
             try {
                 await FileManager.saveToSelectedFolder(fname, dxfText, 'application/dxf');
@@ -10011,9 +10051,10 @@
         });
         if ($('btn-dwg-sync-std')) $('btn-dwg-sync-std').onclick = function () { switchTab('save-load'); };
         if ($('btn-dwg-open-3d')) $('btn-dwg-open-3d').onclick = function () { switchTab('preview-3d'); };
+        if ($('dwg-plan-type')) $('dwg-plan-type').onchange = renderDrawingPlanPreview;
         if ($('dwg-level-select')) $('dwg-level-select').onchange = renderDrawingPlanPreview;
         if ($('dwg-unit')) $('dwg-unit').onchange = renderDrawingPlanPreview;
-        ['dwg-opt-beam-lbl', 'dwg-opt-sec-sp', 'dwg-opt-col-lbl', 'dwg-opt-slabs'].forEach(function (id) {
+        ['dwg-opt-beam-lbl', 'dwg-opt-sec-sp', 'dwg-opt-col-lbl', 'dwg-opt-slabs', 'dwg-opt-use-design', 'dwg-opt-beam-sections', 'dwg-opt-col-sections'].forEach(function (id) {
             if ($(id)) $(id).onchange = renderDrawingPlanPreview;
         });
         if ($('btn-dwg-dl-one')) $('btn-dwg-dl-one').onclick = function () { exportDxfFile(false); };
@@ -10031,10 +10072,137 @@
         }
     }
 
+    var _docSnapshot3D = null;
+
+    function buildCurrentDesignDocHtml() {
+        if (typeof DesignDocGenerator === 'undefined') return '';
+        var res = state.lastResult || {};
+        var stdText = '';
+        if (state.manualStdText) {
+            stdText = state.manualStdText;
+        } else if (res.model && typeof StaadGenerator !== 'undefined' && StaadGenerator.generateStdText) {
+            try {
+                var stObj = StaadGenerator.generateStdText(state.project, res.model, res.validation);
+                stdText = typeof stObj === 'string' ? stObj : (stObj && stObj.text ? stObj.text : '');
+            } catch (e) { stdText = res.stdText || ''; }
+        } else {
+            stdText = res.stdText || '';
+        }
+        var designRes = (window.DesignSummaryUI && window.DesignSummaryUI.getResult) ? window.DesignSummaryUI.getResult() : null;
+        return DesignDocGenerator.buildDocumentHtml({
+            project: state.project,
+            grid: res.grid,
+            model: res.model,
+            stdText: stdText,
+            designResult: designRes,
+            snapshot3D: _docSnapshot3D,
+            meta: {
+                docTitle: ($('doc-title') && $('doc-title').value) || 'Structural Design Basis & Calculation Report',
+                docNo: ($('doc-no') && $('doc-no').value) || 'STR-CAL-001',
+                rev: ($('doc-rev') && $('doc-rev').value) || 'R0',
+                date: ($('doc-date') && $('doc-date').value) || new Date().toISOString().slice(0, 10),
+                client: ($('doc-client') && $('doc-client').value) || '',
+                location: ($('doc-location') && $('doc-location').value) || '',
+                preparedBy: ($('doc-prepared') && $('doc-prepared').value) || '',
+                checkedBy: ($('doc-checked') && $('doc-checked').value) || ''
+            },
+            sections: {
+                cover: !$('doc-sec-cover') || $('doc-sec-cover').checked,
+                toc: !$('doc-sec-toc') || $('doc-sec-toc').checked,
+                geometry: !$('doc-sec-geom') || $('doc-sec-geom').checked,
+                loads: !$('doc-sec-loads') || $('doc-sec-loads').checked,
+                combs: !$('doc-sec-combs') || $('doc-sec-combs').checked,
+                beams: !$('doc-sec-beams') || $('doc-sec-beams').checked,
+                columns: !$('doc-sec-cols') || $('doc-sec-cols').checked,
+                boq: !$('doc-sec-boq') || $('doc-sec-boq').checked
+            }
+        });
+    }
+
+    function renderDesignDocPreview() {
+        var frame = $('doc-preview-frame');
+        if (!frame || typeof DesignDocGenerator === 'undefined') return;
+        if (!_docSnapshot3D && typeof ThreePreview !== 'undefined' && ThreePreview.captureSnapshot) {
+            _docSnapshot3D = ThreePreview.captureSnapshot();
+        }
+        var b3d = $('doc-3d-badge');
+        if (b3d) {
+            b3d.textContent = _docSnapshot3D ? 'Live 3D Snapshot Embedded' : 'Isometric SVG 3D View';
+            b3d.className = 'tag ' + (_docSnapshot3D ? 'tag-green' : 'tag-blue');
+        }
+        var status = $('doc-status-line');
+        var dRes = (window.DesignSummaryUI && window.DesignSummaryUI.getResult) ? window.DesignSummaryUI.getResult() : null;
+        if (status) {
+            status.textContent = dRes
+                ? ('Design Summary linked: ' + dRes.kpis.beamGroups + ' beam groups, ' + dRes.kpis.columnCount + ' columns, ' + dRes.kpis.totalConcreteM3 + ' m³ concrete, ' + dRes.kpis.totalSteelMT + ' MT rebar.')
+                : 'No .ANL Design Summary loaded yet — Beam/Column Summary sections will show placeholder until Tab 8 is loaded.';
+        }
+        frame.srcdoc = buildCurrentDesignDocHtml();
+    }
+
+    function initDesignDocUI() {
+        if ($('doc-date') && !$('doc-date').value) $('doc-date').value = new Date().toISOString().slice(0, 10);
+        ['doc-title', 'doc-no', 'doc-rev', 'doc-date', 'doc-client', 'doc-location', 'doc-prepared', 'doc-checked',
+         'doc-sec-cover', 'doc-sec-toc', 'doc-sec-geom', 'doc-sec-loads', 'doc-sec-combs', 'doc-sec-beams', 'doc-sec-cols', 'doc-sec-boq'].forEach(function (id) {
+            var el = $(id);
+            if (el) el.onchange = renderDesignDocPreview;
+        });
+        if ($('btn-doc-capture-3d')) $('btn-doc-capture-3d').onclick = function () {
+            if (typeof ThreePreview !== 'undefined' && ThreePreview.captureSnapshot) {
+                var snap = ThreePreview.captureSnapshot();
+                if (snap) { _docSnapshot3D = snap; renderDesignDocPreview(); showToast('Captured current 3D Model Preview snapshot!', 'success'); return; }
+            }
+            showToast('Open Tab 5 (3D Model Preview) first to capture a WebGL screenshot. Using isometric SVG fallback.', 'info');
+            renderDesignDocPreview();
+        };
+        if ($('btn-doc-refresh')) $('btn-doc-refresh').onclick = renderDesignDocPreview;
+        if ($('btn-doc-print')) $('btn-doc-print').onclick = function () {
+            ensureModelGenerated();
+            var frame = $('doc-preview-frame');
+            if (!frame) return;
+            renderDesignDocPreview();
+            setTimeout(function () { if (frame.contentWindow) { frame.contentWindow.focus(); frame.contentWindow.print(); } }, 200);
+        };
+        if ($('btn-doc-dl-html')) $('btn-doc-dl-html').onclick = function () {
+            ensureModelGenerated();
+            var html = buildCurrentDesignDocHtml();
+            var base = ((state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_')) + '_DESIGN_DOCUMENT.html';
+            if (typeof FileManager !== 'undefined' && FileManager.downloadBlob) FileManager.downloadBlob(base, html, 'text/html');
+            showToast('Downloaded ' + base + ' (open & Print → Save as PDF).', 'success');
+        };
+        if ($('btn-doc-dl-word')) $('btn-doc-dl-word').onclick = function () {
+            ensureModelGenerated();
+            var html = buildCurrentDesignDocHtml().replace('<div class="print-bar">', '<div class="print-bar" style="display:none">');
+            var base = ((state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_')) + '_DESIGN_DOCUMENT.doc';
+            if (typeof FileManager !== 'undefined' && FileManager.downloadBlob) FileManager.downloadBlob(base, html, 'application/msword');
+            showToast('Downloaded Word-compatible document: ' + base, 'success');
+        };
+    }
+
     // Boot — restore autosaved session if present so refreshing never loses entered data
     document.addEventListener('DOMContentLoaded', function () {
         bindEvents();
         initDrawingsAndStdSyncUI();
+        initDesignDocUI();
+        if (window.DesignSummaryUI) {
+            window.DesignSummaryUI.init({
+                getState: function () { return state; },
+                ensureModelGenerated: ensureModelGenerated,
+                switchTab: switchTab,
+                onDesignUpdated: function (finalised) {
+                    if ($('dwg-opt-use-design')) $('dwg-opt-use-design').checked = Boolean(finalised);
+                    if ($('dwg-opt-beam-sections')) $('dwg-opt-beam-sections').checked = Boolean(finalised);
+                    if ($('dwg-opt-col-sections')) $('dwg-opt-col-sections').checked = Boolean(finalised);
+                    updateDwgDesignLinkBanner();
+                    if (state.currentTab === 'drawings') renderDrawingPlanPreview();
+                    if (state.currentTab === 'design-doc') renderDesignDocPreview();
+                },
+                showToast: showToast,
+                confirmClear: confirmClear,
+                showModal: showModal,
+                escHtml: escHtml
+            });
+        }
         var restored = loadPersistedState();
         _isRestoring = true;
         if (restored) {

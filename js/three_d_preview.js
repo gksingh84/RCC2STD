@@ -141,7 +141,7 @@
         ThreePreview.camera = camera;
 
         try {
-            var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
+            var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default', preserveDrawingBuffer: true });
             renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
             renderer.setSize(width, height);
             renderer.localClippingEnabled = true;
@@ -1673,6 +1673,16 @@
             ThreePreview.orbit.radius = r * 1.05;
         }
         updateCamera();
+    };
+
+    ThreePreview.captureSnapshot = function () {
+        try {
+            if (!ThreePreview.initialized || !ThreePreview.renderer || !ThreePreview.scene || !ThreePreview.camera) return null;
+            ThreePreview.renderer.render(ThreePreview.scene, ThreePreview.camera);
+            return ThreePreview.renderer.domElement.toDataURL('image/png');
+        } catch (e) {
+            return null;
+        }
     };
 
     global.ThreePreview = ThreePreview;

@@ -1910,3 +1910,245 @@ table.data-table select {
 .lg-shake {
     animation: lgShake 0.3s ease;
 }
+
+/* =====================================================================
+ * Tab 8: Design Summary & BOQ (Light Theme, Consistent with RCC2STD)
+ * ===================================================================== */
+.ds-dropzone {
+    border: 2px dashed #93c5fd;
+    background: #f8fafc;
+    border-radius: var(--radius);
+    padding: 14px 12px;
+    text-align: center;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.ds-dropzone strong {
+    display: block;
+    color: var(--text-primary);
+    margin-bottom: 3px;
+}
+.ds-dropzone:hover, .ds-dropzone.dragover {
+    background: #eff6ff;
+    border-color: var(--accent);
+}
+.ds-info-box {
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-size: 12px;
+    color: #0c4a6e;
+}
+.ds-file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 110px;
+    overflow-y: auto;
+}
+.ds-file-chip {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: #f8fafc;
+    font-size: 11.5px;
+}
+.ds-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 10px;
+}
+.ds-dia-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: #f8fafc;
+    font-size: 11.5px;
+    cursor: pointer;
+    margin: 0;
+}
+.ds-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+}
+.ds-kpi {
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    box-shadow: var(--shadow-sm);
+}
+.ds-kpi .ds-kpi-val {
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--accent);
+    line-height: 1.2;
+}
+.ds-kpi.err .ds-kpi-val { color: var(--error); }
+.ds-kpi.warn .ds-kpi-val { color: var(--warning); }
+.ds-kpi.ok .ds-kpi-val { color: var(--success); }
+.ds-kpi .ds-kpi-lbl {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+.ds-subtabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+}
+.ds-subtab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.ds-subtab:hover {
+    color: var(--text-primary);
+    background: #f8fafc;
+}
+.ds-subtab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+}
+.ds-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+.ds-toolbar select, .ds-toolbar input[type="search"] {
+    padding: 5px 8px;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: #ffffff;
+    color: var(--text-primary);
+}
+.ds-toolbar input[type="search"] { min-width: 220px; }
+.ds-override-hint {
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 11.5px;
+    color: #1e3a8a;
+    margin-bottom: 8px;
+}
+.ds-table-wrap {
+    overflow: auto;
+    max-height: 560px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: #ffffff;
+}
+.ds-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+.ds-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    color: var(--text-primary);
+    font-weight: 700;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid #e2e8f0;
+    text-align: center;
+    font-size: 11px;
+}
+.ds-table td {
+    padding: 5px 7px;
+    border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #f1f5f9;
+    text-align: center;
+    vertical-align: middle;
+}
+.ds-table tr:hover td { background: #f8fafc; }
+.ds-table tr.ds-row-override td { background: #eff6ff; }
+.ds-table tr.ds-row-err td { background: #fef2f2; }
+.ds-table tr.ds-row-warn td { background: #fffbeb; }
+.ds-table td.left { text-align: left; }
+.ds-table td.right { text-align: right; font-variant-numeric: tabular-nums; }
+.ds-inline-input {
+    width: 82px;
+    padding: 3px 5px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #0f172a;
+    text-align: center;
+}
+.ds-inline-input.sm { width: 52px; }
+.ds-inline-input.ov {
+    border-color: #2563eb;
+    background: #dbeafe;
+    font-weight: 700;
+}
+.ds-inline-input:focus {
+    outline: none;
+    border-color: #1d4ed8;
+    box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.2);
+}
+.ds-pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.ds-pill.ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+.ds-pill.warn { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
+.ds-pill.err { background: var(--error-bg); color: var(--error); border: 1px solid var(--error-border); }
+.ds-pill.info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+.ds-empty {
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+}
+.ds-pager {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+    font-size: 12px;
+}
+.ds-reset-btn {
+    border: 1px solid #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    cursor: pointer;
+}
+.ds-reset-btn:hover { background: #dbeafe; }
