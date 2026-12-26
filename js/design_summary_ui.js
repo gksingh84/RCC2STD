@@ -400,8 +400,8 @@
             slice.forEach(function (r) {
                 html += '<tr><td>' + esc(r.memberType) + '</td><td><strong>' + esc(r.mark) + '</strong></td><td>' + esc(r.barMark) + '</td>' +
                     '<td>' + esc(r.memberId) + '</td><td class="left">' + esc(r.description) + '</td><td>' + esc(r.diaMm) + '</td>' +
-                    '<td class="right">' + esc(r.qty) + '</td><td class="right">' + esc(r.cutLengthMm) + '</td><td class="right">' + esc(r.totalLengthM) + '</td>' +
-                    '<td class="right">' + esc(r.unitWtKgM) + '</td><td class="right"><strong>' + esc(r.totalWtKg) + '</strong></td><td class="left">' + esc(r.basis) + '</td></tr>';
+                    '<td>' + esc(r.qty) + '</td><td>' + esc(r.cutLengthMm) + '</td><td>' + esc(r.totalLengthM) + '</td>' +
+                    '<td>' + esc(r.unitWtKgM) + '</td><td><strong>' + esc(r.totalWtKg) + '</strong></td><td class="left">' + esc(r.basis) + '</td></tr>';
             });
             html += '</tbody></table>';
         } else if (tab === 'boq') {

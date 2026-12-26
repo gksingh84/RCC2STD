@@ -10073,6 +10073,8 @@
     }
 
     var _docSnapshot3D = null;
+    var _docEditMode = false;
+    var _docHasEdits = false;
 
     function buildCurrentDesignDocHtml() {
         if (typeof DesignDocGenerator === 'undefined') return '';
@@ -10119,9 +10121,33 @@
         });
     }
 
-    function renderDesignDocPreview() {
+    function applyDocEditModeToFrame() {
+        var frame = $('doc-preview-frame');
+        var tb = $('doc-edit-toolbar');
+        var btn = $('btn-doc-edit-toggle');
+        if (tb) tb.style.display = _docEditMode ? 'flex' : 'none';
+        if (btn) {
+            btn.textContent = _docEditMode ? 'Finish Editing' : 'Edit Document';
+            btn.className = _docEditMode ? 'btn btn-sm btn-warning' : 'btn btn-sm';
+        }
+        try {
+            var doc = frame && frame.contentDocument;
+            if (doc) {
+                doc.designMode = _docEditMode ? 'on' : 'off';
+                if (_docEditMode && doc.body) {
+                    doc.body.oninput = function () { _docHasEdits = true; };
+                }
+            }
+        } catch (e) { /* ignore cross-origin */ }
+    }
+
+    function renderDesignDocPreview(forceReset) {
         var frame = $('doc-preview-frame');
         if (!frame || typeof DesignDocGenerator === 'undefined') return;
+        if (_docHasEdits && !forceReset) {
+            applyDocEditModeToFrame();
+            return;
+        }
         if (!_docSnapshot3D && typeof ThreePreview !== 'undefined' && ThreePreview.captureSnapshot) {
             _docSnapshot3D = ThreePreview.captureSnapshot();
         }
@@ -10137,7 +10163,19 @@
                 ? ('Design Summary linked: ' + dRes.kpis.beamGroups + ' beam groups, ' + dRes.kpis.columnCount + ' columns, ' + dRes.kpis.totalConcreteM3 + ' m³ concrete, ' + dRes.kpis.totalSteelMT + ' MT rebar.')
                 : 'No .ANL Design Summary loaded yet — Beam/Column Summary sections will show placeholder until Tab 8 is loaded.';
         }
+        _docHasEdits = false;
+        frame.onload = function () { applyDocEditModeToFrame(); };
         frame.srcdoc = buildCurrentDesignDocHtml();
+    }
+
+    function getLiveDocHtmlForExport() {
+        var frame = $('doc-preview-frame');
+        try {
+            if (_docHasEdits && frame && frame.contentDocument && frame.contentDocument.documentElement) {
+                return '<!DOCTYPE html>' + frame.contentDocument.documentElement.outerHTML;
+            }
+        } catch (e) { /* fallback */ }
+        return buildCurrentDesignDocHtml();
     }
 
     function initDesignDocUI() {
@@ -10145,37 +10183,100 @@
         ['doc-title', 'doc-no', 'doc-rev', 'doc-date', 'doc-client', 'doc-location', 'doc-prepared', 'doc-checked',
          'doc-sec-cover', 'doc-sec-toc', 'doc-sec-geom', 'doc-sec-loads', 'doc-sec-combs', 'doc-sec-beams', 'doc-sec-cols', 'doc-sec-boq'].forEach(function (id) {
             var el = $(id);
-            if (el) el.onchange = renderDesignDocPreview;
+            if (el) el.onchange = function () { renderDesignDocPreview(false); };
         });
+        if ($('btn-doc-edit-toggle')) $('btn-doc-edit-toggle').onclick = function () {
+            _docEditMode = !_docEditMode;
+            applyDocEditModeToFrame();
+            showToast(_docEditMode ? 'Edit mode ON — click anywhere in the document to modify text or tables.' : 'Edit mode locked. Your edits are preserved for export.', 'info');
+        };
+        document.querySelectorAll('[data-doc-cmd]').forEach(function (btn) {
+            btn.onclick = function () {
+                var frame = $('doc-preview-frame');
+                try {
+                    if (frame && frame.contentDocument) {
+                        frame.contentWindow.focus();
+                        frame.contentDocument.execCommand(btn.getAttribute('data-doc-cmd'), false, null);
+                        _docHasEdits = true;
+                    }
+                } catch (e) { /* ignore */ }
+            };
+        });
+        if ($('btn-doc-add-note')) $('btn-doc-add-note').onclick = function () {
+            var frame = $('doc-preview-frame');
+            try {
+                if (frame && frame.contentDocument) {
+                    var wrap = frame.contentDocument.querySelector('.page-wrap');
+                    if (wrap) {
+                        var pEl = frame.contentDocument.createElement('p');
+                        pEl.style.cssText = 'border-left:3px solid #1e3a8a;padding:6px 10px;background:#f8fafc;margin:10px 0;';
+                        pEl.textContent = 'Engineering Note: Enter additional design remarks or assumptions here.';
+                        wrap.appendChild(pEl);
+                        pEl.scrollIntoView({ behavior: 'smooth' });
+                        _docHasEdits = true;
+                    }
+                }
+            } catch (e) { /* ignore */ }
+        };
+        if ($('btn-doc-reset-auto')) $('btn-doc-reset-auto').onclick = function () {
+            confirmClear('Reset Document to Auto-Generated', 'Discard manual text edits in the document preview and regenerate from current model data?', function () {
+                _docHasEdits = false;
+                renderDesignDocPreview(true);
+                showToast('Document regenerated from current project data.', 'success');
+            });
+        };
         if ($('btn-doc-capture-3d')) $('btn-doc-capture-3d').onclick = function () {
             if (typeof ThreePreview !== 'undefined' && ThreePreview.captureSnapshot) {
                 var snap = ThreePreview.captureSnapshot();
-                if (snap) { _docSnapshot3D = snap; renderDesignDocPreview(); showToast('Captured current 3D Model Preview snapshot!', 'success'); return; }
+                if (snap) { _docSnapshot3D = snap; _docHasEdits = false; renderDesignDocPreview(true); showToast('Captured current 3D Model Preview snapshot!', 'success'); return; }
             }
             showToast('Open Tab 5 (3D Model Preview) first to capture a WebGL screenshot. Using isometric SVG fallback.', 'info');
-            renderDesignDocPreview();
+            renderDesignDocPreview(true);
         };
-        if ($('btn-doc-refresh')) $('btn-doc-refresh').onclick = renderDesignDocPreview;
+        if ($('btn-doc-refresh')) $('btn-doc-refresh').onclick = function () {
+            if (_docHasEdits) {
+                confirmClear('Refresh & Replace Manual Edits', 'You have manual edits in the document. Regenerating will replace them with fresh model data.', function () {
+                    renderDesignDocPreview(true);
+                });
+            } else {
+                renderDesignDocPreview(true);
+            }
+        };
         if ($('btn-doc-print')) $('btn-doc-print').onclick = function () {
-            ensureModelGenerated();
             var frame = $('doc-preview-frame');
             if (!frame) return;
-            renderDesignDocPreview();
+            if (!frame.srcdoc) renderDesignDocPreview(true);
             setTimeout(function () { if (frame.contentWindow) { frame.contentWindow.focus(); frame.contentWindow.print(); } }, 200);
+        };
+        if ($('btn-doc-dl-docx')) $('btn-doc-dl-docx').onclick = function () {
+            ensureModelGenerated();
+            var frame = $('doc-preview-frame');
+            try {
+                var pageWrap = (frame && frame.contentDocument) ? frame.contentDocument.querySelector('.page-wrap') : null;
+                if (!pageWrap) {
+                    var tmp = document.createElement('div');
+                    tmp.innerHTML = buildCurrentDesignDocHtml();
+                    pageWrap = tmp.querySelector('.page-wrap');
+                }
+                var bytes = DesignDocGenerator.buildDocxBytes(pageWrap, {});
+                var fname = ((state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_')) + '_DESIGN_DOCUMENT.docx';
+                var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+                var url = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = url; a.download = fname;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+                showToast('Downloaded Word document: ' + fname + (_docHasEdits ? ' (with your edits!)' : ''), 'success');
+            } catch (err) {
+                showToast('Failed to generate .DOCX: ' + err.message, 'error');
+            }
         };
         if ($('btn-doc-dl-html')) $('btn-doc-dl-html').onclick = function () {
             ensureModelGenerated();
-            var html = buildCurrentDesignDocHtml();
+            var html = getLiveDocHtmlForExport();
             var base = ((state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_')) + '_DESIGN_DOCUMENT.html';
             if (typeof FileManager !== 'undefined' && FileManager.downloadBlob) FileManager.downloadBlob(base, html, 'text/html');
-            showToast('Downloaded ' + base + ' (open & Print → Save as PDF).', 'success');
-        };
-        if ($('btn-doc-dl-word')) $('btn-doc-dl-word').onclick = function () {
-            ensureModelGenerated();
-            var html = buildCurrentDesignDocHtml().replace('<div class="print-bar">', '<div class="print-bar" style="display:none">');
-            var base = ((state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_')) + '_DESIGN_DOCUMENT.doc';
-            if (typeof FileManager !== 'undefined' && FileManager.downloadBlob) FileManager.downloadBlob(base, html, 'application/msword');
-            showToast('Downloaded Word-compatible document: ' + base, 'success');
+            showToast('Downloaded ' + base + (_docHasEdits ? ' (with your edits!)' : ''), 'success');
         };
     }
 
