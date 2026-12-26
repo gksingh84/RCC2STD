@@ -278,16 +278,169 @@
                 zdMm: prop ? (prop.zdMm || 0) : 0
             };
         }
+        var plates = [];
+        var plateIds = Object.keys(parsed.plates || {});
+        for (var pi = 0; pi < plateIds.length; pi++) {
+            var pl = parsed.plates[plateIds[pi]];
+            if (!pl || !Array.isArray(pl.nodes) || pl.nodes.length < 3) continue;
+            var pProp = parsed.plateProps && parsed.plateProps[pl.id];
+            plates.push({
+                id: pl.id,
+                nodes: pl.nodes.slice(),
+                thicknessMm: (pProp && pProp.thicknessMm) ? pProp.thicknessMm : 150
+            });
+        }
         return {
             sourceType: 'std_file',
             sourceName: sourceName || 'Uploaded .STD',
+            rawStdText: String(stdText || ''),
             unit: extra.unit || 'METER KN',
             nodes: nodes,
             members: members,
+            plates: plates,
             groups: extra.groups,
             nodeCount: Object.keys(nodes).length,
             memberCount: Object.keys(members).length,
+            plateCount: plates.length,
             warnings: parsed.warnings || []
+        };
+    };
+
+    // Convert parsed external .STD geometry into a full { project, result: { grid, model } } bundle
+    // compatible with ThreePreview, DxfGenerator, and DesignDocGenerator (canonical meters).
+    DesignSummary.toPreviewBundle = function (geom) {
+        if (!geom || !geom.nodes || !geom.members) return null;
+        var nodesArr = [];
+        var nodeById = Object.create(null);
+        Object.keys(geom.nodes).forEach(function (nid) {
+            var n = geom.nodes[nid];
+            var obj = {
+                id: Number(n.id),
+                x: Number(n.x) || 0,
+                y: Number(n.y) || 0,
+                z: Number(n.z) || 0,
+                key: coordKey(n.x) + '|' + coordKey(n.y) + '|' + coordKey(n.z),
+                kind: 'primary',
+                gridLabel: n.gridLabel || '',
+                levelName: '',
+                isSupport: Boolean(n.isSupport)
+            };
+            nodesArr.push(obj);
+            nodeById[obj.id] = obj;
+        });
+        nodesArr.sort(function (a, b) { return a.id - b.id; });
+
+        var membersArr = [];
+        var elevMap = Object.create(null);
+        var xSet = [], zSet = [];
+        function pushUniq(arr, val, tol) {
+            for (var k = 0; k < arr.length; k++) if (Math.abs(arr[k] - val) <= tol) return;
+            arr.push(val);
+        }
+
+        Object.keys(geom.members).forEach(function (mid) {
+            var m = geom.members[mid];
+            var a = nodeById[m.n1], b = nodeById[m.n2];
+            if (!a || !b) return;
+            var isCol = m.classification === 'column' || m.kind === 'column';
+            var isCirc = isCol && m.shape === 'circular';
+            if (isCol) {
+                pushUniq(xSet, (a.x + b.x) * 0.5, 0.05);
+                pushUniq(zSet, (a.z + b.z) * 0.5, 0.05);
+            } else if (m.classification === 'beam') {
+                var eKey = coordKey((a.y + b.y) * 0.5).toFixed(3);
+                if (!elevMap[eKey]) elevMap[eKey] = { elevM: coordKey((a.y + b.y) * 0.5), label: m.levelName || ('EL ' + eKey + ' m'), hasSlab: false };
+            }
+            var wMm = isCol ? 0 : (Number(m.zdMm) || 300);
+            var dMm = isCol ? 0 : (Number(m.ydMm) || 500);
+            var dxMm = isCol ? (isCirc ? (Number(m.diaMm || m.ydMm) || 400) : (Number(m.zdMm || m.ydMm) || 400)) : 0;
+            var dzMm = isCol ? (isCirc ? (Number(m.diaMm || m.ydMm) || 400) : (Number(m.ydMm || m.zdMm) || 400)) : 0;
+            membersArr.push({
+                id: Number(m.id),
+                n1: a.id,
+                n2: b.id,
+                kind: isCol ? 'column' : (m.kind === 'secondary_beam' ? 'secondary_beam' : 'main_beam'),
+                levelName: m.levelName || '',
+                direction: m.axis || '',
+                gridInfo: m.gridInfo || '',
+                widthMm: wMm,
+                depthMm: dMm,
+                dimXMm: dxMm,
+                dimZMm: dzMm,
+                shape: isCol ? (isCirc ? 'circular' : 'rectangular') : 'rectangular',
+                diaMm: isCirc ? (Number(m.diaMm || m.ydMm) || 400) : 0,
+                beta: Number(m.betaDeg) || 0,
+                length: Number(m.lengthM) || 0
+            });
+        });
+        membersArr.sort(function (a, b) { return a.id - b.id; });
+
+        var platesArr = (geom.plates || []).map(function (pl) {
+            var pts = pl.nodes.map(function (nid) { return nodeById[nid]; }).filter(Boolean);
+            var avgY = pts.length ? pts.reduce(function (s, p) { return s + p.y; }, 0) / pts.length : 0;
+            var ek = coordKey(avgY).toFixed(3);
+            if (elevMap[ek]) elevMap[ek].hasSlab = true;
+            return {
+                id: Number(pl.id),
+                nodes: pl.nodes.slice(),
+                thicknessMm: Number(pl.thicknessMm) || 150,
+                bayId: String(pl.id),
+                levelName: elevMap[ek] ? elevMap[ek].label : ('EL ' + ek + ' m')
+            };
+        });
+
+        // Fall back to all nodes if no columns found for grid detection
+        if (!xSet.length || !zSet.length) {
+            nodesArr.forEach(function (n) { pushUniq(xSet, n.x, 0.05); pushUniq(zSet, n.z, 0.05); });
+        }
+        xSet.sort(function (a, b) { return a - b; });
+        zSet.sort(function (a, b) { return a - b; });
+        var xLabels = xSet.map(function (_, i) { return 'X' + (i + 1); });
+        var zLabels = zSet.map(function (_, i) { return 'Z' + (i + 1); });
+
+        var activeLevels = Object.keys(elevMap).map(function (k) { return elevMap[k]; })
+            .sort(function (a, b) { return a.elevM - b.elevM; })
+            .map(function (lv, idx) {
+                return {
+                    id: 'ext_lv_' + idx,
+                    name: lv.label,
+                    category: 'floor',
+                    elevation: lv.elevM,
+                    hasBeams: true,
+                    hasSlab: lv.hasSlab
+                };
+            });
+
+        var cleanName = String(geom.sourceName || 'External_STD').replace(/\.(std|txt)$/i, '');
+        var synthProject = {
+            projectName: cleanName,
+            buildingName: 'External STAAD Model (' + geom.sourceName + ')',
+            lengthUnit: 'METER',
+            forceUnit: 'KN',
+            column: { shape: 'rectangular', dimX: 400, dimZ: 400 },
+            options: { supportType: 'FIXED', raisedZones: [] },
+            materials: { concreteGrade: 'M25', steelGrade: 'Fe500' },
+            loadings: {}
+        };
+        var grid = {
+            unit: 'METER',
+            xCoords: xSet,
+            zCoords: zSet,
+            xLabels: xLabels,
+            zLabels: zLabels,
+            addXGrids: [],
+            addZGrids: [],
+            activeLevels: activeLevels
+        };
+        var model = {
+            nodes: nodesArr,
+            nodeById: nodeById,
+            members: membersArr,
+            plates: platesArr
+        };
+        return {
+            project: synthProject,
+            result: { grid: grid, model: model, validation: { errors: [], warnings: [] } }
         };
     };
 

@@ -528,8 +528,9 @@
             try {
                 _ui.extGeom = DesignSummary.buildGeometryFromStd(reader.result, file.name);
                 if ($('ds-std-file-status')) {
-                    $('ds-std-file-status').innerHTML = '<span style="color:#059669;font-weight:600;">✓ Loaded ' + esc(file.name) + '</span> (' + _ui.extGeom.nodeCount + ' nodes, ' + _ui.extGeom.memberCount + ' members, ' + esc(_ui.extGeom.unit) + ')';
+                    $('ds-std-file-status').innerHTML = '<span style="color:#059669;font-weight:600;">✓ Loaded ' + esc(file.name) + '</span> (' + _ui.extGeom.nodeCount + ' nodes, ' + _ui.extGeom.memberCount + ' members, ' + (_ui.extGeom.plateCount || 0) + ' plates, ' + esc(_ui.extGeom.unit) + ')';
                 }
+                if ($('btn-ds-view-3d')) $('btn-ds-view-3d').style.display = '';
                 toast('Loaded .STD geometry: ' + file.name, 'success');
                 recalculate(false);
             } catch (err) {
@@ -621,6 +622,10 @@
                 if (el) el.onchange = function () { recalculate(false); };
             });
 
+            if ($('btn-ds-view-3d')) $('btn-ds-view-3d').onclick = function () {
+                if (!_ui.extGeom) return;
+                if (_ctx && _ctx.onViewExtStd3D) _ctx.onViewExtStd3D(_ui.extGeom);
+            };
             if ($('btn-ds-recalc')) $('btn-ds-recalc').onclick = function () { recalculate(false); };
             if ($('ds-finalised-chk')) $('ds-finalised-chk').onchange = function () {
                 _ui.finalised = Boolean($('ds-finalised-chk').checked);
@@ -680,6 +685,17 @@
         onActivate: function () {
             updateSourceInfo();
             if (_ui.anlFiles.length && !_ui.lastResult) recalculate(false);
+        },
+        isExternalGeomActive: function () {
+            return Boolean(_ui.geomMode === 'std' && _ui.extGeom);
+        },
+        getExternalGeometry: function () {
+            return _ui.extGeom;
+        },
+        getPreviewBundle: function () {
+            return (_ui.geomMode === 'std' && _ui.extGeom && DesignSummary.toPreviewBundle)
+                ? DesignSummary.toPreviewBundle(_ui.extGeom)
+                : null;
         },
         isFinalised: function () {
             return Boolean(_ui.finalised && _ui.lastResult);

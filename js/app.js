@@ -210,17 +210,35 @@
         $('btn-nav-next').disabled = (idx >= TAB_ORDER.length - 1);
 
         if (tabId === 'preview-3d') {
-            ensureModelGenerated();
+            var extBundle = _external3DGeom ? DesignSummary.toPreviewBundle(_external3DGeom) : null;
+            if (!extBundle) ensureModelGenerated();
             var ok = ThreePreview.init($('three-container'), $('three-labels'), renderEntityInspector, removeMemberEntity, updateMultiSelectUI, removePlateEntity, updatePickedNodesUI, updateMeasureUI, updatePickedBeamNodesUI);
             if (ok) {
                 ThreePreview.onDoubleClickCallback = openMemberRightClickCard;
                 ThreePreview.resize();
-                ThreePreview.updateModel(state.project, state.lastResult, false);
-                if (typeof window.__syncWind3D === 'function') {
-                    window.__syncWind3D(ThreePreview.state.visibility.wind ? (ThreePreview.state.windDirection || 'off') : 'off', false);
+                if (extBundle) {
+                    ThreePreview.updateModel(extBundle.project, extBundle.result, false);
+                } else {
+                    ThreePreview.updateModel(state.project, state.lastResult, false);
+                    if (typeof window.__syncWind3D === 'function') {
+                        window.__syncWind3D(ThreePreview.state.visibility.wind ? (ThreePreview.state.windDirection || 'off') : 'off', false);
+                    }
                 }
             }
-            update3DBanner();
+            if (extBundle) {
+                var bn = $('preview-3d-banner');
+                if (bn) {
+                    bn.innerHTML = '<div class="alert alert-info mb-2" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">' +
+                        '<div><strong>Viewing External .STD:</strong> ' + escHtml(_external3DGeom.sourceName) + ' — ' +
+                        extBundle.result.model.nodes.length + ' nodes · ' + extBundle.result.model.members.length + ' members · ' +
+                        extBundle.result.model.plates.length + ' plates (' + escHtml(_external3DGeom.unit) + ')</div>' +
+                        '<button type="button" class="btn btn-sm btn-primary" id="btn-exit-ext-3d">Return to Project Model</button></div>';
+                    var exBtn = $('btn-exit-ext-3d');
+                    if (exBtn) exBtn.onclick = function () { _external3DGeom = null; _docSnapshot3D = null; switchTab('preview-3d'); };
+                }
+            } else {
+                update3DBanner();
+            }
             renderRemovedMembersList();
             renderRemovedPlatesList();
             renderCustomBeamsList();
@@ -9861,12 +9879,14 @@
     function renderDrawingPlanPreview() {
         var wrap = $('dwg-preview-wrap'), sel = $('dwg-level-select'), meta = $('dwg-preview-meta');
         if (!wrap || !sel || typeof DxfGenerator === 'undefined') return;
-        var res = state.lastResult;
+        var extB = (window.DesignSummaryUI && window.DesignSummaryUI.getPreviewBundle) ? window.DesignSummaryUI.getPreviewBundle() : null;
+        var res = extB ? extB.result : state.lastResult;
+        var pDraw = extB ? extB.project : state.project;
         if (!res || !res.grid || !res.model) {
             wrap.innerHTML = '<div class="text-muted">Generate a valid building model first.</div>';
             return;
         }
-        var levels = DxfGenerator.getDrawableLevels(state.project, res.grid, res.model);
+        var levels = DxfGenerator.getDrawableLevels(pDraw, res.grid, res.model);
         var curId = sel.value;
         var optsHtml = levels.map(function (lv) {
             return '<option value="' + escHtml(lv.id) + '">' + escHtml(lv.name) + ' (' + (lv.elevM >= 0 ? '+' : '') + lv.elevM.toFixed(3) + ' m)</option>';
@@ -9880,7 +9900,7 @@
             return;
         }
         var opts = getDwgExportOpts();
-        var plan = DxfGenerator.buildLevelPlan(state.project, res.grid, res.model, active, opts);
+        var plan = DxfGenerator.buildLevelPlan(pDraw, res.grid, res.model, active, opts);
         wrap.innerHTML = DxfGenerator.buildLevelSvg(plan, opts);
         if (meta) {
             var bmCnt = (opts.useDesignMarks && !opts.columnsOnly) ? plan.mainBeams.concat(plan.secBeams).filter(function (b) { return b.designMark; }).length : 0;
@@ -9896,13 +9916,15 @@
 
     async function exportDxfFile(allLevels) {
         if (typeof DxfGenerator === 'undefined') return;
-        ensureModelGenerated();
-        var res = state.lastResult;
+        var extB = (window.DesignSummaryUI && window.DesignSummaryUI.getPreviewBundle) ? window.DesignSummaryUI.getPreviewBundle() : null;
+        if (!extB) ensureModelGenerated();
+        var res = extB ? extB.result : state.lastResult;
+        var pDraw = extB ? extB.project : state.project;
         if (!res || !res.grid || !res.model) {
             showToast('Generate a valid model first.', 'warning');
             return;
         }
-        var levels = DxfGenerator.getDrawableLevels(state.project, res.grid, res.model);
+        var levels = DxfGenerator.getDrawableLevels(pDraw, res.grid, res.model);
         if (levels.length === 0) {
             showToast('No active framing levels found.', 'warning');
             return;
@@ -9910,7 +9932,7 @@
         var opts = getDwgExportOpts();
         var targets = allLevels ? levels : [levels.find(function (l) { return $('dwg-level-select') && l.id === $('dwg-level-select').value; }) || levels[0]];
         var plans = targets.map(function (lv) {
-            return DxfGenerator.buildLevelPlan(state.project, res.grid, res.model, lv, opts);
+            return DxfGenerator.buildLevelPlan(pDraw, res.grid, res.model, lv, opts);
         });
         var dxfText = DxfGenerator.generateDxf(plans, opts);
         var baseName = (state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -10075,26 +10097,34 @@
     var _docSnapshot3D = null;
     var _docEditMode = false;
     var _docHasEdits = false;
+    var _external3DGeom = null;
 
     function buildCurrentDesignDocHtml() {
         if (typeof DesignDocGenerator === 'undefined') return '';
         var res = state.lastResult || {};
+        var extB = (window.DesignSummaryUI && window.DesignSummaryUI.getPreviewBundle) ? window.DesignSummaryUI.getPreviewBundle() : null;
+        var docProj = extB ? extB.project : state.project;
+        var docGrid = extB ? extB.result.grid : res.grid;
+        var docModel = extB ? extB.result.model : res.model;
         var stdText = '';
-        if (state.manualStdText) {
+        if (extB) {
+            var eG = (window.DesignSummaryUI && window.DesignSummaryUI.getExternalGeometry) ? window.DesignSummaryUI.getExternalGeometry() : null;
+            stdText = (eG && eG.rawStdText) ? eG.rawStdText : '';
+        } else if (state.manualStdText) {
             stdText = state.manualStdText;
-        } else if (res.model && typeof StaadGenerator !== 'undefined' && StaadGenerator.generateStdText) {
+        } else if (!extB && res.model && typeof StaadGenerator !== 'undefined' && StaadGenerator.generateStdText) {
             try {
                 var stObj = StaadGenerator.generateStdText(state.project, res.model, res.validation);
                 stdText = typeof stObj === 'string' ? stObj : (stObj && stObj.text ? stObj.text : '');
             } catch (e) { stdText = res.stdText || ''; }
-        } else {
+        } else if (!extB) {
             stdText = res.stdText || '';
         }
         var designRes = (window.DesignSummaryUI && window.DesignSummaryUI.getResult) ? window.DesignSummaryUI.getResult() : null;
         return DesignDocGenerator.buildDocumentHtml({
-            project: state.project,
-            grid: res.grid,
-            model: res.model,
+            project: docProj,
+            grid: docGrid,
+            model: docModel,
             stdText: stdText,
             designResult: designRes,
             snapshot3D: _docSnapshot3D,
@@ -10290,6 +10320,12 @@
                 getState: function () { return state; },
                 ensureModelGenerated: ensureModelGenerated,
                 switchTab: switchTab,
+                onViewExtStd3D: function (extGeom) {
+                    _external3DGeom = extGeom;
+                    _docSnapshot3D = null;
+                    switchTab('preview-3d');
+                    showToast('Viewing external .STD in 3D: ' + extGeom.sourceName, 'info');
+                },
                 onDesignUpdated: function (finalised) {
                     if ($('dwg-opt-use-design')) $('dwg-opt-use-design').checked = Boolean(finalised);
                     if ($('dwg-opt-beam-sections')) $('dwg-opt-beam-sections').checked = Boolean(finalised);
