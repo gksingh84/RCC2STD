@@ -6,7 +6,7 @@
 
     var TAB_ORDER = [
         'new-project', 'import-docx', 'geometry', 'loadings',
-        'preview-3d', 'staad-preview', 'generate', 'design-summary', 'drawings', 'design-doc', 'save-load'
+        'preview-3d', 'staad-preview', 'generate', 'design-summary', 'drawings', 'design-doc', 'save-load', 'user-manual'
     ];
     var GEOM_SUBTABS = ['grids', 'levels', 'properties', 'options'];
     var LOAD_SUBTABS = ['dead', 'live', 'wind', 'seismic', 'equipment', 'crane', 'other', 'combs'];
@@ -259,6 +259,8 @@
         } else if (tabId === 'design-doc') {
             ensureModelGenerated();
             renderDesignDocPreview();
+        } else if (tabId === 'user-manual') {
+            if (window.UserManualUI) window.UserManualUI.render();
         } else if (tabId === 'staad-preview') {
             ensureModelGenerated();
             renderStaadPreview();
