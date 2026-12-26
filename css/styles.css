@@ -1079,6 +1079,21 @@ table.data-table select {
     color: #0f172a;
 }
 
+.viewer-hud-label.col-lbl {
+    background: rgba(29, 78, 216, 0.9);
+    color: #fff;
+}
+
+.viewer-hud-label.beam-lbl {
+    background: rgba(217, 119, 6, 0.9);
+    color: #fff;
+}
+
+.viewer-hud-label.plate-lbl {
+    background: rgba(15, 118, 110, 0.9);
+    color: #fff;
+}
+
 .viewer-hud-label.grid-lbl {
     background: rgba(255, 255, 255, 0.9);
     color: #1e293b;

@@ -16,7 +16,7 @@
         renderer: null,
         groups: {},
         pickables: [],
-        labelsData: { nodes: [], members: [], grids: [], axes: [] },
+        labelsData: { nodes: [], members: [], plates: [], grids: [], axes: [] },
         state: {
             mode: 'extruded', // 'extruded' | 'wireframe'
             interactionMode: 'inspect', // 'inspect' | 'multi' | 'delete'
@@ -33,6 +33,9 @@
                 wind: false,
                 nodeLabels: false,
                 memberLabels: false,
+                colLabels: false,
+                beamLabels: false,
+                plateLabels: false,
                 gridLabels: true
             },
             windDirection: 'off', // 'off' | '+X' | '-X' | '+Z' | '-Z'
@@ -781,7 +784,8 @@
         layer.innerHTML = '';
 
         var vis = ThreePreview.state.visibility;
-        if (!vis.nodeLabels && !vis.memberLabels && !vis.gridLabels && vis.axes === false && !ThreePreview.labelsData.measure) return;
+        var showAnyMemberLbl = Boolean(vis.memberLabels || vis.colLabels || vis.beamLabels);
+        if (!vis.nodeLabels && !showAnyMemberLbl && !vis.plateLabels && !vis.gridLabels && vis.axes === false && !ThreePreview.labelsData.measure) return;
 
         var w = ThreePreview.renderer.domElement.clientWidth;
         var h = ThreePreview.renderer.domElement.clientHeight;
@@ -820,14 +824,23 @@
             });
         }
         if (vis.nodeLabels) {
-            var nList = ThreePreview.labelsData.nodes;
-            var nCap = Math.min(nList.length, 180);
-            for (var i = 0; i < nCap; i++) projectLabel(nList[i], nList[i].text, 'node-lbl');
+            var nList = ThreePreview.labelsData.nodes || [];
+            for (var i = 0; i < nList.length; i++) projectLabel(nList[i], nList[i].text, 'node-lbl');
         }
-        if (vis.memberLabels) {
-            var mList = ThreePreview.labelsData.members;
-            var mCap = Math.min(mList.length, 200);
-            for (var j = 0; j < mCap; j++) projectLabel(mList[j], mList[j].text, 'member-lbl');
+        if (vis.memberLabels || vis.colLabels || vis.beamLabels) {
+            var mList = ThreePreview.labelsData.members || [];
+            for (var j = 0; j < mList.length; j++) {
+                var mlItem = mList[j];
+                if (mlItem.isCol) {
+                    if (vis.memberLabels || vis.colLabels) projectLabel(mlItem, mlItem.text, 'member-lbl col-lbl');
+                } else {
+                    if (vis.memberLabels || vis.beamLabels) projectLabel(mlItem, mlItem.text, 'member-lbl beam-lbl');
+                }
+            }
+        }
+        if (vis.plateLabels) {
+            var pList = ThreePreview.labelsData.plates || [];
+            for (var pk = 0; pk < pList.length; pk++) projectLabel(pList[pk], pList[pk].text, 'plate-lbl');
         }
         layer.appendChild(frag);
     }
@@ -847,7 +860,7 @@
         ThreePreview.pickables = [];
         ThreePreview.selectedHighlight = null;
         ThreePreview.hoverHighlight = null;
-        ThreePreview.labelsData = { nodes: [], members: [], grids: [], axes: [], measure: null };
+        ThreePreview.labelsData = { nodes: [], members: [], plates: [], grids: [], axes: [], measure: null };
 
         if (!model || !model.nodes || model.nodes.length === 0) {
             ThreePreview.render();
@@ -1004,7 +1017,8 @@
             var colorHex = COLORS[m.kind] || COLORS.main_beam;
 
             var mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2, z: (p1.z + p2.z) / 2 };
-            ThreePreview.labelsData.members.push({ x: mid.x, y: mid.y, z: mid.z, text: 'M' + m.id });
+            var isColMem = (m.kind === 'column');
+            ThreePreview.labelsData.members.push({ x: mid.x, y: mid.y, z: mid.z, text: (isColMem ? 'C' : 'B') + m.id, isCol: isColMem });
 
             var v1 = new THREE.Vector3(p1.x, p1.y, p1.z);
             var v2 = new THREE.Vector3(p2.x, p2.y, p2.z);
@@ -1014,17 +1028,23 @@
 
             var mesh;
             if (isExtruded) {
-                var sx, sy, sz;
                 if (m.kind === 'column') {
-                    // Column bottom->top along Y. BETA=0: dimX along X, dimZ along Z. BETA=90: swapped.
-                    var dxM = Math.max(0.15, (m.dimXMm || 300) / 1000);
-                    var dzM = Math.max(0.15, (m.dimZMm || 300) / 1000);
-                    var geomCol = new THREE.BoxGeometry(dxM, len, dzM);
                     var matCol = new THREE.MeshLambertMaterial({ color: colorHex });
-                    mesh = new THREE.Mesh(geomCol, matCol);
-                    mesh.position.set(mid.x, mid.y, mid.z);
-                    if (Math.abs(m.beta || 0) > 1e-3) {
-                        mesh.rotation.y = (m.beta * Math.PI) / 180;
+                    if (m.shape === 'circular') {
+                        var diaM = Math.max(0.15, (m.diaMm || m.dimXMm || 400) / 1000);
+                        var geomCyl = new THREE.CylinderGeometry(diaM * 0.5, diaM * 0.5, len, 18);
+                        mesh = new THREE.Mesh(geomCyl, matCol);
+                        mesh.position.set(mid.x, mid.y, mid.z);
+                    } else {
+                        // Column bottom->top along Y. BETA=0: dimX along X, dimZ along Z. BETA=90: swapped.
+                        var dxM = Math.max(0.15, (m.dimXMm || 300) / 1000);
+                        var dzM = Math.max(0.15, (m.dimZMm || 300) / 1000);
+                        var geomCol = new THREE.BoxGeometry(dxM, len, dzM);
+                        mesh = new THREE.Mesh(geomCol, matCol);
+                        mesh.position.set(mid.x, mid.y, mid.z);
+                        if (Math.abs(m.beta || 0) > 1e-3) {
+                            mesh.rotation.y = (m.beta * Math.PI) / 180;
+                        }
                     }
                 } else {
                     var wM = Math.max(0.12, (m.widthMm || 250) / 1000);
@@ -1065,13 +1085,18 @@
                 n2: m.n2,
                 length: m.length + ' ' + Geometry.unitShort(project.lengthUnit),
                 section: m.kind === 'column'
-                    ? (m.dimXMm + ' × ' + m.dimZMm + ' mm (BETA=' + m.beta + '°)')
+                    ? (m.shape === 'circular'
+                        ? ('Circular Ø' + (m.diaMm || m.dimXMm) + ' mm')
+                        : (m.dimXMm + ' × ' + m.dimZMm + ' mm (BETA=' + m.beta + '°)'))
                     : ('W=' + m.widthMm + ' × D=' + m.depthMm + ' mm (BETA=' + (m.beta || 0) + '°)'),
+                shape: m.shape || 'rectangular',
+                diaMm: m.diaMm || 0,
                 dimXMm: m.dimXMm || 0,
                 dimZMm: m.dimZMm || 0,
                 widthMm: m.widthMm || 0,
                 depthMm: m.depthMm || 0,
                 hasSizeOverride: Boolean(m.hasSizeOverride),
+                hasKindOverride: Boolean(m.hasKindOverride),
                 level: m.levelName,
                 releases: (m.releaseStart || m.releaseEnd)
                     ? [m.releaseStart ? ('START ' + m.releaseStart) : '', m.releaseEnd ? ('END ' + m.releaseEnd) : ''].filter(Boolean).join(' | ')
@@ -1134,6 +1159,10 @@
                 }
                 ThreePreview.groups.slabs.add(pMesh);
                 ThreePreview.pickables.push(pMesh);
+                var pcx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25;
+                var pcy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25;
+                var pcz = (pts[0].z + pts[1].z + pts[2].z + pts[3].z) * 0.25;
+                ThreePreview.labelsData.plates.push({ x: pcx, y: pcy, z: pcz, text: 'P' + pl.id });
 
                 var borderPts = [
                     new THREE.Vector3(pts[0].x, pts[0].y, pts[0].z),

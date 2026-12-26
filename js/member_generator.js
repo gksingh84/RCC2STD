@@ -44,11 +44,13 @@
         return false;
     }
 
-    // Resolve column section and BETA angle (with override support)
+    // Resolve column section and BETA angle (with override & circular column support)
     function resolveColumnProps(project, xLabel, zLabel, storyLabel) {
         var dimX = Number(project.column.dimX) || 0;
         var dimZ = Number(project.column.dimZ) || 0;
         var beta = (project.column.orientation === '90') ? 90 : 0;
+        var shape = (project.column && project.column.shape === 'circular') ? 'circular' : 'rectangular';
+        var diaMm = (shape === 'circular') ? (Number(project.column.diaMm || dimX) || 0) : 0;
         var ovList = (project.overrides && project.overrides.columns) || [];
         for (var i = 0; i < ovList.length; i++) {
             var ov = ovList[i];
@@ -56,11 +58,22 @@
             if (ov.level && String(ov.level).trim()) {
                 if (storyLabel.toUpperCase().indexOf(String(ov.level).trim().toUpperCase()) === -1) continue;
             }
-            if (Number(ov.dimX) > 0) dimX = Number(ov.dimX);
-            if (Number(ov.dimZ) > 0) dimZ = Number(ov.dimZ);
+            if (ov.shape === 'circular') {
+                shape = 'circular';
+                var ovDia = Number(ov.diaMm || ov.dimX || dimX) || 0;
+                if (ovDia > 0) {
+                    diaMm = ovDia;
+                    dimX = ovDia;
+                    dimZ = ovDia;
+                }
+            } else {
+                if (ov.shape === 'rectangular') { shape = 'rectangular'; diaMm = 0; }
+                if (Number(ov.dimX) > 0) dimX = Number(ov.dimX);
+                if (Number(ov.dimZ) > 0) dimZ = Number(ov.dimZ);
+            }
             if (ov.beta !== '' && ov.beta !== null && ov.beta !== undefined) beta = Number(ov.beta) || 0;
         }
-        return { dimX: dimX, dimZ: dimZ, beta: beta };
+        return { dimX: dimX, dimZ: dimZ, beta: beta, shape: shape, diaMm: diaMm };
     }
 
     // Resolve beam section (width, depth in mm) with override support
@@ -302,7 +315,7 @@
             var bKey = MemberGenerator.bayKey(level.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
             var ovDir = bayDirOvs[bKey] || null;
             var bayOv = baySecOvs[bKey] || null;
-            var allowSecHere = !isTieLv && !(level.category === 'plinth' && !opt.includePlinthSecondaryBeams);
+            var allowSecHere = (!isTieLv && !(level.category === 'plinth' && !opt.includePlinthSecondaryBeams)) || Boolean(bayOv);
             var lvSecCnt = MemberGenerator.resolveSecCountForLevel(level, opt);
             var sec = (allowSecHere && (doSec || bayOv)) ? getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCnt, dec, ovDir, bayOv, grid.unit) : { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false };
 
@@ -419,6 +432,12 @@
         (opt.memberSizeOverrides || []).forEach(function (ov) {
             if (ov && ov.key) sizeOverrideByKey[ov.key] = ov;
         });
+        var kindOverrideByKey = Object.create(null);
+        (opt.memberKindOverrides || []).forEach(function (ov) {
+            if (ov && ov.key && (ov.kind === 'main_beam' || ov.kind === 'secondary_beam' || ov.kind === 'additional_beam')) {
+                kindOverrideByKey[ov.key] = ov.kind;
+            }
+        });
 
         var levels = grid.activeLevels;
         var lowestElev = levels.length > 0 ? levels[0].elevation : null;
@@ -438,14 +457,30 @@
             var effectiveBeta = (betaOverrideByKey[geomKey] !== undefined)
                 ? betaOverrideByKey[geomKey]
                 : (data.beta || 0);
+            var effKind = data.kind;
+            var hasKindOv = false;
+            if (data.kind !== 'column' && kindOverrideByKey[geomKey]) {
+                effKind = kindOverrideByKey[geomKey];
+                hasKindOv = true;
+            }
             var szOv = sizeOverrideByKey[geomKey];
             var effW = data.widthMm || 0;
             var effD = data.depthMm || 0;
             var effDimX = data.dimXMm || 0;
             var effDimZ = data.dimZMm || 0;
+            var effShape = (data.kind === 'column' && data.shape === 'circular') ? 'circular' : 'rectangular';
+            var effDiaMm = (effShape === 'circular') ? (Number(data.diaMm || effDimX) || 0) : 0;
             var hasSzOv = false;
             if (szOv) {
-                if (data.kind === 'column' && Number(szOv.dimXMm) > 0 && Number(szOv.dimZMm) > 0) {
+                if (data.kind === 'column' && szOv.shape === 'circular' && Number(szOv.diaMm || szOv.dimXMm) > 0) {
+                    effShape = 'circular';
+                    effDiaMm = Number(szOv.diaMm || szOv.dimXMm);
+                    effDimX = effDiaMm;
+                    effDimZ = effDiaMm;
+                    hasSzOv = true;
+                } else if (data.kind === 'column' && Number(szOv.dimXMm) > 0 && Number(szOv.dimZMm) > 0) {
+                    effShape = 'rectangular';
+                    effDiaMm = 0;
                     effDimX = Number(szOv.dimXMm);
                     effDimZ = Number(szOv.dimZMm);
                     hasSzOv = true;
@@ -461,7 +496,8 @@
                 n1: n1.id,
                 n2: n2.id,
                 geomKey: geomKey,
-                kind: data.kind, // 'column' | 'main_beam' | 'secondary_beam' | 'additional_beam'
+                kind: effKind, // 'column' | 'main_beam' | 'secondary_beam' | 'additional_beam'
+                hasKindOverride: hasKindOv,
                 levelId: data.levelId || '',
                 levelName: data.levelName || '',
                 direction: data.direction || '',
@@ -470,6 +506,8 @@
                 depthMm: effD,
                 dimXMm: effDimX,
                 dimZMm: effDimZ,
+                shape: (effKind === 'column') ? effShape : 'rectangular',
+                diaMm: (effKind === 'column' && effShape === 'circular') ? effDiaMm : 0,
                 hasSizeOverride: hasSzOv,
                 beta: effectiveBeta,
                 bayKey: data.bayKey || '',
@@ -480,7 +518,8 @@
                 secStart: (data.secStart !== undefined && data.secStart !== null) ? data.secStart : null,
                 secEnd: (data.secEnd !== undefined && data.secEnd !== null) ? data.secEnd : null,
                 length: Geometry.round(len, 4),
-                source: data.source || ''
+                source: data.source || '',
+                fromMerge: Boolean(data.fromMerge)
             };
             members.push(mem);
             return mem;
@@ -573,6 +612,8 @@
                             gridInfo: xLabel + '-' + zLabel,
                             dimXMm: props.dimX,
                             dimZMm: props.dimZ,
+                            shape: props.shape,
+                            diaMm: props.diaMm,
                             widthMm: props.dimZ,
                             depthMm: props.dimX,
                             beta: props.beta,
@@ -691,6 +732,8 @@
                             gridInfo: xLabel + '-' + zLabel,
                             dimXMm: props.dimX,
                             dimZMm: props.dimZ,
+                            shape: props.shape,
+                            diaMm: props.diaMm,
                             widthMm: props.dimZ,
                             depthMm: props.dimX,
                             beta: props.beta,
@@ -838,7 +881,8 @@
             var plan = levelPlans[lv.id];
             var slabs = project.slabs || {};
             var isTieLv = isTieCategory(lv.category);
-            var splitAtMesh = Boolean(!isTieLv && slabs.mode === 'plates' && lv.hasSlab && lv.category !== 'plinth' && slabs.splitBeamsAtMesh !== false);
+            var isPlinthLv = (lv.category === 'plinth');
+            var splitAtMesh = Boolean(!isTieLv && slabs.mode === 'plates' && lv.hasSlab && !isPlinthLv && slabs.splitBeamsAtMesh !== false);
             var ixMin = (plan.xRange) ? plan.xRange.minIdx : 0;
             var ixMax = (plan.xRange) ? plan.xRange.maxIdx : (grid.xCoords.length - 1);
             var izMin = (plan.zRange) ? plan.zRange.minIdx : 0;
@@ -878,7 +922,7 @@
                     var z = grid.zCoords[iz];
                     var zLabel = grid.zLabels[iz];
                     var bpMainX = resolveBeamProps(project, lv, false, 'X', zLabel);
-                    if (isTieLv) {
+                    if (isTieLv || isPlinthLv) {
                         var tieXs = [];
                         for (var tix = ixMin; tix <= ixMax; tix++) {
                             if (hasMainColAtLv(grid.xLabels[tix], zLabel, grid.xCoords[tix], z)) tieXs.push({ x: grid.xCoords[tix], lbl: grid.xLabels[tix] });
@@ -886,14 +930,21 @@
                         for (var ti = 0; ti < tieXs.length - 1; ti++) {
                             var tx1 = tieXs[ti], tx2 = tieXs[ti + 1];
                             if (isBeamExcluded(excludedBeams, lv.name, zLabel, tx1.lbl, tx2.lbl)) continue;
-                            var ta = nodeRegistry.getOrCreate(tx1.x, lv.elevation, z, { kind: 'primary', levelId: lv.id, levelName: lv.name });
-                            var tb = nodeRegistry.getOrCreate(tx2.x, lv.elevation, z, { kind: 'primary', levelId: lv.id, levelName: lv.name });
-                            addMember(ta, tb, {
-                                kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'X',
-                                gridInfo: zLabel + ':' + tx1.lbl + '-' + tx2.lbl,
-                                widthMm: bpMainX.widthMm, depthMm: bpMainX.depthMm, beta: 0,
-                                source: 'Periphery Tie Beam X on ' + zLabel + ' (' + lv.name + ')'
+                            var cStX = [tx1.x, tx2.x];
+                            plan.zLineSplits[iz].forEach(function (sv) {
+                                if (sv > tx1.x + 1e-6 && sv < tx2.x - 1e-6) cStX.push(sv);
                             });
+                            cStX = uniqueSorted(cStX, dec);
+                            for (var tsx = 0; tsx < cStX.length - 1; tsx++) {
+                                var ta = nodeRegistry.getOrCreate(cStX[tsx], lv.elevation, z, { kind: (tsx === 0 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
+                                var tb = nodeRegistry.getOrCreate(cStX[tsx + 1], lv.elevation, z, { kind: (tsx + 1 === cStX.length - 1 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
+                                addMember(ta, tb, {
+                                    kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'X',
+                                    gridInfo: zLabel + ':' + tx1.lbl + '-' + tx2.lbl,
+                                    widthMm: bpMainX.widthMm, depthMm: bpMainX.depthMm, beta: 0,
+                                    source: (isTieLv ? 'Periphery Tie Beam X on ' : 'Plinth Beam X on ') + zLabel + ' (' + lv.name + ')'
+                                });
+                            }
                         }
                         continue;
                     }
@@ -939,7 +990,7 @@
                     var x = grid.xCoords[ix2];
                     var xLabel = grid.xLabels[ix2];
                     var bpMainZ = resolveBeamProps(project, lv, false, 'Z', xLabel);
-                    if (isTieLv) {
+                    if (isTieLv || isPlinthLv) {
                         var tieZs = [];
                         for (var tiz = izMin; tiz <= izMax; tiz++) {
                             if (hasMainColAtLv(xLabel, grid.zLabels[tiz], x, grid.zCoords[tiz])) tieZs.push({ z: grid.zCoords[tiz], lbl: grid.zLabels[tiz] });
@@ -947,14 +998,21 @@
                         for (var tj = 0; tj < tieZs.length - 1; tj++) {
                             var tz1 = tieZs[tj], tz2 = tieZs[tj + 1];
                             if (isBeamExcluded(excludedBeams, lv.name, xLabel, tz1.lbl, tz2.lbl)) continue;
-                            var taz = nodeRegistry.getOrCreate(x, lv.elevation, tz1.z, { kind: 'primary', levelId: lv.id, levelName: lv.name });
-                            var tbz = nodeRegistry.getOrCreate(x, lv.elevation, tz2.z, { kind: 'primary', levelId: lv.id, levelName: lv.name });
-                            addMember(taz, tbz, {
-                                kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'Z',
-                                gridInfo: xLabel + ':' + tz1.lbl + '-' + tz2.lbl,
-                                widthMm: bpMainZ.widthMm, depthMm: bpMainZ.depthMm, beta: 0,
-                                source: 'Periphery Tie Beam Z on ' + xLabel + ' (' + lv.name + ')'
+                            var cStZ = [tz1.z, tz2.z];
+                            plan.xLineSplits[ix2].forEach(function (sv) {
+                                if (sv > tz1.z + 1e-6 && sv < tz2.z - 1e-6) cStZ.push(sv);
                             });
+                            cStZ = uniqueSorted(cStZ, dec);
+                            for (var tsz = 0; tsz < cStZ.length - 1; tsz++) {
+                                var taz = nodeRegistry.getOrCreate(x, lv.elevation, cStZ[tsz], { kind: (tsz === 0 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
+                                var tbz = nodeRegistry.getOrCreate(x, lv.elevation, cStZ[tsz + 1], { kind: (tsz + 1 === cStZ.length - 1 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
+                                addMember(taz, tbz, {
+                                    kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'Z',
+                                    gridInfo: xLabel + ':' + tz1.lbl + '-' + tz2.lbl,
+                                    widthMm: bpMainZ.widthMm, depthMm: bpMainZ.depthMm, beta: 0,
+                                    source: (isTieLv ? 'Periphery Tie Beam Z on ' : 'Plinth Beam Z on ') + xLabel + ' (' + lv.name + ')'
+                                });
+                            }
                         }
                         continue;
                     }
@@ -1051,13 +1109,16 @@
                 });
             }
 
-            // 3. Secondary Beams inside each bay (NEVER on Tie Beams; optional at Plinth; honor per-bay custom overrides even if global genSecBeams=false)
-            if (!isTieLv && (opt.genSecBeams || Object.keys(opt.baySecOverrides || {}).length > 0) && (opt.beamArrangement || Object.keys(opt.baySecOverrides || {}).length > 0) && !(lv.category === 'plinth' && !opt.includePlinthSecondaryBeams)) {
+            // 3. Secondary Beams inside each bay: auto-generated when enabled; explicit manual bay overrides ALWAYS allowed (even on Tie & Plinth!)
+            var hasAnyBayOv = Object.keys(opt.baySecOverrides || {}).length > 0;
+            var autoSecOnLv = (!isTieLv && !(isPlinthLv && !opt.includePlinthSecondaryBeams) && opt.genSecBeams && Boolean(opt.beamArrangement));
+            if (autoSecOnLv || hasAnyBayOv) {
                 for (var bi = 0; bi < plan.bayPlans.length; bi++) {
                     var bpl = plan.bayPlans[bi];
                     var bay = bpl.bay;
                     var sec = bpl.sec;
                     if (!sec.dir) continue;
+                    if (!sec.isCustom && !autoSecOnLv) continue;
                     var bpSec = resolveBeamProps(project, lv, true, sec.dir, bay.id);
 
                     if (sec.dir === 'X') {
@@ -1213,7 +1274,8 @@
                     widthMm: Number(mg.widthMm) || 0,
                     depthMm: Number(mg.depthMm) || 0,
                     beta: Number(mg.beta) || 0,
-                    source: 'Merged Beam: ' + (mg.gridInfo || 'Continuous')
+                    source: 'Merged Beam: ' + (mg.gridInfo || 'Continuous'),
+                    fromMerge: true
                 });
             }
         }
@@ -1262,8 +1324,10 @@
                     source: 'Custom 2-Node ' + (cbKind === 'column' ? 'Column' : 'Beam') + ': ' + cbLabel
                 };
                 if (cbKind === 'column') {
-                    cbData.dimXMm = cb.dimXMm > 0 ? Number(cb.dimXMm) : (cbD > 0 ? cbD : (Number(project.column && project.column.dimX) || 0));
-                    cbData.dimZMm = cb.dimZMm > 0 ? Number(cb.dimZMm) : (cbW > 0 ? cbW : (Number(project.column && project.column.dimZ) || 0));
+                    cbData.shape = (cb.shape === 'circular') ? 'circular' : 'rectangular';
+                    cbData.diaMm = (cbData.shape === 'circular') ? (Number(cb.diaMm || cb.dimXMm || cbD) || Number(project.column && project.column.dimX) || 0) : 0;
+                    cbData.dimXMm = cbData.diaMm > 0 ? cbData.diaMm : (cb.dimXMm > 0 ? Number(cb.dimXMm) : (cbD > 0 ? cbD : (Number(project.column && project.column.dimX) || 0)));
+                    cbData.dimZMm = cbData.diaMm > 0 ? cbData.diaMm : (cb.dimZMm > 0 ? Number(cb.dimZMm) : (cbW > 0 ? cbW : (Number(project.column && project.column.dimZ) || 0)));
                     addMember(y1u <= y2u ? cbNodeA : cbNodeB, y1u <= y2u ? cbNodeB : cbNodeA, cbData);
                 } else {
                     cbData.widthMm = cbW;

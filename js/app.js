@@ -732,10 +732,30 @@
             parts.push('<text x="' + (envRight + 12) + '" y="' + (py + 3) + '" text-anchor="start" font-size="9" fill="#7c3aed">' + ag.coord + '</text>');
         });
 
-        // Main intersections
-        grid.xCoords.forEach(function (xc) {
-            grid.zCoords.forEach(function (zc) {
-                parts.push('<circle cx="' + (ox + xc * s) + '" cy="' + (oy + zc * s) + '" r="3.5" fill="#1d4ed8"/>');
+        // Main intersections (clickable to exclude/restore columns along main grids)
+        var excludeColsStr = (state.project.options && state.project.options.excludeColumns) || '';
+        var excludeColTokens = String(excludeColsStr).split(/[\n,;]+/).map(function (t) { return t.trim().toUpperCase(); }).filter(Boolean);
+        function isMainColExcludedPlan(xl, zl) {
+            for (var ei = 0; ei < excludeColTokens.length; ei++) {
+                if (Geometry.matchesGridPattern(excludeColTokens[ei], xl, zl)) return true;
+            }
+            return false;
+        }
+        grid.xCoords.forEach(function (xc, xi) {
+            grid.zCoords.forEach(function (zc, zi) {
+                var px = ox + xc * s, py = oy + zc * s;
+                var mLbl = grid.xLabels[xi] + '-' + grid.zLabels[zi];
+                var isExcl = isMainColExcludedPlan(grid.xLabels[xi], grid.zLabels[zi]);
+                var exactExcl = excludeColTokens.indexOf(mLbl.toUpperCase()) !== -1;
+                if (isExcl) {
+                    parts.push('<circle cx="' + px + '" cy="' + py + '" r="5.5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="2 1.5" style="cursor:pointer;" data-toggle-main-col="' + escHtml(mLbl) + '">' +
+                        '<title>Excluded column ' + escHtml(mLbl) + (exactExcl ? ' — click to restore' : ' (matched by wildcard in Exclude Columns)') + '</title></circle>');
+                    parts.push('<line x1="' + (px - 3) + '" y1="' + (py - 3) + '" x2="' + (px + 3) + '" y2="' + (py + 3) + '" stroke="#dc2626" stroke-width="1.5" pointer-events="none"/>');
+                    parts.push('<line x1="' + (px + 3) + '" y1="' + (py - 3) + '" x2="' + (px - 3) + '" y2="' + (py + 3) + '" stroke="#dc2626" stroke-width="1.5" pointer-events="none"/>');
+                } else {
+                    parts.push('<circle cx="' + px + '" cy="' + py + '" r="4.8" fill="#1d4ed8" stroke="#fff" stroke-width="1.2" style="cursor:pointer;" data-toggle-main-col="' + escHtml(mLbl) + '">' +
+                        '<title>Column ' + escHtml(mLbl) + ' — click to delete/exclude</title></circle>');
+                }
             });
         });
 
@@ -825,6 +845,37 @@
                     el.getAttribute('data-toggle-col-lbl'),
                     false
                 );
+            };
+        });
+        wrap.querySelectorAll('[data-toggle-main-col]').forEach(function (el) {
+            el.onclick = function () {
+                var loc = el.getAttribute('data-toggle-main-col');
+                if (!loc) return;
+                var up = loc.toUpperCase();
+                var raw = (state.project.options && state.project.options.excludeColumns) || '';
+                var toks = String(raw).split(/[\n,;]+/).map(function (t) { return t.trim(); }).filter(Boolean);
+                var idx = -1;
+                for (var i = 0; i < toks.length; i++) {
+                    if (toks[i].toUpperCase() === up) { idx = i; break; }
+                }
+                if (idx >= 0) {
+                    toks.splice(idx, 1);
+                    showToast('Restored main grid column ' + loc + '.', 'success');
+                } else {
+                    var matchedWild = toks.some(function (t) { return t.toUpperCase() !== up && Geometry.matchesGridPattern(t, loc.split('-')[0], loc.split('-')[1]); });
+                    if (matchedWild) {
+                        showToast(loc + ' is excluded by a wildcard pattern in Exclude Columns — edit the list directly to restore it.', 'info');
+                        return;
+                    }
+                    toks.push(loc);
+                    showToast('Deleted/excluded main grid column ' + loc + '.', 'info');
+                }
+                state.project.options.excludeColumns = toks.join(', ');
+                if ($('opt-exclude-cols')) $('opt-exclude-cols').value = state.project.options.excludeColumns;
+                updateGeometryUI();
+                ensureModelGenerated();
+                renderOverviewStats();
+                if (ThreePreview.initialized) ThreePreview.updateModel(state.project, state.lastResult, true);
             };
         });
 
@@ -1389,12 +1440,14 @@
         var cb = document.querySelector('#col-overrides-table tbody');
         cb.innerHTML = '';
         (state.project.overrides.columns || []).forEach(function (ov, idx) {
+            var isCirc = (ov.shape === 'circular');
             var tr = document.createElement('tr');
             tr.innerHTML =
                 '<td><input type="text" value="' + escHtml(ov.location || '') + '" data-f="location" placeholder="X1-Z1"></td>' +
                 '<td><input type="text" value="' + escHtml(ov.level || '') + '" data-f="level" placeholder="All"></td>' +
-                '<td><input type="number" min="0" value="' + valOrEmpty(ov.dimX) + '" data-f="dimX"></td>' +
-                '<td><input type="number" min="0" value="' + valOrEmpty(ov.dimZ) + '" data-f="dimZ"></td>' +
+                '<td><select data-f="shape"><option value="rectangular"' + (!isCirc ? ' selected' : '') + '>Rect</option><option value="circular"' + (isCirc ? ' selected' : '') + '>Circular</option></select></td>' +
+                '<td><input type="number" min="0" value="' + valOrEmpty(isCirc ? (ov.diaMm || ov.dimX) : ov.dimX) + '" data-f="dimX" placeholder="' + (isCirc ? 'Dia mm' : 'Dim X') + '"></td>' +
+                '<td><input type="number" min="0" value="' + (isCirc ? '' : valOrEmpty(ov.dimZ)) + '" data-f="dimZ" placeholder="' + (isCirc ? '—' : 'Dim Z') + '"' + (isCirc ? ' disabled' : '') + '></td>' +
                 '<td><select data-f="beta"><option value="">Default</option><option value="0"' + (String(ov.beta) === '0' ? ' selected' : '') + '>0°</option><option value="90"' + (String(ov.beta) === '90' ? ' selected' : '') + '>90°</option></select></td>' +
                 '<td><button class="btn btn-sm btn-danger">✕</button></td>';
             tr.querySelector('button').onclick = function () {
@@ -1406,7 +1459,30 @@
                 var evt = inp.tagName === 'SELECT' ? 'change' : 'input';
                 inp.addEventListener(evt, function () {
                     var f = inp.getAttribute('data-f');
-                    ov[f] = (f === 'dimX' || f === 'dimZ') ? (inp.value === '' ? null : Number(inp.value)) : inp.value;
+                    if (f === 'shape') {
+                        ov.shape = inp.value === 'circular' ? 'circular' : 'rectangular';
+                        if (ov.shape === 'circular') {
+                            var d = Number(ov.diaMm || ov.dimX || state.project.column.dimX || 450);
+                            ov.diaMm = d;
+                            ov.dimX = d;
+                            ov.dimZ = d;
+                        } else {
+                            ov.diaMm = null;
+                            if (!(Number(ov.dimZ) > 0)) ov.dimZ = state.project.column.dimZ || ov.dimX || 450;
+                        }
+                        renderOverridesTables();
+                    } else if (f === 'dimX') {
+                        var num = inp.value === '' ? null : Number(inp.value);
+                        ov.dimX = num;
+                        if (ov.shape === 'circular') {
+                            ov.diaMm = num;
+                            ov.dimZ = num;
+                        }
+                    } else if (f === 'dimZ') {
+                        ov.dimZ = inp.value === '' ? null : Number(inp.value);
+                    } else {
+                        ov[f] = inp.value;
+                    }
                     ensureModelGenerated();
                 });
             });
@@ -1637,7 +1713,7 @@
         renderEntityInspector(null);
     }
 
-    function applyMemberSizeOverride(selected, isCol, v1, v2, focusKey) {
+    function applyMemberSizeOverride(selected, isCol, v1, v2, focusKey, shapeOpt) {
         if (!Array.isArray(state.project.options.memberSizeOverrides)) state.project.options.memberSizeOverrides = [];
         var list = state.project.options.memberSizeOverrides;
         var idxByKey = Object.create(null);
@@ -1659,10 +1735,14 @@
             }
         });
         if (targets.length === 0) return;
-        push3DUndoSnapshot('Resize ' + targets.length + (isCol ? ' column(s)' : ' beam(s)') + ' to ' + v1 + '×' + v2 + ' mm');
+        var isCirc = Boolean(isCol && shapeOpt === 'circular');
+        var szText = isCirc ? ('Circular Ø' + v1 + ' mm') : (v1 + '×' + v2 + ' mm');
+        push3DUndoSnapshot('Resize ' + targets.length + (isCol ? ' column(s)' : ' beam(s)') + ' to ' + szText);
         targets.forEach(function (t) {
             var entry = isCol
-                ? { key: t.key, kind: t.kind, dimXMm: v1, dimZMm: v2, label: t.label }
+                ? (isCirc
+                    ? { key: t.key, kind: t.kind, shape: 'circular', diaMm: v1, dimXMm: v1, dimZMm: v1, label: t.label }
+                    : { key: t.key, kind: t.kind, shape: 'rectangular', diaMm: 0, dimXMm: v1, dimZMm: v2, label: t.label })
                 : { key: t.key, kind: t.kind, widthMm: v1, depthMm: v2, label: t.label };
             if (idxByKey[t.key] !== undefined) list[idxByKey[t.key]] = entry;
             else { idxByKey[t.key] = list.length; list.push(entry); }
@@ -1670,7 +1750,43 @@
         ensureModelGenerated();
         if (ThreePreview.initialized) ThreePreview.updateModel(state.project, state.lastResult, true);
         refreshInspectorForGeomKey('Member', focusKey);
-        showToast('Updated ' + targets.length + (isCol ? ' column(s)' : ' beam(s)') + ' to ' + v1 + '×' + v2 + ' mm. (Ctrl+Z to undo)', 'success');
+        showToast('Updated ' + targets.length + (isCol ? ' column(s)' : ' beam(s)') + ' to ' + szText + '. (Ctrl+Z to undo)', 'success');
+    }
+
+    function applyBeamKindOverride(targets, newKind, focusKey) {
+        var validKinds = ['main_beam', 'secondary_beam', 'additional_beam'];
+        if (validKinds.indexOf(newKind) === -1) return;
+        var beamTargets = (targets || []).filter(function (t) { return t && t.geomKey && t.kind !== 'column'; });
+        if (beamTargets.length === 0) return;
+        if (!Array.isArray(state.project.options.memberKindOverrides)) state.project.options.memberKindOverrides = [];
+        var list = state.project.options.memberKindOverrides;
+        var idxByKey = Object.create(null);
+        list.forEach(function (ov, i) { if (ov && ov.key) idxByKey[ov.key] = i; });
+        var labelMap = { main_beam: 'Main Beam', secondary_beam: 'Secondary Beam', additional_beam: 'Additional Beam' };
+        push3DUndoSnapshot('Change ' + beamTargets.length + ' beam(s) kind to ' + labelMap[newKind]);
+        var isMM = (state.project.lengthUnit === 'MILLIMETER');
+        var toM = isMM ? 0.001 : 1.0;
+        var cBeams = state.project.options.customNodeBeams || [];
+        beamTargets.forEach(function (t) {
+            var entry = { key: t.geomKey, kind: newKind, label: (t.gridInfo || ('Beam #' + t.id)) + ' → ' + labelMap[newKind] };
+            if (idxByKey[t.geomKey] !== undefined) list[idxByKey[t.geomKey]] = entry;
+            else { idxByKey[t.geomKey] = list.length; list.push(entry); }
+            // Also keep matching customNodeBeams entry in sync
+            for (var ci = 0; ci < cBeams.length; ci++) {
+                var cb = cBeams[ci];
+                if (!cb || !cb.n1M || !cb.n2M) continue;
+                var ck = MemberGenerator.memberGeomKey(
+                    { x: cb.n1M.x / toM, y: cb.n1M.y / toM, z: cb.n1M.z / toM },
+                    { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
+                    state.project.lengthUnit
+                );
+                if (ck === t.geomKey) cb.kind = newKind;
+            }
+        });
+        ensureModelGenerated();
+        if (ThreePreview.initialized) ThreePreview.updateModel(state.project, state.lastResult, true);
+        if (focusKey) refreshInspectorForGeomKey('Member', focusKey);
+        showToast('Changed ' + beamTargets.length + ' beam(s) to ' + labelMap[newKind] + '. (Ctrl+Z to undo)', 'success');
     }
 
     function resetMemberSizeOverride(selected, focusKey) {
@@ -1747,7 +1863,7 @@
             return;
         }
         if (panel) panel.style.display = '';
-        var internalKeys = ['geomKey', 'nodeKey', 'bayKey', 'customSlabId', 'secRole', 'secId', 'secPos', 'secStart', 'secEnd', 'dimXMm', 'dimZMm', 'widthMm', 'depthMm', 'thicknessMm', 'hasSizeOverride'];
+        var internalKeys = ['geomKey', 'nodeKey', 'bayKey', 'customSlabId', 'secRole', 'secId', 'secPos', 'secStart', 'secEnd', 'dimXMm', 'dimZMm', 'widthMm', 'depthMm', 'thicknessMm', 'hasSizeOverride', 'hasKindOverride', 'shape', 'diaMm'];
         var rows = Object.keys(entity)
             .filter(function (k) { return internalKeys.indexOf(k) === -1; })
             .map(function (k) {
@@ -1788,18 +1904,40 @@
             var sameSel = allSelected.filter(function (x) {
                 return x.type === 'Member' && x.geomKey && (isCol ? x.kind === 'column' : x.kind !== 'column');
             });
-            var cur1 = isCol ? (entity.dimXMm || 400) : (entity.widthMm || 300);
+            var cur1 = isCol ? (entity.shape === 'circular' ? (entity.diaMm || entity.dimXMm || 400) : (entity.dimXMm || 400)) : (entity.widthMm || 300);
             var cur2 = isCol ? (entity.dimZMm || 700) : (entity.depthMm || 600);
-            var lbl1 = isCol ? 'Dim X (mm)' : 'Width W (mm)';
+            var isCircCol = Boolean(isCol && entity.shape === 'circular');
+            var lbl1 = isCol ? (isCircCol ? 'Dia (mm)' : 'Dim X (mm)') : 'Width W (mm)';
             var lbl2 = isCol ? 'Dim Z (mm)' : 'Depth D (mm)';
-            sizeEditHtml = '<div style="margin-top:6px;padding:6px;background:var(--bg-subtle,#f8fafc);border:1px solid var(--border);border-radius:6px;">' +
+            var colShapeHtml = isCol
+                ? ('<div style="margin-bottom:5px;"><div style="font-size:10px;color:var(--text-muted);">Column Shape</div>' +
+                    '<select id="insp-col-shape" style="width:100%;padding:3px 5px;font-size:12px;">' +
+                        '<option value="rectangular"' + (!isCircCol ? ' selected' : '') + '>Rectangular</option>' +
+                        '<option value="circular"' + (isCircCol ? ' selected' : '') + '>Circular (PRIS YD)</option>' +
+                    '</select></div>')
+                : '';
+            var beamKindHtml = !isCol
+                ? ('<div style="margin-top:6px;padding:6px;background:var(--bg-subtle,#f8fafc);border:1px solid var(--border);border-radius:6px;">' +
+                    '<div style="font-size:11px;font-weight:600;margin-bottom:4px;">Change Beam Kind' + (entity.hasKindOverride ? ' <span class="tag tag-blue" style="font-size:9.5px;padding:0 4px;">Custom</span>' : '') + '</div>' +
+                    '<div style="display:flex;gap:5px;">' +
+                        '<select id="insp-beam-kind" style="flex:1;padding:3px 5px;font-size:12px;">' +
+                            '<option value="main_beam"' + (entity.kind === 'main_beam' ? ' selected' : '') + '>Main Beam</option>' +
+                            '<option value="secondary_beam"' + (entity.kind === 'secondary_beam' ? ' selected' : '') + '>Secondary Beam</option>' +
+                            '<option value="additional_beam"' + (entity.kind === 'additional_beam' ? ' selected' : '') + '>Additional Beam</option>' +
+                        '</select>' +
+                        '<button type="button" class="btn btn-sm btn-primary" id="btn-insp-apply-kind">Apply</button>' +
+                        (sameSel.length > 1 ? '<button type="button" class="btn btn-sm" id="btn-insp-apply-kind-multi">All ' + sameSel.length + '</button>' : '') +
+                    '</div></div>')
+                : '';
+            sizeEditHtml = beamKindHtml + '<div style="margin-top:6px;padding:6px;background:var(--bg-subtle,#f8fafc);border:1px solid var(--border);border-radius:6px;">' +
                 '<div style="font-size:11px;font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;align-items:center;">' +
                     '<span>Change ' + (isCol ? 'Column' : 'Beam') + ' Size (mm)</span>' +
                     (entity.hasSizeOverride ? '<button type="button" class="btn btn-sm" id="btn-insp-reset-size" style="padding:1px 6px;font-size:10.5px;">Reset</button>' : '') +
                 '</div>' +
+                colShapeHtml +
                 '<div style="display:flex;gap:5px;margin-bottom:5px;">' +
-                    '<div style="flex:1;"><div style="font-size:10px;color:var(--text-muted);">' + lbl1 + '</div><input type="number" min="1" step="10" id="insp-sz-1" value="' + cur1 + '" style="width:100%;padding:3px 5px;font-size:12px;"></div>' +
-                    '<div style="flex:1;"><div style="font-size:10px;color:var(--text-muted);">' + lbl2 + '</div><input type="number" min="1" step="10" id="insp-sz-2" value="' + cur2 + '" style="width:100%;padding:3px 5px;font-size:12px;"></div>' +
+                    '<div style="flex:1;"><div style="font-size:10px;color:var(--text-muted);" id="insp-sz-1-lbl">' + lbl1 + '</div><input type="number" min="1" step="10" id="insp-sz-1" value="' + cur1 + '" style="width:100%;padding:3px 5px;font-size:12px;"></div>' +
+                    '<div style="flex:1;"><div style="font-size:10px;color:var(--text-muted);">' + lbl2 + '</div><input type="number" min="1" step="10" id="insp-sz-2" value="' + (isCircCol ? '' : cur2) + '" placeholder="' + (isCircCol ? '—' : '') + '"' + (isCircCol ? ' disabled' : '') + ' style="width:100%;padding:3px 5px;font-size:12px;"></div>' +
                 '</div>' +
                 '<div style="display:flex;gap:5px;">' +
                     '<button type="button" class="btn btn-sm btn-primary" id="btn-insp-apply-size" style="flex:1;">Apply Size</button>' +
@@ -1869,11 +2007,24 @@
         }
         if (entity.type === 'Member' && entity.geomKey) {
             var isColEnt = (entity.kind === 'column');
+            var shSel = $('insp-col-shape');
+            if (shSel) {
+                shSel.onchange = function () {
+                    var cMode = (shSel.value === 'circular');
+                    if ($('insp-sz-1-lbl')) $('insp-sz-1-lbl').textContent = cMode ? 'Dia (mm)' : 'Dim X (mm)';
+                    if ($('insp-sz-2')) {
+                        $('insp-sz-2').disabled = cMode;
+                        $('insp-sz-2').placeholder = cMode ? '—' : '';
+                        if (!cMode && !$('insp-sz-2').value) $('insp-sz-2').value = $('insp-sz-1').value || 400;
+                    }
+                };
+            }
             var bindSzApply = function (targets) {
+                var sh = (isColEnt && shSel && shSel.value === 'circular') ? 'circular' : 'rectangular';
                 var v1 = Number($('insp-sz-1').value);
-                var v2 = Number($('insp-sz-2').value);
+                var v2 = (sh === 'circular') ? v1 : Number($('insp-sz-2').value);
                 if (!(v1 > 0) || !(v2 > 0)) { showToast('Enter positive dimensions (mm).', 'warning'); return; }
-                applyMemberSizeOverride(targets, isColEnt, v1, v2, entity.geomKey);
+                applyMemberSizeOverride(targets, isColEnt, v1, v2, entity.geomKey, sh);
             };
             if ($('btn-insp-apply-size')) $('btn-insp-apply-size').onclick = function () { bindSzApply([entity]); };
             if ($('btn-insp-apply-size-multi')) $('btn-insp-apply-size-multi').onclick = function () {
@@ -1885,6 +2036,19 @@
             if ($('btn-insp-reset-size')) $('btn-insp-reset-size').onclick = function () {
                 resetMemberSizeOverride([entity], entity.geomKey);
             };
+            if (!isColEnt && $('btn-insp-apply-kind')) {
+                $('btn-insp-apply-kind').onclick = function () {
+                    applyBeamKindOverride([entity], $('insp-beam-kind').value, entity.geomKey);
+                };
+            }
+            if (!isColEnt && $('btn-insp-apply-kind-multi')) {
+                $('btn-insp-apply-kind-multi').onclick = function () {
+                    var bms = ThreePreview.getSelectedItems().filter(function (x) {
+                        return x.type === 'Member' && x.geomKey && x.kind !== 'column';
+                    });
+                    applyBeamKindOverride(bms.length ? bms : [entity], $('insp-beam-kind').value, entity.geomKey);
+                };
+            }
         } else if (entity.type === 'Plate' && entity.geomKey) {
             var bindPlApply = function (targets) {
                 var thk = Number($('insp-pl-thk').value);
@@ -1935,6 +2099,7 @@
             mergedBeamItems: JSON.parse(JSON.stringify(Array.isArray(opts.mergedBeamItems) ? opts.mergedBeamItems : [])),
             memberBetaOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberBetaOverrides) ? opts.memberBetaOverrides : [])),
             memberSizeOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberSizeOverrides) ? opts.memberSizeOverrides : [])),
+            memberKindOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberKindOverrides) ? opts.memberKindOverrides : [])),
             plateThicknessOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.plateThicknessOverrides) ? opts.plateThicknessOverrides : [])),
             baySecDirOverrides: JSON.parse(JSON.stringify((opts.baySecDirOverrides && typeof opts.baySecDirOverrides === 'object') ? opts.baySecDirOverrides : {})),
             baySecOverrides: JSON.parse(JSON.stringify((opts.baySecOverrides && typeof opts.baySecOverrides === 'object') ? opts.baySecOverrides : {})),
@@ -1991,6 +2156,7 @@
         state.project.options.mergedBeamItems = snap.data.mergedBeamItems || [];
         state.project.options.memberBetaOverrides = snap.data.memberBetaOverrides;
         state.project.options.memberSizeOverrides = snap.data.memberSizeOverrides || [];
+        state.project.options.memberKindOverrides = snap.data.memberKindOverrides || [];
         state.project.options.plateThicknessOverrides = snap.data.plateThicknessOverrides || [];
         state.project.options.baySecDirOverrides = snap.data.baySecDirOverrides;
         state.project.options.baySecOverrides = snap.data.baySecOverrides || {};
@@ -2544,12 +2710,17 @@
         toRemove.forEach(function (item) { list.push(item); });
 
         ensureModelGenerated();
+        if (ThreePreview.initialized) {
+            toRemove.forEach(function (item) {
+                if (ThreePreview.selectedKeys) delete ThreePreview.selectedKeys[item.key];
+                if (ThreePreview.selectedMap) delete ThreePreview.selectedMap[item.key];
+            });
+            ThreePreview.updateModel(state.project, state.lastResult, true);
+        }
         renderOverviewStats();
         renderRemovedMembersList();
         renderEntityInspector(null);
-        if (ThreePreview.initialized) {
-            ThreePreview.updateModel(state.project, state.lastResult, true);
-        }
+        updateMultiSelectUI();
         showToast(toRemove.length === 1
             ? ('Removed ' + toRemove[0].label + ' from 3D & STAAD model. (Ctrl+Z to undo)')
             : ('Removed ' + toRemove.length + ' column segments at ' + entity.gridInfo + '. (Ctrl+Z to undo)'), 'info');
@@ -2637,8 +2808,9 @@
         if ($('btn-apply-load-from-sel')) $('btn-apply-load-from-sel').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
+        if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').disabled = (beamCnt === 0);
         if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (horizBeamItems.length < 2);
-        if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (beamCnt === 0 && plateCnt === 0);
+        if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-sec-between')) {
             $('btn-add-sec-between').disabled = !canAddSecBetween;
             $('btn-add-sec-between').textContent = (secBeamCnt === 0 && mainHorizItems.length >= 2)
@@ -3408,7 +3580,9 @@
         var dec = isMM ? 1 : 3;
 
         var dimStr = isCol
-            ? ((mem.dimXMm || 0) + ' × ' + (mem.dimZMm || 0) + ' mm')
+            ? (mem.shape === 'circular'
+                ? ('Circular Ø' + (mem.diaMm || mem.dimXMm || 0) + ' mm')
+                : ((mem.dimXMm || 0) + ' × ' + (mem.dimZMm || 0) + ' mm'))
             : ((mem.widthMm || 0) + ' × ' + (mem.depthMm || 0) + ' mm');
         var lenM = Geometry.round(mem.length * toM, 3);
         var botY = Math.min(na.y, nb.y), topY = Math.max(na.y, nb.y);
@@ -3450,11 +3624,23 @@
             }
         ];
 
+        var kindEditRowHtml = !isCol
+            ? ('<tr><th>Change Beam Kind</th><td><div style="display:flex;gap:6px;align-items:center;">' +
+                '<select id="rc-beam-kind" style="flex:1;padding:3px 6px;font-size:12px;">' +
+                    '<option value="main_beam"' + (mem.kind === 'main_beam' ? ' selected' : '') + '>Main Beam</option>' +
+                    '<option value="secondary_beam"' + (mem.kind === 'secondary_beam' ? ' selected' : '') + '>Secondary Beam</option>' +
+                    '<option value="additional_beam"' + (mem.kind === 'additional_beam' ? ' selected' : '') + '>Additional Beam</option>' +
+                '</select>' +
+                '<button type="button" class="btn btn-sm btn-primary" id="rc-btn-apply-kind">Update Kind</button>' +
+              '</div></td></tr>')
+            : '';
+
         showModal(
             titleLbl + ' — Details & Applied Loads',
             '<table class="data-table mb-2" style="font-size:12.5px;">' +
                 '<tr><th style="width:170px;">Member / Type</th><td><strong>#' + mem.id + '</strong> · ' + escHtml(mem.kind) + (mem.gridInfo ? (' · ' + escHtml(mem.gridInfo)) : '') + '</td></tr>' +
-                '<tr><th>Dimensions</th><td><strong>' + escHtml(dimStr) + '</strong> · BETA ' + (mem.beta || 0) + '°</td></tr>' +
+                kindEditRowHtml +
+                '<tr><th>Dimensions</th><td><strong>' + escHtml(dimStr) + '</strong>' + (mem.shape === 'circular' ? '' : (' · BETA ' + (mem.beta || 0) + '°')) + '</td></tr>' +
                 '<tr><th>' + (isCol ? 'Column Height' : 'Beam Length') + '</th><td><strong>' + lenM.toFixed(3) + ' m</strong>' + (isMM ? (' (' + mem.length.toFixed(1) + ' mm)') : '') + ' · Nodes N' + mem.n1 + ' → N' + mem.n2 + '</td></tr>' +
                 elevRowsHtml +
                 '<tr><th>Level</th><td>' + escHtml(mem.levelName || '—') + '</td></tr>' +
@@ -3463,6 +3649,14 @@
             loadsHtml,
             btns
         );
+        if (!isCol && $('rc-btn-apply-kind')) {
+            $('rc-btn-apply-kind').onclick = function () {
+                var newK = $('rc-beam-kind').value;
+                applyBeamKindOverride([{ geomKey: mem.geomKey, kind: mem.kind, gridInfo: mem.gridInfo, id: mem.id }], newK, mem.geomKey);
+                var updatedMem = (state.lastResult && state.lastResult.model && state.lastResult.model.members || []).find(function (m) { return m.geomKey === mem.geomKey; });
+                if (updatedMem) openMemberRightClickCard({ type: 'Member', id: updatedMem.id, geomKey: updatedMem.geomKey, kind: updatedMem.kind });
+            };
+        }
     }
 
     function applyBetaToSelected(angleDeg) {
@@ -6314,7 +6508,7 @@
 
         // Overrides
         $('btn-add-col-override').onclick = function () {
-            state.project.overrides.columns.push({ location: 'X1-Z1', level: '', dimX: state.project.column.dimX || 450, dimZ: state.project.column.dimZ || 750, beta: '' });
+            state.project.overrides.columns.push({ location: 'X1-Z1', level: '', shape: 'rectangular', diaMm: null, dimX: state.project.column.dimX || 450, dimZ: state.project.column.dimZ || 750, beta: '' });
             renderOverridesTables();
         };
         $('btn-add-beam-override').onclick = function () {
@@ -6912,16 +7106,14 @@
 
             var matchedLv = (grid.activeLevels || []).find(function (l) { return Math.abs(l.elevation - elev) < tol; });
             var isTieLevel = Boolean(matchedLv && (matchedLv.category === 'tie_below' || matchedLv.category === 'tie_above'));
-            if (isTieLevel) {
-                showToast('Tie Beam levels are perimeter column-to-column only — secondary beams are not allowed.', 'warning');
-                return;
-            }
             var isPlinthBlocked = Boolean(matchedLv && matchedLv.category === 'plinth' && !state.project.options.includePlinthSecondaryBeams);
             var useDirectCustomSec = !matchedGridBay;
 
-            var plinthWarnHtml = isPlinthBlocked
-                ? '<div class="alert alert-warning mb-2" style="padding:8px 10px;font-size:12px;"><div>⚠️</div><div><strong>Plinth secondary beams are currently OFF.</strong> <label style="display:inline-flex;align-items:center;gap:5px;margin-left:6px;cursor:pointer;"><input type="checkbox" id="mb-enable-plinth-sec"> Enable Plinth Secondary Beams</label></div></div>'
-                : (useDirectCustomSec ? '<div class="alert alert-info mb-2" style="padding:7px 10px;font-size:12px;"><div>ℹ️</div><div>Non-grid bay detected (additional/raised/merged/custom main beams). Secondary beam(s) will be created directly between the two selected main beam lines.</div></div>' : '');
+            var plinthWarnHtml = isTieLevel
+                ? '<div class="alert alert-info mb-2" style="padding:8px 10px;font-size:12px;"><div>ℹ️</div><div><strong>Manual Tie Secondary Beam:</strong> Auto-generation for Tie levels is OFF, so this manual secondary beam will be added only for this bay (no global toggle change needed).</div></div>'
+                : (isPlinthBlocked
+                    ? '<div class="alert alert-info mb-2" style="padding:8px 10px;font-size:12px;"><div>ℹ️</div><div><strong>Manual Plinth Secondary Beam:</strong> Global Plinth secondary beams are OFF, so this manual secondary beam will be added only for this bay. <label style="display:inline-flex;align-items:center;gap:5px;margin-left:6px;cursor:pointer;"><input type="checkbox" id="mb-enable-plinth-sec"> Also enable auto Plinth secondary beams</label></div></div>'
+                    : (useDirectCustomSec ? '<div class="alert alert-info mb-2" style="padding:7px 10px;font-size:12px;"><div>ℹ️</div><div>Non-grid bay detected (additional/raised/merged/custom main beams). Secondary beam(s) will be created directly between the two selected main beam lines.</div></div>' : ''));
 
             showModal(
                 'Add Secondary Beam Between Two Main Beams',
@@ -6967,9 +7159,6 @@
                                 if (enCb && enCb.checked) {
                                     state.project.options.includePlinthSecondaryBeams = true;
                                     if ($('opt-include-plinth-sec')) $('opt-include-plinth-sec').checked = true;
-                                } else {
-                                    showToast('Plinth secondary beams remain disabled — nothing added.', 'warning');
-                                    return;
                                 }
                             }
                             var dg = getDirGeom($('mb-sec-dir').value === 'Z' ? 'Z' : 'X');
@@ -7168,10 +7357,18 @@
             var toM = isMM ? 0.001 : 1.0;
             var dec = isMM ? 1 : 4;
 
-            // Collect node IDs that carry a column (preserve column-beam connectivity)
+            // Collect node IDs that carry a column OR another beam outside the selected set
+            // (preserve column-beam and intersecting-beam connectivity so merged beams never vanish or disconnect)
+            var selKeySet = Object.create(null);
+            horiz.forEach(function (it) { selKeySet[it.geomKey] = true; });
             var colNodeIds = Object.create(null);
+            var otherBeamNodeIds = Object.create(null);
             (model.members || []).forEach(function (m) {
-                if (m.kind === 'column') { colNodeIds[m.n1] = true; colNodeIds[m.n2] = true; }
+                if (m.kind === 'column') {
+                    colNodeIds[m.n1] = true; colNodeIds[m.n2] = true;
+                } else if (!selKeySet[m.geomKey]) {
+                    otherBeamNodeIds[m.n1] = true; otherBeamNodeIds[m.n2] = true;
+                }
             });
 
             // Group selected beams by (elev, dir, fixedCoord)
@@ -7198,6 +7395,7 @@
 
             var chains = [];
             var skippedColJunctions = 0;
+            var skippedBeamJunctions = 0;
             groups.forEach(function (g) {
                 g.segs.sort(function (p, q) { return p.sMin - q.sMin; });
                 var cur = [g.segs[0]];
@@ -7206,8 +7404,10 @@
                     var seg = g.segs[i];
                     var touching = Math.abs(seg.sMin - prev.sMax) <= tol;
                     var sharedColNode = touching && (colNodeIds[prev.nMaxId] || colNodeIds[seg.nMinId]);
-                    if (sharedColNode) {
-                        skippedColJunctions++;
+                    var sharedOtherBeamNode = touching && (otherBeamNodeIds[prev.nMaxId] || otherBeamNodeIds[seg.nMinId]);
+                    if (sharedColNode || sharedOtherBeamNode) {
+                        if (sharedColNode) skippedColJunctions++;
+                        else skippedBeamJunctions++;
                         if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
                         cur = [seg];
                     } else if (touching) {
@@ -7223,12 +7423,15 @@
             if (chains.length === 0) {
                 showToast(skippedColJunctions > 0
                     ? 'Cannot merge across a column node — column-beam connectivity must be preserved.'
-                    : 'No collinear touching beam segments found in selection.', 'warning');
+                    : (skippedBeamJunctions > 0
+                        ? 'Cannot merge across an intersecting beam node — remove the intersecting beam first so connectivity is preserved.'
+                        : 'No collinear touching beam segments found in selection.'), 'warning');
                 return;
             }
 
             if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
             if (!Array.isArray(state.project.options.mergedBeamItems)) state.project.options.mergedBeamItems = [];
+            if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
             push3DUndoSnapshot('Merge ' + chains.length + ' beam chain(s)');
 
             var mergedCount = 0;
@@ -7236,20 +7439,48 @@
                 var first = ch.segs[0], last = ch.segs[ch.segs.length - 1];
                 var ref = first.item;
                 var refMem = (model.members || []).find(function (m) { return m.geomKey === ref.geomKey; }) || ref;
+                var segKeySet = Object.create(null);
                 ch.segs.forEach(function (s) {
+                    segKeySet[s.item.geomKey] = true;
                     if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === s.item.geomKey; })) {
                         state.project.options.excludedMemberItems.push({
                             key: s.item.geomKey,
+                            reason: 'merged',
                             label: (s.item.kind || 'beam') + ' ' + (s.item.gridInfo || '') + ' (merged)'
                         });
                     }
                 });
+                // Drop any prior custom/merged entries matching the absorbed source segments
+                function itemGeomKey(it) {
+                    if (!it || !it.n1M || !it.n2M) return '';
+                    return MemberGenerator.memberGeomKey(
+                        { x: it.n1M.x / toM, y: it.n1M.y / toM, z: it.n1M.z / toM },
+                        { x: it.n2M.x / toM, y: it.n2M.y / toM, z: it.n2M.z / toM },
+                        state.project.lengthUnit
+                    );
+                }
+                state.project.options.customNodeBeams = state.project.options.customNodeBeams.filter(function (cb) {
+                    return !segKeySet[itemGeomKey(cb)];
+                });
+                state.project.options.mergedBeamItems = state.project.options.mergedBeamItems.filter(function (mg) {
+                    return !segKeySet[itemGeomKey(mg)];
+                });
+
                 var n1M = (ch.dir === 'X')
                     ? { x: Geometry.round(first.sMin * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(ch.fixed * toM, 4) }
                     : { x: Geometry.round(ch.fixed * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(first.sMin * toM, 4) };
                 var n2M = (ch.dir === 'X')
                     ? { x: Geometry.round(last.sMax * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(ch.fixed * toM, 4) }
                     : { x: Geometry.round(ch.fixed * toM, 4), y: Geometry.round(ch.elev * toM, 4), z: Geometry.round(last.sMax * toM, 4) };
+                // Ensure the new merged beam's own geomKey is NOT excluded
+                var mergedKey = MemberGenerator.memberGeomKey(
+                    { x: n1M.x / toM, y: n1M.y / toM, z: n1M.z / toM },
+                    { x: n2M.x / toM, y: n2M.y / toM, z: n2M.z / toM },
+                    state.project.lengthUnit
+                );
+                state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) {
+                    return !ex || ex.key !== mergedKey;
+                });
                 state.project.options.mergedBeamItems.push({
                     id: InputManager.uid('mrg'),
                     levelId: refMem.levelId || '',
@@ -7275,7 +7506,7 @@
             showToast(msg, 'success');
         }
 
-        // Feature #4: Shift multi-selected Columns & Beams along X, Y, Z
+        // Feature #4: Shift multi-selected Columns & Beams along X, Y, Z (and move/stretch connected slab plates!)
         function shiftSelectedEntities() {
             var model = state.lastResult && state.lastResult.model;
             if (!model) return;
@@ -7297,65 +7528,262 @@
 
             if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
             if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+            if (!Array.isArray(state.project.options.excludedPlateItems)) state.project.options.excludedPlateItems = [];
+            if (!Array.isArray(state.project.options.customPlates)) state.project.options.customPlates = [];
             push3DUndoSnapshot('Shift ' + sel.length + ' member(s) by (' + dxU + ', ' + dyU + ', ' + dzU + ')');
 
+            function geomKeyForMeters(p1m, p2m) {
+                return MemberGenerator.memberGeomKey(
+                    { x: p1m.x / toM, y: p1m.y / toM, z: p1m.z / toM },
+                    { x: p2m.x / toM, y: p2m.y / toM, z: p2m.z / toM },
+                    state.project.lengthUnit
+                );
+            }
+            function unexcludeMemberKey(key) {
+                state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) {
+                    return !ex || ex.key !== key;
+                });
+            }
+            function unexcludePlateKey(key) {
+                state.project.options.excludedPlateItems = state.project.options.excludedPlateItems.filter(function (ex) {
+                    return !ex || ex.key !== key;
+                });
+            }
+
             var moved = 0;
+            var movedBeamsM = []; // [{ a, b, dxM, dyM, dzM, dir, y, fixed }]
+            var cBeams = state.project.options.customNodeBeams;
+
             sel.forEach(function (it) {
                 var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
                 if (!mem) return;
                 var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
                 if (!a || !b) return;
-                if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
-                    state.project.options.excludedMemberItems.push({
-                        key: mem.geomKey,
-                        label: (mem.kind || 'member') + ' ' + (mem.gridInfo || '') + ' (shifted)'
+                var aM = { x: a.x * toM, y: a.y * toM, z: a.z * toM };
+                var bM = { x: b.x * toM, y: b.y * toM, z: b.z * toM };
+                var newA = { x: Geometry.round(aM.x + dxM, 4), y: Geometry.round(aM.y + dyM, 4), z: Geometry.round(aM.z + dzM, 4) };
+                var newB = { x: Geometry.round(bM.x + dxM, 4), y: Geometry.round(bM.y + dyM, 4), z: Geometry.round(bM.z + dzM, 4) };
+                var newKey = geomKeyForMeters(newA, newB);
+
+                // Record full beam segment so only plates sharing an EDGE (both corners on this beam/line) move with it
+                if (mem.kind !== 'column') {
+                    var bDir = '';
+                    if (Math.abs(aM.y - bM.y) <= 0.015) {
+                        if (Math.abs(aM.z - bM.z) <= 0.015 && Math.abs(aM.x - bM.x) > 0.015) bDir = 'X';
+                        else if (Math.abs(aM.x - bM.x) <= 0.015 && Math.abs(aM.z - bM.z) > 0.015) bDir = 'Z';
+                    }
+                    movedBeamsM.push({
+                        a: aM, b: bM, dxM: dxM, dyM: dyM, dzM: dzM,
+                        dir: bDir,
+                        y: (aM.y + bM.y) * 0.5,
+                        fixed: bDir === 'X' ? (aM.z + bM.z) * 0.5 : (bDir === 'Z' ? (aM.x + bM.x) * 0.5 : 0),
+                        lo: bDir === 'X' ? Math.min(aM.x, bM.x) : (bDir === 'Z' ? Math.min(aM.z, bM.z) : 0),
+                        hi: bDir === 'X' ? Math.max(aM.x, bM.x) : (bDir === 'Z' ? Math.max(aM.z, bM.z) : 0)
                     });
                 }
-                state.project.options.customNodeBeams.push({
-                    id: InputManager.uid('shf'),
-                    label: (mem.gridInfo || (mem.kind === 'column' ? 'Col' : 'Beam')) + ' (Shifted)',
-                    kind: mem.kind || 'main_beam',
-                    levelId: mem.levelId || 'custom_2node',
-                    levelName: mem.levelName || '',
-                    widthMm: Number(mem.widthMm) || 0,
-                    depthMm: Number(mem.depthMm) || 0,
-                    dimXMm: Number(mem.dimXMm) || 0,
-                    dimZMm: Number(mem.dimZMm) || 0,
-                    beta: Number(mem.beta) || 0,
-                    n1M: {
-                        x: Geometry.round(a.x * toM + dxM, 4),
-                        y: Geometry.round(a.y * toM + dyM, 4),
-                        z: Geometry.round(a.z * toM + dzM, 4)
-                    },
-                    n2M: {
-                        x: Geometry.round(b.x * toM + dxM, 4),
-                        y: Geometry.round(b.y * toM + dyM, 4),
-                        z: Geometry.round(b.z * toM + dzM, 4)
+
+                // Un-exclude destination key so moving back onto a previously vacated location works!
+                unexcludeMemberKey(newKey);
+
+                // If this member already comes from customNodeBeams, update it in place!
+                var existingCustom = null;
+                for (var ci = 0; ci < cBeams.length; ci++) {
+                    var cb = cBeams[ci];
+                    if (!cb || !cb.n1M || !cb.n2M) continue;
+                    if (geomKeyForMeters(cb.n1M, cb.n2M) === mem.geomKey) {
+                        existingCustom = cb;
+                        break;
                     }
-                });
+                }
+                if (existingCustom) {
+                    existingCustom.n1M = newA;
+                    existingCustom.n2M = newB;
+                    if (mem.kind === 'column' && mem.shape === 'circular') {
+                        existingCustom.shape = 'circular';
+                        existingCustom.diaMm = mem.diaMm || mem.dimXMm;
+                    }
+                } else {
+                    if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                        state.project.options.excludedMemberItems.push({
+                            key: mem.geomKey,
+                            label: (mem.kind || 'member') + ' ' + (mem.gridInfo || '') + ' (shifted)'
+                        });
+                    }
+                    cBeams.push({
+                        id: InputManager.uid('shf'),
+                        label: (mem.gridInfo || (mem.kind === 'column' ? 'Col' : 'Beam')) + ' (Shifted)',
+                        kind: mem.kind || 'main_beam',
+                        levelId: mem.levelId || 'custom_2node',
+                        levelName: mem.levelName || '',
+                        shape: (mem.kind === 'column' && mem.shape === 'circular') ? 'circular' : 'rectangular',
+                        diaMm: (mem.kind === 'column' && mem.shape === 'circular') ? Number(mem.diaMm || mem.dimXMm || 0) : 0,
+                        widthMm: Number(mem.widthMm) || 0,
+                        depthMm: Number(mem.depthMm) || 0,
+                        dimXMm: Number(mem.dimXMm) || 0,
+                        dimZMm: Number(mem.dimZMm) || 0,
+                        beta: Number(mem.beta) || 0,
+                        n1M: newA,
+                        n2M: newB
+                    });
+                }
                 moved++;
             });
+
+            // Move / stretch ONLY slab plates that share a full EDGE (2+ corners) with moved beam(s).
+            // Never drag a single shared corner vertex of an adjacent bay plate (prevents trapezoid distortion!).
+            var platesMoved = 0;
+            if (movedBeamsM.length > 0 && Array.isArray(model.plates) && model.plates.length > 0) {
+                var endTolM = 0.015;
+                var cPlates = state.project.options.customPlates;
+
+                // Does a plate edge (p1->p2) lie along moved beam(s) (single segment or contiguous collinear segments)?
+                function findMatchingEdgeShift(p1, p2) {
+                    var isEdgeX = Math.abs(p1.y - p2.y) <= endTolM && Math.abs(p1.z - p2.z) <= endTolM && Math.abs(p1.x - p2.x) > endTolM;
+                    var isEdgeZ = Math.abs(p1.y - p2.y) <= endTolM && Math.abs(p1.x - p2.x) <= endTolM && Math.abs(p1.z - p2.z) > endTolM;
+                    if (!isEdgeX && !isEdgeZ) {
+                        // General 3D fallback: both corners must lie on the same moved beam segment
+                        for (var gi = 0; gi < movedBeamsM.length; gi++) {
+                            var gb = movedBeamsM[gi];
+                            var dxB = gb.b.x - gb.a.x, dyB = gb.b.y - gb.a.y, dzB = gb.b.z - gb.a.z;
+                            var lenSq = dxB * dxB + dyB * dyB + dzB * dzB;
+                            if (lenSq <= endTolM * endTolM) continue;
+                            function onSeg(pt) {
+                                var t = ((pt.x - gb.a.x) * dxB + (pt.y - gb.a.y) * dyB + (pt.z - gb.a.z) * dzB) / lenSq;
+                                if (t < -0.005 || t > 1.005) return false;
+                                t = Math.max(0, Math.min(1, t));
+                                var px = gb.a.x + dxB * t, py = gb.a.y + dyB * t, pz = gb.a.z + dzB * t;
+                                return Math.hypot(pt.x - px, pt.y - py, pt.z - pz) <= endTolM;
+                            }
+                            if (onSeg(p1) && onSeg(p2)) return { dx: gb.dxM, dy: gb.dyM, dz: gb.dzM };
+                        }
+                        return null;
+                    }
+                    var eDir = isEdgeX ? 'X' : 'Z';
+                    var eY = (p1.y + p2.y) * 0.5;
+                    var eFixed = isEdgeX ? (p1.z + p2.z) * 0.5 : (p1.x + p2.x) * 0.5;
+                    var eLo = isEdgeX ? Math.min(p1.x, p2.x) : Math.min(p1.z, p2.z);
+                    var eHi = isEdgeX ? Math.max(p1.x, p2.x) : Math.max(p1.z, p2.z);
+                    // Collect collinear moved segments lying on this exact edge line and overlapping [eLo, eHi]
+                    var segs = [];
+                    for (var mi = 0; mi < movedBeamsM.length; mi++) {
+                        var mb = movedBeamsM[mi];
+                        if (mb.dir !== eDir) continue;
+                        if (Math.abs(mb.y - eY) > endTolM || Math.abs(mb.fixed - eFixed) > endTolM) continue;
+                        if (mb.hi <= eLo + endTolM || mb.lo >= eHi - endTolM) continue;
+                        segs.push(mb);
+                    }
+                    if (segs.length === 0) return null;
+                    // Verify union of collinear moved segments fully covers the plate edge [eLo, eHi]
+                    segs.sort(function (u, v) { return u.lo - v.lo; });
+                    var covered = eLo;
+                    for (var si = 0; si < segs.length; si++) {
+                        if (segs[si].lo <= covered + endTolM) {
+                            if (segs[si].hi > covered) covered = segs[si].hi;
+                        }
+                    }
+                    if (covered < eHi - endTolM) return null;
+                    // Shift only perpendicular to the edge (plus vertical) so axial beam slides never skew a slab into a parallelogram!
+                    return {
+                        dx: isEdgeX ? 0 : segs[0].dxM,
+                        dy: segs[0].dyM,
+                        dz: isEdgeZ ? 0 : segs[0].dzM
+                    };
+                }
+
+                model.plates.forEach(function (pl) {
+                    if (!pl || !Array.isArray(pl.nodes) || pl.nodes.length !== 4) return;
+                    var pts = pl.nodes.map(function (nid) { return model.nodeById[nid]; });
+                    if (pts.some(function (p) { return !p; })) return;
+                    var ptsM = pts.map(function (pt) { return { x: pt.x * toM, y: pt.y * toM, z: pt.z * toM }; });
+
+                    // Accumulate edge-based displacements per corner so adjacent bay corners touching only 1 endpoint never move
+                    var cornerDx = [0, 0, 0, 0], cornerDy = [0, 0, 0, 0], cornerDz = [0, 0, 0, 0];
+                    var cornerMoved = [false, false, false, false];
+                    var touched = false;
+                    var edgePairs = [[0, 1], [1, 2], [2, 3], [3, 0]];
+                    for (var ei = 0; ei < edgePairs.length; ei++) {
+                        var i1 = edgePairs[ei][0], i2 = edgePairs[ei][1];
+                        var sh = findMatchingEdgeShift(ptsM[i1], ptsM[i2]);
+                        if (!sh) continue;
+                        if (Math.abs(sh.dx) < 1e-6 && Math.abs(sh.dy) < 1e-6 && Math.abs(sh.dz) < 1e-6) continue;
+                        touched = true;
+                        [i1, i2].forEach(function (ci) {
+                            if (!cornerMoved[ci]) {
+                                cornerDx[ci] = sh.dx; cornerDy[ci] = sh.dy; cornerDz[ci] = sh.dz;
+                                cornerMoved[ci] = true;
+                            } else {
+                                if (Math.abs(sh.dx) > Math.abs(cornerDx[ci])) cornerDx[ci] = sh.dx;
+                                if (Math.abs(sh.dy) > Math.abs(cornerDy[ci])) cornerDy[ci] = sh.dy;
+                                if (Math.abs(sh.dz) > Math.abs(cornerDz[ci])) cornerDz[ci] = sh.dz;
+                            }
+                        });
+                    }
+                    if (!touched) return;
+                    var shiftedPtsM = ptsM.map(function (pm, idx) {
+                        return {
+                            x: Geometry.round(pm.x + cornerDx[idx], 4),
+                            y: Geometry.round(pm.y + cornerDy[idx], 4),
+                            z: Geometry.round(pm.z + cornerDz[idx], 4)
+                        };
+                    });
+                    // Guard against collapsed/degenerate quad
+                    var d01 = Math.hypot(shiftedPtsM[1].x - shiftedPtsM[0].x, shiftedPtsM[1].z - shiftedPtsM[0].z, shiftedPtsM[1].y - shiftedPtsM[0].y);
+                    var d12 = Math.hypot(shiftedPtsM[2].x - shiftedPtsM[1].x, shiftedPtsM[2].z - shiftedPtsM[1].z, shiftedPtsM[2].y - shiftedPtsM[1].y);
+                    if (d01 < 0.05 || d12 < 0.05) return;
+
+                    var newPlPtsU = shiftedPtsM.map(function (sp) { return { x: sp.x / toM, y: sp.y / toM, z: sp.z / toM }; });
+                    var newPlKey = (typeof PlateGenerator !== 'undefined' && PlateGenerator.plateGeomKey)
+                        ? PlateGenerator.plateGeomKey(newPlPtsU[0], newPlPtsU[1], newPlPtsU[2], newPlPtsU[3], state.project.lengthUnit)
+                        : '';
+                    if (newPlKey) unexcludePlateKey(newPlKey);
+
+                    var existCP = pl.customSlabId ? cPlates.find(function (cp) { return cp && cp.id === pl.customSlabId; }) : null;
+                    if (existCP && Array.isArray(existCP.nodesM) && existCP.nodesM.length === 4) {
+                        existCP.nodesM = shiftedPtsM;
+                    } else {
+                        if (pl.geomKey && !state.project.options.excludedPlateItems.some(function (ex) { return ex && ex.key === pl.geomKey; })) {
+                            state.project.options.excludedPlateItems.push({
+                                key: pl.geomKey,
+                                label: 'Plate #' + pl.id + ' (' + (pl.levelName || '') + ') (shifted)'
+                            });
+                        }
+                        cPlates.push({
+                            id: InputManager.uid('shfp'),
+                            label: (pl.bayId || ('Plate ' + pl.id)) + ' (Shifted)',
+                            nodesM: shiftedPtsM,
+                            thicknessMm: Number(pl.thicknessMm) || 150,
+                            meshMode: 'panel',
+                            meshSizeM: null
+                        });
+                    }
+                    platesMoved++;
+                });
+            }
 
             ensureModelGenerated();
             renderOverviewStats();
             renderRemovedMembersList();
+            renderRemovedPlatesList();
             renderCustomBeamsList();
+            renderCustomPlatesList();
             renderEntityInspector(null);
             if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
             var u = Geometry.unitShort(state.project.lengthUnit);
-            showToast('Shifted ' + moved + ' member(s) by (ΔX=' + dxU + ', ΔY=' + dyU + ', ΔZ=' + dzU + ') ' + u + '. (Ctrl+Z to undo)', 'success');
+            showToast('Shifted ' + moved + ' member(s)' + (platesMoved > 0 ? (' and ' + platesMoved + ' connected slab plate(s)') : '') + ' by (ΔX=' + dxU + ', ΔY=' + dyU + ', ΔZ=' + dzU + ') ' + u + '. (Ctrl+Z to undo)', 'success');
         }
 
-        // Feature #5: Copy & Paste selected beams and slabs to another level by distance OR base→destination node
+        // Feature #5: Copy & Paste selected columns, beams and slabs horizontally (X/Z) or to another level (Y)
         function openCopyPasteLevelModal() {
             var model = state.lastResult && state.lastResult.model;
             var grid = state.lastResult && state.lastResult.grid;
             if (!model || !grid) return;
             var allSel = ThreePreview.initialized ? ThreePreview.getSelectedItems() : [];
-            var beams = allSel.filter(function (x) { return x && x.type === 'Member' && x.kind !== 'column' && x.geomKey; });
+            var membersSel = allSel.filter(function (x) { return x && x.type === 'Member' && x.geomKey; });
+            var colsSel = membersSel.filter(function (x) { return x.kind === 'column'; });
+            var beamsSel = membersSel.filter(function (x) { return x.kind !== 'column'; });
             var plates = allSel.filter(function (x) { return x && x.type === 'Plate' && x.geomKey; });
-            if (beams.length === 0 && plates.length === 0) {
-                showToast('Select one or more beams and/or slab plates in 3D first.', 'warning');
+            if (membersSel.length === 0 && plates.length === 0) {
+                showToast('Select one or more columns, beams, and/or slab plates in 3D first.', 'warning');
                 return;
             }
             var isMM = (state.project.lengthUnit === 'MILLIMETER');
@@ -7365,9 +7793,9 @@
 
             // Detect representative source elevation
             var srcElev = 0;
-            if (beams.length > 0) {
-                var bm0 = (model.members || []).find(function (m) { return m.geomKey === beams[0].geomKey; });
-                if (bm0 && model.nodeById[bm0.n1]) srcElev = model.nodeById[bm0.n1].y;
+            if (membersSel.length > 0) {
+                var m0 = (model.members || []).find(function (m) { return m.geomKey === membersSel[0].geomKey; });
+                if (m0 && model.nodeById[m0.n1]) srcElev = model.nodeById[m0.n1].y;
             } else if (plates.length > 0) {
                 var pl0 = (model.plates || []).find(function (p) { return p.geomKey === plates[0].geomKey; });
                 if (pl0 && model.nodeById[pl0.nodes[0]]) srcElev = model.nodeById[pl0.nodes[0]].y;
@@ -7389,9 +7817,14 @@
                 }
             }
 
+            var selSummary = [];
+            if (colsSel.length > 0) selSummary.push('<strong>' + colsSel.length + ' column(s)</strong>');
+            if (beamsSel.length > 0) selSummary.push('<strong>' + beamsSel.length + ' beam(s)</strong>');
+            if (plates.length > 0) selSummary.push('<strong>' + plates.length + ' slab plate(s)</strong>');
+
             showModal(
-                'Copy / Paste Beams & Slabs to Another Level',
-                '<p style="margin:0 0 10px;font-size:12px;">Selected: <strong>' + beams.length + ' beam(s)</strong> and <strong>' + plates.length + ' slab plate(s)</strong> (reference Y = <code>' + Geometry.round(srcElev, dec) + ' ' + u + '</code>).</p>' +
+                'Copy / Paste Members & Slabs (X, Y, Z)',
+                '<p style="margin:0 0 10px;font-size:12px;">Selected: ' + selSummary.join(', ') + ' (reference Y = <code>' + Geometry.round(srcElev, dec) + ' ' + u + '</code>).</p>' +
                 '<div class="field mb-2"><label>Copy Mode</label>' +
                     '<select id="cp-mode">' +
                         '<option value="distance">By Distance (ΔX, ΔY, ΔZ) / Target Level</option>' +
@@ -7399,12 +7832,13 @@
                     '</select>' +
                 '</div>' +
                 '<div id="cp-pane-dist" class="rz-group-box">' +
-                    '<div class="field mb-2"><label>Quick Target Level (auto-fills ΔY)</label><select id="cp-target-lv">' + lvOpts + '</select></div>' +
+                    '<div class="field mb-2"><label>Quick Target Level (optional — auto-fills ΔY)</label><select id="cp-target-lv">' + lvOpts + '</select></div>' +
                     '<div class="rz-fields-row">' +
                         '<div class="field"><label>ΔX (' + u + ')</label><input type="number" step="any" id="cp-dx" value="0"></div>' +
-                        '<div class="field"><label>ΔY (' + u + ')</label><input type="number" step="any" id="cp-dy" value="' + (isMM ? 3000 : 3) + '"></div>' +
+                        '<div class="field"><label>ΔY (' + u + ')</label><input type="number" step="any" id="cp-dy" value="0"></div>' +
                         '<div class="field"><label>ΔZ (' + u + ')</label><input type="number" step="any" id="cp-dz" value="0"></div>' +
                     '</div>' +
+                    '<div style="font-size:11px;color:#64748b;margin-top:5px;">Tip: Leave ΔY = 0 to copy horizontally along X and/or Z, or pick a target level above.</div>' +
                 '</div>' +
                 '<div id="cp-pane-nodes" class="rz-group-box" style="display:none;">' +
                     '<div class="rz-fields-row">' +
@@ -7438,33 +7872,51 @@
                                 dzU = Number($('cp-dz').value) || 0;
                             }
                             if (Math.abs(dxU) < 1e-6 && Math.abs(dyU) < 1e-6 && Math.abs(dzU) < 1e-6) {
-                                showToast('Offset is zero — specify a non-zero distance or distinct nodes.', 'warning');
+                                showToast('Offset is zero — specify a non-zero distance (ΔX, ΔY, or ΔZ) or distinct nodes.', 'warning');
                                 return;
                             }
                             var dxM = dxU * toM, dyM = dyU * toM, dzM = dzU * toM;
                             if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
                             if (!Array.isArray(state.project.options.customPlates)) state.project.options.customPlates = [];
-                            push3DUndoSnapshot('Copy/paste ' + beams.length + ' beam(s), ' + plates.length + ' slab(s)');
+                            if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+                            push3DUndoSnapshot('Copy/paste ' + membersSel.length + ' member(s), ' + plates.length + ' slab(s)');
 
-                            var cBeams = 0, cPlates = 0;
-                            beams.forEach(function (it) {
+                            var existingKeys = Object.create(null);
+                            (model.members || []).forEach(function (em) { if (em && em.geomKey) existingKeys[em.geomKey] = true; });
+                            var cMembers = 0, skippedDup = 0, cPlates = 0;
+                            var isHorizCopy = (Math.abs(dyU) < 1e-5);
+                            membersSel.forEach(function (it) {
                                 var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
                                 if (!mem) return;
                                 var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
                                 if (!a || !b) return;
+                                var n1M = { x: Geometry.round(a.x * toM + dxM, 4), y: Geometry.round(a.y * toM + dyM, 4), z: Geometry.round(a.z * toM + dzM, 4) };
+                                var n2M = { x: Geometry.round(b.x * toM + dxM, 4), y: Geometry.round(b.y * toM + dyM, 4), z: Geometry.round(b.z * toM + dzM, 4) };
+                                var destKey = MemberGenerator.memberGeomKey(
+                                    { x: n1M.x / toM, y: n1M.y / toM, z: n1M.z / toM },
+                                    { x: n2M.x / toM, y: n2M.y / toM, z: n2M.z / toM },
+                                    state.project.lengthUnit
+                                );
+                                if (existingKeys[destKey]) { skippedDup++; return; }
+                                state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) { return !ex || ex.key !== destKey; });
+                                existingKeys[destKey] = true;
                                 state.project.options.customNodeBeams.push({
                                     id: InputManager.uid('cpb'),
-                                    label: (mem.gridInfo || 'Beam') + ' (Copy)',
+                                    label: (mem.gridInfo || (mem.kind === 'column' ? 'Col' : 'Beam')) + ' (Copy)',
                                     kind: mem.kind || 'main_beam',
-                                    levelId: 'custom_2node',
-                                    levelName: 'Copied (' + Geometry.round((a.y + dyU + b.y + dyU) * 0.5, dec) + ')',
+                                    levelId: isHorizCopy ? (mem.levelId || 'custom_2node') : 'custom_2node',
+                                    levelName: isHorizCopy ? (mem.levelName || '') : ('Copied (' + Geometry.round((a.y + dyU + b.y + dyU) * 0.5, dec) + ')'),
+                                    shape: (mem.kind === 'column' && mem.shape === 'circular') ? 'circular' : 'rectangular',
+                                    diaMm: (mem.kind === 'column' && mem.shape === 'circular') ? Number(mem.diaMm || mem.dimXMm || 0) : 0,
+                                    dimXMm: Number(mem.dimXMm) || 0,
+                                    dimZMm: Number(mem.dimZMm) || 0,
                                     widthMm: Number(mem.widthMm) || 0,
                                     depthMm: Number(mem.depthMm) || 0,
                                     beta: Number(mem.beta) || 0,
-                                    n1M: { x: Geometry.round(a.x * toM + dxM, 4), y: Geometry.round(a.y * toM + dyM, 4), z: Geometry.round(a.z * toM + dzM, 4) },
-                                    n2M: { x: Geometry.round(b.x * toM + dxM, 4), y: Geometry.round(b.y * toM + dyM, 4), z: Geometry.round(b.z * toM + dzM, 4) }
+                                    n1M: n1M,
+                                    n2M: n2M
                                 });
-                                cBeams++;
+                                cMembers++;
                             });
                             plates.forEach(function (it) {
                                 var pl = (model.plates || []).find(function (p) { return p.geomKey === it.geomKey; });
@@ -7494,7 +7946,8 @@
                             renderCustomPlatesList();
                             renderEntityInspector(null);
                             if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
-                            showToast('Copied ' + cBeams + ' beam(s) and ' + cPlates + ' slab(s) by (ΔX=' + Geometry.round(dxU, dec) + ', ΔY=' + Geometry.round(dyU, dec) + ', ΔZ=' + Geometry.round(dzU, dec) + ') ' + u + '. (Ctrl+Z to undo)', 'success');
+                            var dupNote = skippedDup > 0 ? (' (' + skippedDup + ' duplicate target skipped)') : '';
+                            showToast('Copied ' + cMembers + ' member(s) and ' + cPlates + ' slab(s) by (ΔX=' + Geometry.round(dxU, dec) + ', ΔY=' + Geometry.round(dyU, dec) + ', ΔZ=' + Geometry.round(dzU, dec) + ') ' + u + dupNote + '. (Ctrl+Z to undo)', cMembers + cPlates > 0 ? 'success' : 'warning');
                         }
                     }
                 ]
@@ -7528,6 +7981,168 @@
             updateNodeDeltaPreview();
         }
 
+        // Split selected beam(s) by inserting node(s) so secondary beams can be connected directly
+        function openSplitBeamNodesModal() {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) return;
+            var selBeams = ThreePreview.initialized
+                ? ThreePreview.getSelectedMembers().filter(function (x) { return x && x.kind !== 'column' && x.geomKey; })
+                : [];
+            if (selBeams.length === 0) {
+                showToast('Select one or more beams in 3D first.', 'warning');
+                return;
+            }
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var toM = isMM ? 0.001 : 1.0;
+            var dec = isMM ? 1 : 4;
+            var u = Geometry.unitShort(state.project.lengthUnit);
+            var m0 = (model.members || []).find(function (m) { return m.geomKey === selBeams[0].geomKey; });
+            var sampleLenU = m0 ? Geometry.round(m0.length, dec) : (isMM ? 5000 : 5);
+            var halfU = Geometry.round(sampleLenU * 0.5, dec);
+
+            showModal(
+                'Split / Create Node(s) in Selected Beam(s)',
+                '<p style="margin:0 0 10px;font-size:12px;">Selected: <strong>' + selBeams.length + ' beam(s)</strong>' + (m0 ? (' · Example length: <code>' + sampleLenU + ' ' + u + '</code> (N' + m0.n1 + ' → N' + m0.n2 + ')') : '') + '.</p>' +
+                '<div class="field mb-2"><label>Split Mode</label>' +
+                    '<select id="spb-mode">' +
+                        '<option value="divisions">N Equal Divisions (creates N−1 interior nodes)</option>' +
+                        '<option value="from_start">At Distance from Start Node (N1)</option>' +
+                        '<option value="from_end">At Distance from End Node (N2)</option>' +
+                        '<option value="mid">Mid-Span (1 node at L/2)</option>' +
+                    '</select>' +
+                '</div>' +
+                '<div class="rz-group-box">' +
+                    '<div class="field" id="spb-div-wrap"><label>Number of Equal Segments (N)</label><input type="number" id="spb-divisions" min="2" max="20" value="2"></div>' +
+                    '<div class="field" id="spb-dist-wrap" style="display:none;"><label>Distance (' + u + ')</label><input type="number" step="any" id="spb-distance" value="' + halfU + '"></div>' +
+                    '<div style="font-size:11px;color:#64748b;margin-top:6px;">After splitting, enable <strong>Show Node Numbers</strong> and use <strong>Pick 2 Nodes (Beam)</strong> to connect a secondary beam directly to the new node(s).</div>' +
+                '</div>',
+                [
+                    { label: 'Cancel', cls: 'btn' },
+                    {
+                        label: 'Create Node(s) & Split Beam(s)',
+                        cls: 'btn btn-primary',
+                        onClick: function () {
+                            var mode = $('spb-mode').value;
+                            var nDiv = Math.max(2, Math.min(20, parseInt($('spb-divisions').value, 10) || 2));
+                            var distU = Number($('spb-distance').value);
+                            if ((mode === 'from_start' || mode === 'from_end') && (!(distU > 0) || !isFinite(distU))) {
+                                showToast('Enter a positive split distance (' + u + ').', 'warning');
+                                return;
+                            }
+                            if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+                            if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                            push3DUndoSnapshot('Split ' + selBeams.length + ' beam(s) to create node(s)');
+
+                            var cBeams = state.project.options.customNodeBeams;
+                            var splitCount = 0, addedNodes = 0, skippedShort = 0;
+                            var minSegM = 0.05;
+                            selBeams.forEach(function (it) {
+                                var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
+                                if (!mem) return;
+                                var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+                                if (!a || !b) return;
+                                var aM = { x: a.x * toM, y: a.y * toM, z: a.z * toM };
+                                var bM = { x: b.x * toM, y: b.y * toM, z: b.z * toM };
+                                var lenM = Math.hypot(bM.x - aM.x, bM.y - aM.y, bM.z - aM.z);
+                                if (lenM < minSegM * 2) { skippedShort++; return; }
+
+                                var ts = [];
+                                if (mode === 'mid') {
+                                    ts = [0.5];
+                                } else if (mode === 'divisions') {
+                                    for (var k = 1; k < nDiv; k++) ts.push(k / nDiv);
+                                } else if (mode === 'from_start') {
+                                    var dM = distU * toM;
+                                    if (dM <= minSegM || dM >= lenM - minSegM) { skippedShort++; return; }
+                                    ts = [dM / lenM];
+                                } else if (mode === 'from_end') {
+                                    var dMe = distU * toM;
+                                    if (dMe <= minSegM || dMe >= lenM - minSegM) { skippedShort++; return; }
+                                    ts = [(lenM - dMe) / lenM];
+                                }
+                                if (ts.length === 0) return;
+
+                                var ptsM = [aM];
+                                ts.forEach(function (t) {
+                                    ptsM.push({
+                                        x: Geometry.round(aM.x + (bM.x - aM.x) * t, 4),
+                                        y: Geometry.round(aM.y + (bM.y - aM.y) * t, 4),
+                                        z: Geometry.round(aM.z + (bM.z - aM.z) * t, 4)
+                                    });
+                                });
+                                ptsM.push(bM);
+
+                                // Remove matching customNodeBeams entry if splitting an already-custom beam
+                                var matchIdx = -1;
+                                for (var ci = 0; ci < cBeams.length; ci++) {
+                                    var cb = cBeams[ci];
+                                    if (!cb || !cb.n1M || !cb.n2M) continue;
+                                    var ck = MemberGenerator.memberGeomKey(
+                                        { x: cb.n1M.x / toM, y: cb.n1M.y / toM, z: cb.n1M.z / toM },
+                                        { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
+                                        state.project.lengthUnit
+                                    );
+                                    if (ck === mem.geomKey) { matchIdx = ci; break; }
+                                }
+                                if (matchIdx >= 0) {
+                                    cBeams.splice(matchIdx, 1);
+                                } else if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                                    state.project.options.excludedMemberItems.push({
+                                        key: mem.geomKey,
+                                        label: (mem.kind || 'beam') + ' ' + (mem.gridInfo || '') + ' (split)'
+                                    });
+                                }
+
+                                for (var si = 0; si < ptsM.length - 1; si++) {
+                                    var sKey = MemberGenerator.memberGeomKey(
+                                        { x: ptsM[si].x / toM, y: ptsM[si].y / toM, z: ptsM[si].z / toM },
+                                        { x: ptsM[si + 1].x / toM, y: ptsM[si + 1].y / toM, z: ptsM[si + 1].z / toM },
+                                        state.project.lengthUnit
+                                    );
+                                    state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) { return !ex || ex.key !== sKey; });
+                                    cBeams.push({
+                                        id: InputManager.uid('spb'),
+                                        label: (mem.gridInfo || 'Beam') + ' [S' + (si + 1) + ']',
+                                        kind: mem.kind || 'main_beam',
+                                        levelId: mem.levelId || 'custom_2node',
+                                        levelName: mem.levelName || '',
+                                        widthMm: Number(mem.widthMm) || 0,
+                                        depthMm: Number(mem.depthMm) || 0,
+                                        beta: Number(mem.beta) || 0,
+                                        n1M: { x: Geometry.round(ptsM[si].x, 4), y: Geometry.round(ptsM[si].y, 4), z: Geometry.round(ptsM[si].z, 4) },
+                                        n2M: { x: Geometry.round(ptsM[si + 1].x, 4), y: Geometry.round(ptsM[si + 1].y, 4), z: Geometry.round(ptsM[si + 1].z, 4) }
+                                    });
+                                }
+                                splitCount++;
+                                addedNodes += ts.length;
+                            });
+
+                            if (splitCount === 0) {
+                                showToast('No beams could be split — check that distance is strictly inside each beam span.', 'warning');
+                                return;
+                            }
+                            ensureModelGenerated();
+                            renderOverviewStats();
+                            renderRemovedMembersList();
+                            renderCustomBeamsList();
+                            renderEntityInspector(null);
+                            if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+                            showToast('Split ' + splitCount + ' beam(s) and created ' + addedNodes + ' new node(s)' + (skippedShort > 0 ? (' (' + skippedShort + ' skipped)') : '') + '. (Ctrl+Z to undo)', 'success');
+                        }
+                    }
+                ]
+            );
+
+            function syncSpbMode() {
+                var m = $('spb-mode').value;
+                $('spb-div-wrap').style.display = (m === 'divisions') ? '' : 'none';
+                $('spb-dist-wrap').style.display = (m === 'from_start' || m === 'from_end') ? '' : 'none';
+            }
+            $('spb-mode').onchange = syncSpbMode;
+            syncSpbMode();
+        }
+
+        if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').onclick = openSplitBeamNodesModal;
         if ($('btn-merge-beams')) $('btn-merge-beams').onclick = mergeSelectedMainBeams;
         if ($('btn-shift-entities')) $('btn-shift-entities').onclick = shiftSelectedEntities;
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').onclick = openCopyPasteLevelModal;
@@ -7802,7 +8417,9 @@
             ['vis-columns', 'columns'], ['vis-main-beams', 'main_beams'], ['vis-sec-beams', 'sec_beams'],
             ['vis-add-beams', 'add_beams'], ['vis-slabs', 'slabs'], ['vis-supports', 'supports'],
             ['vis-grid', 'grid'], ['vis-levels', 'levels'], ['vis-axes', 'axes'], ['vis-wind', 'wind'],
-            ['vis-node-labels', 'nodeLabels'], ['vis-member-labels', 'memberLabels'], ['vis-grid-labels', 'gridLabels']
+            ['vis-node-labels', 'nodeLabels'], ['vis-col-labels', 'colLabels'],
+            ['vis-beam-labels', 'beamLabels'], ['vis-plate-labels', 'plateLabels'],
+            ['vis-member-labels', 'memberLabels'], ['vis-grid-labels', 'gridLabels']
         ].forEach(function (pair) {
             var el = $(pair[0]);
             if (!el) return;

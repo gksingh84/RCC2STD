@@ -184,6 +184,9 @@
                         var ydMm = roundN(Number(ydM[1]) * lenM * 1000, 1);
                         var zdMm = roundN(Number(zdM[1]) * lenM * 1000, 1);
                         ids.forEach(function (id) { memberProps[id] = { ydMm: ydMm, zdMm: zdMm }; });
+                    } else if (ydM && !zdM) {
+                        var dMm = roundN(Number(ydM[1]) * lenM * 1000, 1);
+                        ids.forEach(function (id) { memberProps[id] = { ydMm: dMm, zdMm: dMm, shape: 'circular', diaMm: dMm }; });
                     } else {
                         warnings.push('Skipped non-rectangular PRIS section: ' + line.slice(0, 60));
                     }

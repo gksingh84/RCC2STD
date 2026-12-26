@@ -109,6 +109,9 @@
                 if (project.options.genSecBeams && project.options.beamArrangement &&
                     project.options.beamArrangement !== 'main_only' && project.options.beamArrangement !== 'all_main_no_sec' &&
                     Number(project.options.secondaryCountPerBay) > 0) {
+                    if (cat === 'tie') {
+                        return;
+                    }
                     if (cat === 'plinth' && !project.options.includePlinthSecondaryBeams) {
                         return;
                     }

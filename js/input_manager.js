@@ -120,6 +120,7 @@
                 mergedBeamItems: [],
                 memberBetaOverrides: [],
                 memberSizeOverrides: [],
+                memberKindOverrides: [],
                 plateThicknessOverrides: [],
                 baySecDirOverrides: {},
                 baySecOverrides: {},
@@ -441,6 +442,9 @@
         }
         if (!Array.isArray(merged.options.memberSizeOverrides)) {
             merged.options.memberSizeOverrides = [];
+        }
+        if (!Array.isArray(merged.options.memberKindOverrides)) {
+            merged.options.memberKindOverrides = [];
         }
         if (!Array.isArray(merged.options.plateThicknessOverrides)) {
             merged.options.plateThicknessOverrides = [];

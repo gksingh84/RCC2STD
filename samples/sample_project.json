@@ -193,6 +193,7 @@
     "mergedBeamItems": [],
     "memberBetaOverrides": [],
     "memberSizeOverrides": [],
+    "memberKindOverrides": [],
     "plateThicknessOverrides": [],
     "baySecDirOverrides": {},
     "baySecOverrides": {},

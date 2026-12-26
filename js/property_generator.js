@@ -79,19 +79,23 @@
 
         for (var i = 0; i < members.length; i++) {
             var m = members[i];
-            var ydMm = (m.kind === 'column') ? Number(m.dimXMm) : Number(m.depthMm);
-            var zdMm = (m.kind === 'column') ? Number(m.dimZMm) : Number(m.widthMm);
-            if (!(ydMm > 0) || !(zdMm > 0)) {
+            var isCirc = (m.kind === 'column' && m.shape === 'circular');
+            var diaMm = isCirc ? Number(m.diaMm || m.dimXMm || 0) : 0;
+            var ydMm = isCirc ? diaMm : ((m.kind === 'column') ? Number(m.dimXMm) : Number(m.depthMm));
+            var zdMm = isCirc ? diaMm : ((m.kind === 'column') ? Number(m.dimZMm) : Number(m.widthMm));
+            if (isCirc ? !(diaMm > 0) : (!(ydMm > 0) || !(zdMm > 0))) {
                 unassignedMembers.push(m.id);
                 continue;
             }
             var yd = Geometry.mmToModelUnit(ydMm, unit);
-            var zd = Geometry.mmToModelUnit(zdMm, unit);
-            var gKey = m.kind + '|' + ydMm + '|' + zdMm;
+            var zd = isCirc ? 0 : Geometry.mmToModelUnit(zdMm, unit);
+            var gKey = isCirc ? (m.kind + '|circle|' + diaMm) : (m.kind + '|' + ydMm + '|' + zdMm);
             if (!memberGroupsMap[gKey]) {
                 memberGroupsMap[gKey] = {
                     key: gKey,
                     kind: m.kind,
+                    isCircular: isCirc,
+                    diaMm: diaMm,
                     ydMm: ydMm,
                     zdMm: zdMm,
                     yd: yd,

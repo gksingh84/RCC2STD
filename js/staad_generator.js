@@ -46,10 +46,33 @@
             plates = plateRes.plates;
             plateStartId = plateRes.startPlateId !== undefined ? plateRes.startPlateId : null;
 
-            // Break/split horizontal slab plates & supporting beams wherever a secondary beam crosses them
+            // Break/split horizontal slab plates & supporting beams wherever beams intersect
             if (typeof PlateGenerator.splitSlabsAtSecondaryBeams === 'function') {
                 var splitRes = PlateGenerator.splitSlabsAtSecondaryBeams(members, plates, nodeRegistry, grid, project, Math.max(nextMemberId, (plateStartId || 1) + plates.length));
                 if (splitRes && splitRes.nextId > nextMemberId) nextMemberId = splitRes.nextId;
+            }
+
+            // Re-apply excludedMemberItems AFTER splitting so removing any split beam segment actually removes it!
+            // Skip merged-beam replacements and 'merged' exclusions so Merge Selected Beams can NEVER delete a merged beam.
+            if (Array.isArray(opt.excludedMemberItems) && opt.excludedMemberItems.length > 0) {
+                var postExclKeys = Object.create(null);
+                opt.excludedMemberItems.forEach(function (it) {
+                    if (!it || !it.key) return;
+                    if (it.reason === 'merged' || /\(merged\)\s*$/i.test(String(it.label || ''))) return;
+                    postExclKeys[it.key] = true;
+                });
+                members = members.filter(function (m) {
+                    if (!m) return false;
+                    if (m.fromMerge) return true;
+                    return !postExclKeys[m.geomKey];
+                });
+            }
+
+            // Re-apply excludedPlateItems AFTER splitting so removing any split slab plate actually removes it!
+            if (Array.isArray(opt.excludedPlateItems) && opt.excludedPlateItems.length > 0) {
+                var postExclPlateKeys = Object.create(null);
+                opt.excludedPlateItems.forEach(function (it) { if (it && it.key) postExclPlateKeys[it.key] = true; });
+                plates = plates.filter(function (p) { return p && !postExclPlateKeys[p.geomKey]; });
             }
 
             // If members were removed or column heights overridden, clear dangling supports & orphan nodes
@@ -611,12 +634,16 @@
             };
             model.properties.memberGroups.forEach(function (grp) {
                 var label = kindLabels[grp.kind] || grp.kind;
-                var desc = grp.kind === 'column'
-                    ? (label + ' (' + grp.ydMm + 'x' + grp.zdMm + ' mm: YD=DimX, ZD=DimZ)')
-                    : (label + ' (W=' + grp.zdMm + ' x D=' + grp.ydMm + ' mm: YD=Depth, ZD=Width)');
+                var desc = grp.isCircular
+                    ? (label + ' Circular (Dia=' + grp.diaMm + ' mm: YD=Diameter)')
+                    : (grp.kind === 'column'
+                        ? (label + ' (' + grp.ydMm + 'x' + grp.zdMm + ' mm: YD=DimX, ZD=DimZ)')
+                        : (label + ' (W=' + grp.zdMm + ' x D=' + grp.ydMm + ' mm: YD=Depth, ZD=Width)'));
                 lines.push('* ' + desc);
                 var tokens = PropertyGenerator.compressRanges(grp.memberIds);
-                var suffix = 'PRIS YD ' + Geometry.fmtCoord(grp.yd, unit) + ' ZD ' + Geometry.fmtCoord(grp.zd, unit);
+                var suffix = grp.isCircular
+                    ? ('PRIS YD ' + Geometry.fmtCoord(grp.yd, unit))
+                    : ('PRIS YD ' + Geometry.fmtCoord(grp.yd, unit) + ' ZD ' + Geometry.fmtCoord(grp.zd, unit));
                 var wrapped = PropertyGenerator.wrapStaadList('', tokens, suffix, 72);
                 wrapped.forEach(function (wl) { lines.push(wl); });
             });

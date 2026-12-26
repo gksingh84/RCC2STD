@@ -923,7 +923,7 @@
                             <div class="table-wrap">
                                 <table class="data-table" id="col-overrides-table">
                                     <thead>
-                                        <tr><th>Grid Location (e.g. X1-Z1 or X1-Z*)</th><th>Level (optional)</th><th>Dim X (mm)</th><th>Dim Z (mm)</th><th>BETA (°)</th><th style="width:70px;">Action</th></tr>
+                                        <tr><th>Grid Location (e.g. X1-Z1 or X1-Z*)</th><th>Level (optional)</th><th style="width:100px;">Shape</th><th>Dim X / Dia (mm)</th><th>Dim Z (mm)</th><th>BETA (°)</th><th style="width:70px;">Action</th></tr>
                                     </thead>
                                     <tbody></tbody>
                                 </table>
@@ -2132,9 +2132,12 @@
                         <div>
                             <h4>Annotations</h4>
                             <label class="checkbox-row"><input type="checkbox" id="vis-node-labels"><span>Show Node Numbers</span></label>
-                            <label class="checkbox-row"><input type="checkbox" id="vis-member-labels"><span>Show Member Numbers</span></label>
+                            <label class="checkbox-row"><input type="checkbox" id="vis-col-labels"><span>Show Column Numbers</span></label>
+                            <label class="checkbox-row"><input type="checkbox" id="vis-beam-labels"><span>Show Beam Numbers</span></label>
+                            <label class="checkbox-row"><input type="checkbox" id="vis-plate-labels"><span>Show Plate Numbers</span></label>
+                            <label class="checkbox-row"><input type="checkbox" id="vis-member-labels"><span>Show All Member Numbers</span></label>
                             <label class="checkbox-row"><input type="checkbox" id="vis-grid-labels" checked><span>Show Grid Labels</span></label>
-                            <span class="hint">Labels auto-cap on very dense models to preserve responsiveness.</span>
+                            <span class="hint">Displays all visible labels in the current view.</span>
                         </div>
 
                         <div id="clip-view-panel" style="border-top:1px solid var(--border);padding-top:8px;">
@@ -2219,6 +2222,7 @@
                             <button class="btn btn-sm btn-primary" id="btn-add-zone-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Add Beams / Slab Between Selected Cols</button>
                             <button class="btn btn-sm" id="btn-flip-sec-dir" disabled style="width:100%;margin-bottom:5px;">⇄ Flip Sec. Beam X ↔ Z (+ Slab)</button>
                             <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;margin-bottom:5px;">+ Add Sec. Beam Between Beams...</button>
+                            <button class="btn btn-sm" id="btn-split-beam-nodes" disabled style="width:100%;margin-bottom:5px;" title="Insert node(s) along selected beam(s) so secondary beams can be connected">⊕ Split / Add Node(s) in Beam...</button>
                             <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;margin-bottom:5px;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
                             <button class="btn btn-sm" id="btn-copy-paste-level" disabled style="width:100%;margin-bottom:6px;" title="Copy &amp; paste selected beams/slabs to another level by distance or base/destination node">⧉ Copy / Paste to Level...</button>
                             <div style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px;margin-bottom:6px;">

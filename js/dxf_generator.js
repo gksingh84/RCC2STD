@@ -122,14 +122,18 @@
             colMap[k] = true;
             var dxMm = Number(m.dimXMm) || Number(project.column && project.column.dimX) || 400;
             var dzMm = Number(m.dimZMm) || Number(project.column && project.column.dimZ) || 400;
+            var cShape = (m.shape === 'circular') ? 'circular' : 'rectangular';
+            var cDiaMm = (cShape === 'circular') ? (Number(m.diaMm || dxMm) || 400) : 0;
             cols.push({
                 id: m.id,
                 x: xm * mToDraw,
                 z: zm * mToDraw,
-                dimXMm: dxMm,
-                dimZMm: dzMm,
-                wDraw: dxMm * mmToDraw,
-                dDraw: dzMm * mmToDraw,
+                shape: cShape,
+                diaMm: cDiaMm,
+                dimXMm: cShape === 'circular' ? cDiaMm : dxMm,
+                dimZMm: cShape === 'circular' ? cDiaMm : dzMm,
+                wDraw: (cShape === 'circular' ? cDiaMm : dxMm) * mmToDraw,
+                dDraw: (cShape === 'circular' ? cDiaMm : dzMm) * mmToDraw,
                 beta: Number(m.beta) || 0,
                 label: (m.gridInfo ? m.gridInfo : ('C' + m.id))
             });
@@ -476,18 +480,29 @@
                 });
             }
 
-            // 6. Columns (true size + BETA + X hatch + label)
+            // 6. Columns (true size + BETA + X hatch + label; circular uses CIRCLE)
             pl.cols.forEach(function (c) {
-                var pts = columnRectCorners({ x: c.x + ox, z: c.z, wDraw: c.wDraw, dDraw: c.dDraw, beta: c.beta }, toPlanY);
-                for (var ci = 0; ci < 4; ci++) {
-                    var p1 = pts[ci], p2 = pts[(ci + 1) % 4];
-                    addLine('COLUMNS', p1.x, p1.y, p2.x, p2.y);
-                }
-                // Cross-hatch inside column
-                addLine('COLUMNS', pts[0].x, pts[0].y, pts[2].x, pts[2].y);
-                addLine('COLUMNS', pts[1].x, pts[1].y, pts[3].x, pts[3].y);
-                if (showColLabels) {
-                    addText('COLUMNS', c.x + ox + c.wDraw * 0.5 + 0.16 * s, toPlanY(c.z) + c.dDraw * 0.5 + 0.16 * s, txtSm * 0.82, c.dimXMm + 'x' + c.dimZMm, 0, false);
+                if (c.shape === 'circular') {
+                    var cr = c.wDraw * 0.5;
+                    var ccx = c.x + ox, ccy = toPlanY(c.z);
+                    addCircle('COLUMNS', ccx, ccy, cr);
+                    addLine('COLUMNS', ccx - cr, ccy, ccx + cr, ccy);
+                    addLine('COLUMNS', ccx, ccy - cr, ccx, ccy + cr);
+                    if (showColLabels) {
+                        addText('COLUMNS', ccx + cr + 0.16 * s, ccy + cr + 0.16 * s, txtSm * 0.82, 'DIA ' + Math.round(c.diaMm), 0, false);
+                    }
+                } else {
+                    var pts = columnRectCorners({ x: c.x + ox, z: c.z, wDraw: c.wDraw, dDraw: c.dDraw, beta: c.beta }, toPlanY);
+                    for (var ci = 0; ci < 4; ci++) {
+                        var p1 = pts[ci], p2 = pts[(ci + 1) % 4];
+                        addLine('COLUMNS', p1.x, p1.y, p2.x, p2.y);
+                    }
+                    // Cross-hatch inside column
+                    addLine('COLUMNS', pts[0].x, pts[0].y, pts[2].x, pts[2].y);
+                    addLine('COLUMNS', pts[1].x, pts[1].y, pts[3].x, pts[3].y);
+                    if (showColLabels) {
+                        addText('COLUMNS', c.x + ox + c.wDraw * 0.5 + 0.16 * s, toPlanY(c.z) + c.dDraw * 0.5 + 0.16 * s, txtSm * 0.82, c.dimXMm + 'x' + c.dimZMm, 0, false);
+                    }
                 }
             });
 
@@ -638,11 +653,19 @@
         }
         // Columns
         pl.cols.forEach(function (c) {
-            var pts = columnRectCorners(c, function (z) { return z; });
-            var ptStr = pts.map(function (p) { return fmtN(p.x, 1) + ',' + fmtN(p.y, 1); }).join(' ');
-            parts.push('<polygon points="' + ptStr + '" fill="#0284c7" stroke="#0c4a6e" stroke-width="' + fmtN(sw * 1.1, 2) + '"/>');
-            if (showColLabels) {
-                parts.push('<text x="' + fmtN(c.x + c.wDraw * 0.65, 1) + '" y="' + fmtN(c.z - c.dDraw * 0.55, 1) + '" font-size="' + fmtN(fs * 0.7, 1) + '" font-weight="600" fill="#0c4a6e">' + c.dimXMm + '×' + c.dimZMm + '</text>');
+            if (c.shape === 'circular') {
+                var cr = c.wDraw * 0.5;
+                parts.push('<circle cx="' + fmtN(c.x, 1) + '" cy="' + fmtN(c.z, 1) + '" r="' + fmtN(cr, 1) + '" fill="#0284c7" stroke="#0c4a6e" stroke-width="' + fmtN(sw * 1.1, 2) + '"/>');
+                if (showColLabels) {
+                    parts.push('<text x="' + fmtN(c.x + cr + 0.12 * s, 1) + '" y="' + fmtN(c.z - cr, 1) + '" font-size="' + fmtN(fs * 0.7, 1) + '" font-weight="600" fill="#0c4a6e">Ø' + Math.round(c.diaMm) + '</text>');
+                }
+            } else {
+                var pts = columnRectCorners(c, function (z) { return z; });
+                var ptStr = pts.map(function (p) { return fmtN(p.x, 1) + ',' + fmtN(p.y, 1); }).join(' ');
+                parts.push('<polygon points="' + ptStr + '" fill="#0284c7" stroke="#0c4a6e" stroke-width="' + fmtN(sw * 1.1, 2) + '"/>');
+                if (showColLabels) {
+                    parts.push('<text x="' + fmtN(c.x + c.wDraw * 0.65, 1) + '" y="' + fmtN(c.z - c.dDraw * 0.55, 1) + '" font-size="' + fmtN(fs * 0.7, 1) + '" font-weight="600" fill="#0c4a6e">' + c.dimXMm + '×' + c.dimZMm + '</text>');
+                }
             }
         });
         // Title

@@ -358,12 +358,14 @@
         return { plates: plates, enabled: true, startPlateId: actualStartPlateId };
     };
 
-    // Split horizontal axis-aligned rectangular slab plates & supporting beams wherever a
-    // horizontal secondary beam crosses them (covers non-grid/additional/raised/merged/custom bays).
+    // Split horizontal axis-aligned rectangular slab plates & ALL supporting main/additional beams
+    // wherever a secondary beam connects to or intersects a main beam (T-junctions, full crossings,
+    // inclined/diagonal beams, custom/manual beams, and Frame-Only models with zero plates).
     PlateGenerator.splitSlabsAtSecondaryBeams = function (members, plates, nodeRegistry, grid, project, startNextId) {
-        if (!Array.isArray(members) || !Array.isArray(plates) || plates.length === 0) {
+        if (!Array.isArray(members)) {
             return { splitPlateCount: 0, splitBeamCount: 0, nextId: startNextId };
         }
+        if (!Array.isArray(plates)) plates = [];
         var opt = (project && project.options) || {};
         var isMM = (grid.unit === 'MILLIMETER');
         var tol = isMM ? 5.0 : 0.005;
@@ -374,17 +376,20 @@
             if (it && it.key) excludedPlateKeys[it.key] = true;
         });
 
-        var secBeams = members.filter(function (m) {
+        // Include ALL secondary beams (horizontal axis-aligned + diagonal/inclined) for beam intersections
+        var allSecBeams = members.filter(function (m) {
             if (!m || m.kind !== 'secondary_beam') return false;
+            var a = nodeRegistry.getById(m.n1), b = nodeRegistry.getById(m.n2);
+            if (!a || !b) return false;
+            return Geometry.dist3D(a, b) > tol;
+        });
+        var secBeams = allSecBeams.filter(function (m) {
             var a = nodeRegistry.getById(m.n1), b = nodeRegistry.getById(m.n2);
             if (!a || !b) return false;
             if (Math.abs(a.y - b.y) > tol) return false;
             return (Math.abs(a.z - b.z) <= tol && Math.abs(a.x - b.x) > tol) ||
                    (Math.abs(a.x - b.x) <= tol && Math.abs(a.z - b.z) > tol);
         });
-        if (secBeams.length === 0) {
-            return { splitPlateCount: 0, splitBeamCount: 0, nextId: startNextId };
-        }
 
         // Single global ID counter strictly above all existing member & plate IDs (STAAD shares 1 namespace)
         var maxId = Math.max(0, (parseInt(startNextId, 10) || 1) - 1);
@@ -446,7 +451,7 @@
         var splitPlateCount = 0;
 
         // 1. Iteratively split every horizontal rectangular plate crossed by a secondary beam
-        var changed = true;
+        var changed = (secBeams.length > 0 && plates.length > 0);
         var guard = 0;
         while (changed && guard < 20) {
             changed = false;
@@ -614,6 +619,155 @@
             }
             members.length = 0;
             for (var nmi = 0; nmi < nextMembers.length; nmi++) members.push(nextMembers[nmi]);
+        }
+
+        // 3. Universal 3D Beam-to-Beam intersection check (Main ↔ Main, Main/Additional ↔ Secondary):
+        //    Handles full X-crossings, T-junctions, diagonal/skewed beams, custom 2-node beams,
+        //    manual beams, spanning Plinth beams, and Frame-Only models (no plates).
+        //    Guarantees a single shared node at every intersection.
+        function closestParams3D(p1, p2, q1, q2) {
+            var d1x = p2.x - p1.x, d1y = p2.y - p1.y, d1z = p2.z - p1.z;
+            var d2x = q2.x - q1.x, d2y = q2.y - q1.y, d2z = q2.z - q1.z;
+            var rx = p1.x - q1.x, ry = p1.y - q1.y, rz = p1.z - q1.z;
+            var a = d1x * d1x + d1y * d1y + d1z * d1z;
+            var e = d2x * d2x + d2y * d2y + d2z * d2z;
+            var f = d2x * rx + d2y * ry + d2z * rz;
+            if (a <= tol * tol || e <= tol * tol) return null;
+            var c = d1x * rx + d1y * ry + d1z * rz;
+            var b = d1x * d2x + d1y * d2y + d1z * d2z;
+            var denom = a * e - b * b;
+            // Nearly parallel/collinear segments: skip crossing test (endpoint tests handle touching ends)
+            if (Math.abs(denom) <= 1e-8 * a * e) return null;
+            var s = (b * f - c * e) / denom;
+            var t = (b * s + f) / e;
+            if (s < -1e-4 || s > 1.0001 || t < -1e-4 || t > 1.0001) return null;
+            s = Math.max(0, Math.min(1, s));
+            t = Math.max(0, Math.min(1, t));
+            var c1x = p1.x + d1x * s, c1y = p1.y + d1y * s, c1z = p1.z + d1z * s;
+            var c2x = q1.x + d2x * t, c2y = q1.y + d2y * t, c2z = q1.z + d2z * t;
+            var dist = Math.sqrt((c1x - c2x) * (c1x - c2x) + (c1y - c2y) * (c1y - c2y) + (c1z - c2z) * (c1z - c2z));
+            if (dist > tol) return null;
+            return {
+                s: s, t: t,
+                x: Geometry.round((c1x + c2x) * 0.5, dec),
+                y: Geometry.round((c1y + c2y) * 0.5, dec),
+                z: Geometry.round((c1z + c2z) * 0.5, dec)
+            };
+        }
+
+        function pointParamOnSeg(pt, p1, p2) {
+            var dx = p2.x - p1.x, dy = p2.y - p1.y, dz = p2.z - p1.z;
+            var lenSq = dx * dx + dy * dy + dz * dz;
+            if (lenSq <= tol * tol) return null;
+            var len = Math.sqrt(lenSq);
+            var t = ((pt.x - p1.x) * dx + (pt.y - p1.y) * dy + (pt.z - p1.z) * dz) / lenSq;
+            if (t * len <= tol || (1 - t) * len <= tol) return null;
+            var px = p1.x + dx * t, py = p1.y + dy * t, pz = p1.z + dz * t;
+            var d = Math.sqrt((pt.x - px) * (pt.x - px) + (pt.y - py) * (pt.y - py) + (pt.z - pz) * (pt.z - pz));
+            return (d <= tol) ? t : null;
+        }
+
+        var splitTsByIdx = Object.create(null);
+        function addSplitT(idx, t, exactNode) {
+            if (!splitTsByIdx[idx]) splitTsByIdx[idx] = [];
+            if (!splitTsByIdx[idx].some(function (u) { return Math.abs(u.t - t) <= 1e-4; })) {
+                splitTsByIdx[idx].push({ t: t, node: exactNode || null });
+            }
+        }
+
+        for (var sIdx = 0; sIdx < members.length; sIdx++) {
+            var sbm = members[sIdx];
+            if (!sbm || sbm.kind === 'column') continue;
+            var sa = nodeRegistry.getById(sbm.n1), sb = nodeRegistry.getById(sbm.n2);
+            if (!sa || !sb) continue;
+            var sLen = Geometry.dist3D(sa, sb);
+            if (sLen <= tol) continue;
+
+            for (var mIdx = sIdx + 1; mIdx < members.length; mIdx++) {
+                var mbm = members[mIdx];
+                if (!mbm || mbm.kind === 'column') continue;
+                // Cover Main/Additional <-> Main/Additional AND Secondary <-> Main/Additional
+                if (sbm.kind === 'secondary_beam' && mbm.kind === 'secondary_beam') continue;
+                // Skip if they already share a node (already connected!)
+                if (mbm.n1 === sbm.n1 || mbm.n1 === sbm.n2 || mbm.n2 === sbm.n1 || mbm.n2 === sbm.n2) continue;
+                var ma2 = nodeRegistry.getById(mbm.n1), mb2 = nodeRegistry.getById(mbm.n2);
+                if (!ma2 || !mb2) continue;
+                var mLen = Geometry.dist3D(ma2, mb2);
+                if (mLen <= tol) continue;
+
+                // Fast bounding-box reject
+                if (Math.max(sa.x, sb.x) < Math.min(ma2.x, mb2.x) - tol || Math.min(sa.x, sb.x) > Math.max(ma2.x, mb2.x) + tol ||
+                    Math.max(sa.y, sb.y) < Math.min(ma2.y, mb2.y) - tol || Math.min(sa.y, sb.y) > Math.max(ma2.y, mb2.y) + tol ||
+                    Math.max(sa.z, sb.z) < Math.min(ma2.z, mb2.z) - tol || Math.min(sa.z, sb.z) > Math.max(ma2.z, mb2.z) + tol) {
+                    continue;
+                }
+
+                // A. Check secondary beam endpoints touching main beam interior (T-junction — reuse exact node!)
+                var tSa = pointParamOnSeg(sa, ma2, mb2);
+                if (tSa !== null) addSplitT(mIdx, tSa, sa);
+                var tSb = pointParamOnSeg(sb, ma2, mb2);
+                if (tSb !== null) addSplitT(mIdx, tSb, sb);
+
+                // B. Check main beam endpoints touching secondary beam interior (reuse exact node!)
+                var tMa = pointParamOnSeg(ma2, sa, sb);
+                if (tMa !== null) addSplitT(sIdx, tMa, ma2);
+                var tMb = pointParamOnSeg(mb2, sa, sb);
+                if (tMb !== null) addSplitT(sIdx, tMb, mb2);
+
+                // C. Check general interior X-crossing between secondary beam and main beam (single shared node!)
+                if (tSa === null && tSb === null && tMa === null && tMb === null) {
+                    var hit = closestParams3D(sa, sb, ma2, mb2);
+                    if (hit) {
+                        var sOff = hit.s * sLen;
+                        var mOff = hit.t * mLen;
+                        var hitNode = nodeRegistry.getOrCreate(hit.x, hit.y, hit.z, { kind: 'secondary', levelId: mbm.levelId, levelName: mbm.levelName });
+                        if (sOff > tol && sOff < sLen - tol) addSplitT(sIdx, hit.s, hitNode);
+                        if (mOff > tol && mOff < mLen - tol) addSplitT(mIdx, hit.t, hitNode);
+                    }
+                }
+            }
+        }
+
+        var idxKeys = Object.keys(splitTsByIdx);
+        if (idxKeys.length > 0) {
+            var rebuilt = [];
+            for (var ri = 0; ri < members.length; ri++) {
+                var rm = members[ri];
+                var ts = splitTsByIdx[ri];
+                if (!ts || ts.length === 0) { rebuilt.push(rm); continue; }
+                var ra = nodeRegistry.getById(rm.n1), rb = nodeRegistry.getById(rm.n2);
+                if (!ra || !rb) { rebuilt.push(rm); continue; }
+                ts.sort(function (u, v) { return u.t - v.t; });
+                var segNodes = [ra];
+                for (var ti = 0; ti < ts.length; ti++) {
+                    var entry = ts[ti];
+                    if (entry.node) {
+                        segNodes.push(entry.node);
+                    } else {
+                        var ix = Geometry.round(ra.x + (rb.x - ra.x) * entry.t, dec);
+                        var iy = Geometry.round(ra.y + (rb.y - ra.y) * entry.t, dec);
+                        var iz = Geometry.round(ra.z + (rb.z - ra.z) * entry.t, dec);
+                        segNodes.push(nodeRegistry.getOrCreate(ix, iy, iz, { kind: 'secondary', levelId: rm.levelId, levelName: rm.levelName }));
+                    }
+                }
+                segNodes.push(rb);
+                var emittedAny = false;
+                for (var ki = 0; ki < segNodes.length - 1; ki++) {
+                    var sn1 = segNodes[ki], sn2 = segNodes[ki + 1];
+                    if (sn1.id === sn2.id) continue;
+                    rebuilt.push(Object.assign({}, rm, {
+                        id: !emittedAny ? rm.id : nextId++,
+                        n1: sn1.id,
+                        n2: sn2.id,
+                        geomKey: MemberGenerator.memberGeomKey(sn1, sn2, grid.unit),
+                        length: Geometry.round(Geometry.dist3D(sn1, sn2), 4)
+                    }));
+                    emittedAny = true;
+                }
+                if (emittedAny) splitBeamCount++;
+            }
+            members.length = 0;
+            for (var rj = 0; rj < rebuilt.length; rj++) members.push(rebuilt[rj]);
         }
 
         return { splitPlateCount: splitPlateCount, splitBeamCount: splitBeamCount, nextId: nextId };
