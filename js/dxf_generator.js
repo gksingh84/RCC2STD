@@ -170,7 +170,7 @@
             else mainBeams.push(item);
         });
 
-        // Deduplicate collinear touching beam labels by merging contiguous segments of identical size
+        // Deduplicate collinear touching beam labels — NEVER merge across a column so labels stay centered in clear bay space!
         function mergeLinesForLabels(list) {
             var groups = [];
             list.forEach(function (b) {
@@ -178,11 +178,20 @@
                 var fixed = b.isHoriz ? b.z1 : b.x1;
                 var lo = b.isHoriz ? Math.min(b.x1, b.x2) : Math.min(b.z1, b.z2);
                 var hi = b.isHoriz ? Math.max(b.x1, b.x2) : Math.max(b.z1, b.z2);
+                var mid = (lo + hi) * 0.5;
                 var grp = groups.find(function (g) {
-                    return g.isHoriz === b.isHoriz && g.isVert === b.isVert &&
-                           Math.abs(g.fixed - fixed) < 0.02 * scale &&
-                           g.widthMm === b.widthMm && g.depthMm === b.depthMm &&
-                           Math.max(g.lo, lo) <= Math.min(g.hi, hi) + 0.05 * scale;
+                    if (g.isHoriz !== b.isHoriz || g.isVert !== b.isVert) return false;
+                    if (Math.abs(g.fixed - fixed) >= 0.02 * scale) return false;
+                    if (g.widthMm !== b.widthMm || g.depthMm !== b.depthMm) return false;
+                    if (Math.max(g.lo, lo) > Math.min(g.hi, hi) + 0.05 * scale) return false;
+                    // Do not merge label span across an interior column sitting on the junction
+                    var jCoord = (lo >= g.hi - 0.05 * scale) ? g.hi : g.lo;
+                    var hasColAtJunc = cols.some(function (c) {
+                        return b.isHoriz
+                            ? (Math.abs(c.z - fixed) < 0.05 * scale && Math.abs(c.x - jCoord) < 0.05 * scale)
+                            : (Math.abs(c.x - fixed) < 0.05 * scale && Math.abs(c.z - jCoord) < 0.05 * scale);
+                    });
+                    return !hasColAtJunc;
                 });
                 if (grp) {
                     grp.lo = Math.min(grp.lo, lo);
@@ -293,7 +302,8 @@
         });
     }
 
-    // Generate AutoCAD R12 (AC1009) ASCII DXF for 1 or multiple levels laid out side-by-side
+    // Generate AutoCAD R12 (AC1009) ASCII DXF using layers, linetypes, text styles & dim styles
+    // matched to PE-DG-434-673-C035_R0_(Floor_Beams).dwg template (mm / 1:100 standard).
     DxfGenerator.generateDxf = function (plans, opts) {
         var o = opts || {};
         var list = Array.isArray(plans) ? plans : [plans];
@@ -306,14 +316,19 @@
         var showSlabs = (o.showSlabs !== false);
         var showColLabels = (o.showColLabels !== false);
 
-        var padGrid = 1.6 * s;
+        var padGrid = 2.0 * s;
+        // Exact template grid bubble radius (420mm) and text heights at 1:100 mm
         var bubbleR = 0.42 * s;
-        var dimOff1 = 1.1 * s;   // grid spacing chain
-        var dimOff2 = 2.0 * s;   // overall dimension line
-        var txtH = 0.24 * s;
-        var txtSm = 0.19 * s;
-        var txtTitle = 0.42 * s;
-        var tickLen = 0.14 * s;
+        var txtBubble = 0.50 * s;
+        var txtH = 0.25 * s;
+        var txtSm = 0.18 * s;
+        var txtCol = 0.16 * s;
+        var txtTitle = 0.40 * s;
+        var txtSub = 0.20 * s;
+        var dimScaleNum = (unit === 'mm') ? 100.0 : 0.1;
+        var dimScaleStr = (unit === 'mm') ? '100.0' : '0.1';
+        var ltScaleStr = (unit === 'mm') ? '1000.0' : '1.0';
+        var dimStyleName = 'GAU_DIM-100';
 
         var ents = [];
         function addLine(layer, x1, y1, x2, y2, ltype) {
@@ -325,16 +340,118 @@
             ents.push('0\nCIRCLE\n8\n' + layer +
                 '\n10\n' + fmtN(cx, 2) + '\n20\n' + fmtN(cy, 2) + '\n30\n0\n40\n' + fmtN(r, 2));
         }
-        function addText(layer, x, y, h, str, rot, center) {
+        function addText(layer, x, y, h, str, rot, center, styleName) {
             var clean = String(str || '').replace(/\r?\n/g, ' ').replace(/×/g, 'x');
             ents.push('0\nTEXT\n8\n' + layer +
+                '\n7\n' + (styleName || 'ROMANC') +
                 '\n10\n' + fmtN(x, 2) + '\n20\n' + fmtN(y, 2) + '\n30\n0' +
                 '\n40\n' + fmtN(h, 2) + '\n1\n' + clean +
                 (rot ? ('\n50\n' + fmtN(rot, 1)) : '') +
                 (center ? ('\n72\n1\n73\n2\n11\n' + fmtN(x, 2) + '\n21\n' + fmtN(y, 2) + '\n31\n0') : ''));
         }
-        function addDimTick(x, y) {
-            addLine('DIMENSIONS', x - tickLen, y - tickLen, x + tickLen, y + tickLen);
+        // True associative AutoCAD R12 DIMENSION entity using template GAU_DIM-100 style,
+        // WITH full rendered geometry inside anonymous block *D<n> so dimensions display immediately
+        // on open in AutoCAD (no manual DIMUPDATE required!).
+        var dimSeq = 0;
+        var dimBlocks = [];
+        var dimTxtH = 2.5 * dimScaleNum;       // GAU_DIM-100: DIMTXT(2.5) * DIMSCALE(100) = 250mm
+        var dimAsz = 2.5 * dimScaleNum;        // Arrowhead length = DIMASZ(2.5) * DIMSCALE(100) = 250mm
+        var dimArrowHW = dimAsz * 0.25;        // Crisp arrow half-width (approx 4:1 aspect ratio)
+        var dimExo = 1.25 * dimScaleNum;       // Extension line offset = 125mm
+        var dimExe = 1.5 * dimScaleNum;        // Extension line extend = 150mm
+        var dimGap = 1.0 * dimScaleNum;        // Text gap above dim line = 100mm
+        function addLinearDim(x1, y1, x2, y2, dimX, dimY, isVert) {
+            dimSeq++;
+            var blkName = '*D' + dimSeq;
+            var mx = isVert ? dimX : (x1 + x2) * 0.5;
+            var my = isVert ? (y1 + y2) * 0.5 : dimY;
+            var measured = isVert ? Math.abs(y2 - y1) : Math.abs(x2 - x1);
+            var txtVal = fmtN(measured, dimDec);
+
+            var bEnts = [];
+            function bLine(layer, color, lx1, ly1, lx2, ly2) {
+                bEnts.push('0\nLINE\n8\n' + layer + '\n62\n' + color +
+                    '\n10\n' + fmtN(lx1, 2) + '\n20\n' + fmtN(ly1, 2) + '\n30\n0' +
+                    '\n11\n' + fmtN(lx2, 2) + '\n21\n' + fmtN(ly2, 2) + '\n31\n0');
+            }
+            function bArrow(tipX, tipY, dirX, dirY) {
+                // Closed filled triangular arrowhead pointing to (tipX, tipY) from base along (dirX, dirY)
+                var bx = tipX + dirX * dimAsz, by = tipY + dirY * dimAsz;
+                var nx = -dirY * dimArrowHW, ny = dirX * dimArrowHW;
+                bEnts.push('0\nSOLID\n8\nDIM\n62\n1' +
+                    '\n10\n' + fmtN(tipX, 2) + '\n20\n' + fmtN(tipY, 2) + '\n30\n0' +
+                    '\n11\n' + fmtN(bx + nx, 2) + '\n21\n' + fmtN(by + ny, 2) + '\n31\n0' +
+                    '\n12\n' + fmtN(bx - nx, 2) + '\n22\n' + fmtN(by - ny, 2) + '\n32\n0' +
+                    '\n13\n' + fmtN(bx - nx, 2) + '\n23\n' + fmtN(by - ny, 2) + '\n33\n0');
+            }
+            if (!isVert) {
+                var loX = Math.min(x1, x2), hiX = Math.max(x1, x2);
+                var s1 = (dimY >= y1) ? 1 : -1;
+                var s2 = (dimY >= y2) ? 1 : -1;
+                // Red extension lines (DIMCLRE = 1)
+                bLine('DIM', '1', x1, y1 + s1 * dimExo, x1, dimY + s1 * dimExe);
+                bLine('DIM', '1', x2, y2 + s2 * dimExo, x2, dimY + s2 * dimExe);
+                // Red dimension line (DIMCLRD = 1)
+                bLine('DIM', '1', loX, dimY, hiX, dimY);
+                // Filled red arrowheads at start and end
+                bArrow(loX, dimY, 1, 0);
+                bArrow(hiX, dimY, -1, 0);
+                // Green dimension text above dim line (ROMANC style)
+                bEnts.push('0\nTEXT\n8\nDIM\n62\n3\n7\nROMANC' +
+                    '\n10\n' + fmtN(mx, 2) + '\n20\n' + fmtN(dimY + dimGap, 2) + '\n30\n0' +
+                    '\n40\n' + fmtN(dimTxtH, 2) + '\n1\n' + txtVal +
+                    '\n72\n1\n73\n1\n11\n' + fmtN(mx, 2) + '\n21\n' + fmtN(dimY + dimGap, 2) + '\n31\n0');
+            } else {
+                var loY = Math.min(y1, y2), hiY = Math.max(y1, y2);
+                var sx1 = (dimX >= x1) ? 1 : -1;
+                var sx2 = (dimX >= x2) ? 1 : -1;
+                // Red extension lines
+                bLine('DIM', '1', x1 + sx1 * dimExo, y1, dimX + sx1 * dimExe, y1);
+                bLine('DIM', '1', x2 + sx2 * dimExo, y2, dimX + sx2 * dimExe, y2);
+                // Red dimension line
+                bLine('DIM', '1', dimX, loY, dimX, hiY);
+                // Filled red arrowheads at start and end
+                bArrow(dimX, loY, 0, 1);
+                bArrow(dimX, hiY, 0, -1);
+                // Green rotated dimension text beside dim line (ROMANC style)
+                bEnts.push('0\nTEXT\n8\nDIM\n62\n3\n7\nROMANC' +
+                    '\n10\n' + fmtN(dimX - dimGap, 2) + '\n20\n' + fmtN(my, 2) + '\n30\n0' +
+                    '\n40\n' + fmtN(dimTxtH, 2) + '\n1\n' + txtVal + '\n50\n90' +
+                    '\n72\n1\n73\n1\n11\n' + fmtN(dimX - dimGap, 2) + '\n21\n' + fmtN(my, 2) + '\n31\n0');
+            }
+            dimBlocks.push('0\nBLOCK\n8\n0\n2\n' + blkName + '\n70\n1\n10\n0.0\n20\n0.0\n30\n0.0\n3\n' + blkName + '\n1\n\n' + bEnts.join('\n') + '\n0\nENDBLK\n8\n0');
+
+            ents.push('0\nDIMENSION\n8\nDIM\n2\n' + blkName + '\n3\n' + dimStyleName +
+                '\n10\n' + fmtN(isVert ? dimX : x2, 2) + '\n20\n' + fmtN(isVert ? y2 : dimY, 2) + '\n30\n0' +
+                '\n11\n' + fmtN(mx, 2) + '\n21\n' + fmtN(my, 2) + '\n31\n0' +
+                '\n70\n32' +
+                '\n1\n' +
+                '\n13\n' + fmtN(x1, 2) + '\n23\n' + fmtN(y1, 2) + '\n33\n0' +
+                '\n14\n' + fmtN(x2, 2) + '\n24\n' + fmtN(y2, 2) + '\n34\n0' +
+                '\n50\n' + (isVert ? '90' : '0'));
+        }
+        // Solid filled quad on RCC_HATCH layer (R12 SOLID uses Z-order: p0, p1, p3, p2!)
+        function addSolidQuad(layer, p0, p1, p2, p3) {
+            ents.push('0\nSOLID\n8\n' + layer +
+                '\n10\n' + fmtN(p0.x, 2) + '\n20\n' + fmtN(p0.y, 2) + '\n30\n0' +
+                '\n11\n' + fmtN(p1.x, 2) + '\n21\n' + fmtN(p1.y, 2) + '\n31\n0' +
+                '\n12\n' + fmtN(p3.x, 2) + '\n22\n' + fmtN(p3.y, 2) + '\n32\n0' +
+                '\n13\n' + fmtN(p2.x, 2) + '\n23\n' + fmtN(p2.y, 2) + '\n33\n0');
+        }
+        // Solid filled circle using triangle fan of R12 SOLID entities
+        function addSolidCircle(layer, cx, cy, r) {
+            var segs = 24;
+            for (var i = 0; i < segs; i++) {
+                var a1 = (i / segs) * Math.PI * 2;
+                var a2 = ((i + 1) / segs) * Math.PI * 2;
+                var x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+                var x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+                ents.push('0\nSOLID\n8\n' + layer +
+                    '\n10\n' + fmtN(cx, 2) + '\n20\n' + fmtN(cy, 2) + '\n30\n0' +
+                    '\n11\n' + fmtN(x1, 2) + '\n21\n' + fmtN(y1, 2) + '\n31\n0' +
+                    '\n12\n' + fmtN(x2, 2) + '\n22\n' + fmtN(y2, 2) + '\n32\n0' +
+                    '\n13\n' + fmtN(x2, 2) + '\n23\n' + fmtN(y2, 2) + '\n33\n0');
+            }
         }
         function addBeamDouble(layer, b, ox, toPlanY) {
             var x1 = b.x1 + ox, y1 = toPlanY(b.z1);
@@ -346,7 +463,20 @@
             var ny = (dx / len) * (b.wDraw * 0.5);
             addLine(layer, x1 + nx, y1 + ny, x2 + nx, y2 + ny);
             addLine(layer, x1 - nx, y1 - ny, x2 - nx, y2 - ny);
-            addLine(layer, x1, y1, x2, y2, 'DASHED');
+            addLine('CL', x1, y1, x2, y2, 'CENTER');
+        }
+        function bubbleTxtH(lbl) {
+            var n = String(lbl || '').length;
+            if (n <= 1) return txtBubble;
+            if (n === 2) return 0.36 * s;
+            return 0.28 * s;
+        }
+        function beamPrefixForLevel(lvName) {
+            var up = String(lvName || '').toUpperCase();
+            if (up.indexOf('PLINTH') !== -1) return 'PB ';
+            if (up.indexOf('TIE') !== -1) return 'TB ';
+            if (up.indexOf('ROOF') !== -1) return 'RB ';
+            return 'FB ';
         }
 
         var extMinX = Infinity, extMaxX = -Infinity, extMinY = Infinity, extMaxY = -Infinity;
@@ -364,184 +494,229 @@
             var botY = toPlanY(pl.maxZ);
             var leftX = pl.minX + ox;
             var rightX = pl.maxX + ox;
+            var bPref = beamPrefixForLevel(pl.levelName);
 
-            // 1. Grids + Bubbles (X & Z)
+            // 1. Grids (layer GRID, CENTER linetype, $LTSCALE=1000) + Bubbles (layer GRID_TEXT, r=420mm, ROMANC)
             pl.xGrids.forEach(function (g) {
                 var gx = g.pos + ox;
-                addLine('GRID', gx, botY - padGrid, gx, topY + padGrid, 'DASHDOT');
-                addCircle('GRID_BUBBLE', gx, topY + padGrid + bubbleR, bubbleR);
-                addText('GRID_BUBBLE', gx, topY + padGrid + bubbleR, txtH, g.label, 0, true);
-                addCircle('GRID_BUBBLE', gx, botY - padGrid - bubbleR, bubbleR);
-                addText('GRID_BUBBLE', gx, botY - padGrid - bubbleR, txtH, g.label, 0, true);
+                addLine('GRID', gx, botY - padGrid, gx, topY + padGrid, 'CENTER');
+                addCircle('GRID_TEXT', gx, topY + padGrid + bubbleR, bubbleR);
+                addText('GRID_TEXT', gx, topY + padGrid + bubbleR, bubbleTxtH(g.label), g.label, 0, true, 'ROMANC');
+                addCircle('GRID_TEXT', gx, botY - padGrid - bubbleR, bubbleR);
+                addText('GRID_TEXT', gx, botY - padGrid - bubbleR, bubbleTxtH(g.label), g.label, 0, true, 'ROMANC');
                 track(gx - bubbleR, botY - padGrid - bubbleR * 2);
                 track(gx + bubbleR, topY + padGrid + bubbleR * 2);
             });
             pl.zGrids.forEach(function (g) {
                 var gy = toPlanY(g.pos);
-                addLine('GRID', leftX - padGrid, gy, rightX + padGrid, gy, 'DASHDOT');
-                addCircle('GRID_BUBBLE', leftX - padGrid - bubbleR, gy, bubbleR);
-                addText('GRID_BUBBLE', leftX - padGrid - bubbleR, gy, txtH, g.label, 0, true);
-                addCircle('GRID_BUBBLE', rightX + padGrid + bubbleR, gy, bubbleR);
-                addText('GRID_BUBBLE', rightX + padGrid + bubbleR, gy, txtH, g.label, 0, true);
+                addLine('GRID', leftX - padGrid, gy, rightX + padGrid, gy, 'CENTER');
+                addCircle('GRID_TEXT', leftX - padGrid - bubbleR, gy, bubbleR);
+                addText('GRID_TEXT', leftX - padGrid - bubbleR, gy, bubbleTxtH(g.label), g.label, 0, true, 'ROMANC');
+                addCircle('GRID_TEXT', rightX + padGrid + bubbleR, gy, bubbleR);
+                addText('GRID_TEXT', rightX + padGrid + bubbleR, gy, bubbleTxtH(g.label), g.label, 0, true, 'ROMANC');
                 track(leftX - padGrid - bubbleR * 2, gy - bubbleR);
                 track(rightX + padGrid + bubbleR * 2, gy + bubbleR);
             });
 
-            // 2. Grid Spacing Dimension Chains + Overall Dimensions
+            // 2. Real AutoCAD DIMENSION Entities (layer DIM, style GAU DIM-100: red lines, green text!)
             if (pl.xGrids.length >= 2) {
-                var dY1 = topY + padGrid - 0.55 * s;
-                addLine('DIMENSIONS', leftX, dY1, rightX, dY1);
-                for (var xi = 0; xi < pl.xGrids.length; xi++) {
+                var dY1 = topY + padGrid * 0.55;
+                for (var xi = 0; xi < pl.xGrids.length - 1; xi++) {
                     var px = pl.xGrids[xi].pos + ox;
-                    addDimTick(px, dY1);
-                    if (xi < pl.xGrids.length - 1) {
-                        var px2 = pl.xGrids[xi + 1].pos + ox;
-                        var spX = Math.abs(px2 - px);
-                        if (spX > 0.05 * s) addText('DIMENSIONS', (px + px2) * 0.5, dY1 + 0.22 * s, txtSm, fmtN(spX, dimDec), 0, true);
-                    }
+                    var px2 = pl.xGrids[xi + 1].pos + ox;
+                    if (Math.abs(px2 - px) > 0.05 * s) addLinearDim(px, topY, px2, topY, px2, dY1, false);
                 }
                 var dY2 = topY + padGrid + bubbleR * 2.55;
-                addLine('DIMENSIONS', leftX, dY2, rightX, dY2);
-                addLine('DIMENSIONS', leftX, dY1, leftX, dY2 + 0.15 * s);
-                addLine('DIMENSIONS', rightX, dY1, rightX, dY2 + 0.15 * s);
-                addDimTick(leftX, dY2); addDimTick(rightX, dY2);
-                addText('DIMENSIONS', (leftX + rightX) * 0.5, dY2 + 0.24 * s, txtH, fmtN(Math.abs(rightX - leftX), dimDec), 0, true);
+                addLinearDim(leftX, topY, rightX, topY, rightX, dY2, false);
                 track(leftX, dY2 + 0.5 * s);
             }
             if (pl.zGrids.length >= 2) {
-                var dX1 = leftX - padGrid + 0.55 * s;
-                addLine('DIMENSIONS', dX1, botY, dX1, topY);
-                for (var zi = 0; zi < pl.zGrids.length; zi++) {
+                var dX1 = leftX - padGrid * 0.55;
+                for (var zi = 0; zi < pl.zGrids.length - 1; zi++) {
                     var py = toPlanY(pl.zGrids[zi].pos);
-                    addDimTick(dX1, py);
-                    if (zi < pl.zGrids.length - 1) {
-                        var py2 = toPlanY(pl.zGrids[zi + 1].pos);
-                        var spZ = Math.abs(py - py2);
-                        if (spZ > 0.05 * s) addText('DIMENSIONS', dX1 - 0.25 * s, (py + py2) * 0.5, txtSm, fmtN(spZ, dimDec), 90, true);
-                    }
+                    var py2 = toPlanY(pl.zGrids[zi + 1].pos);
+                    if (Math.abs(py - py2) > 0.05 * s) addLinearDim(leftX, py, leftX, py2, dX1, py2, true);
                 }
                 var dX2 = leftX - padGrid - bubbleR * 2.65;
-                addLine('DIMENSIONS', dX2, botY, dX2, topY);
-                addLine('DIMENSIONS', dX1, topY, dX2 - 0.15 * s, topY);
-                addLine('DIMENSIONS', dX1, botY, dX2 - 0.15 * s, botY);
-                addDimTick(dX2, botY); addDimTick(dX2, topY);
-                addText('DIMENSIONS', dX2 - 0.28 * s, (botY + topY) * 0.5, txtH, fmtN(Math.abs(topY - botY), dimDec), 90, true);
+                addLinearDim(leftX, botY, leftX, topY, dX2, topY, true);
                 track(dX2 - 0.5 * s, botY);
             }
 
-            // 3. Slab Outlines & Thickness Tags
+            // 3. Slab Outlines & Thickness Tags (layer FLOOR SLAB, text on TEXT/ROMANC)
             if (showSlabs) {
                 pl.slabs.forEach(function (sl) {
                     var sx1 = sl.x1 + ox, sx2 = sl.x2 + ox;
                     var sy1 = toPlanY(sl.z2), sy2 = toPlanY(sl.z1);
                     var inset = 0.08 * s;
                     if (sx2 - sx1 > inset * 3 && sy2 - sy1 > inset * 3) {
-                        addLine('SLABS', sx1 + inset, sy1 + inset, sx2 - inset, sy1 + inset);
-                        addLine('SLABS', sx2 - inset, sy1 + inset, sx2 - inset, sy2 - inset);
-                        addLine('SLABS', sx2 - inset, sy2 - inset, sx1 + inset, sy2 - inset);
-                        addLine('SLABS', sx1 + inset, sy2 - inset, sx1 + inset, sy1 + inset);
-                        addText('SLABS', (sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5, txtSm, 'S ' + Math.round(sl.thkMm) + 'mm', 0, true);
+                        addLine('FLOOR_SLAB', sx1 + inset, sy1 + inset, sx2 - inset, sy1 + inset);
+                        addLine('FLOOR_SLAB', sx2 - inset, sy1 + inset, sx2 - inset, sy2 - inset);
+                        addLine('FLOOR_SLAB', sx2 - inset, sy2 - inset, sx1 + inset, sy2 - inset);
+                        addLine('FLOOR_SLAB', sx1 + inset, sy2 - inset, sx1 + inset, sy1 + inset);
+                        addText('TEXT', (sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5, txtSm, 'S-' + Math.round(sl.thkMm), 0, true, 'ROMANC');
                     }
                 });
             }
 
-            // 4. Main & Secondary Beams (true double-line width + centerlines)
-            pl.mainBeams.forEach(function (b) { addBeamDouble('MAIN_BEAMS', b, ox, toPlanY); });
-            pl.secBeams.forEach(function (b) { addBeamDouble('SEC_BEAMS', b, ox, toPlanY); });
+            // 4. Main & Secondary Beams (template layers FLOOR_BEAMS & BEAMS + centerlines on CL)
+            pl.mainBeams.forEach(function (b) { addBeamDouble('FLOOR_BEAMS', b, ox, toPlanY); });
+            pl.secBeams.forEach(function (b) { addBeamDouble('BEAMS', b, ox, toPlanY); });
 
-            // Beam size labels (merged contiguous spans)
+            // Beam size labels centered cleanly in EACH clear bay span (zero overlap with columns!)
             if (showBeamLabels) {
                 pl.mainLabelBeams.forEach(function (b) {
                     var mx = ((b.x1 + b.x2) * 0.5) + ox;
                     var my = toPlanY((b.z1 + b.z2) * 0.5);
-                    var off = (b.widthMm * (unit === 'mm' ? 1 : 0.001)) * 0.5 + 0.16 * s;
-                    addText('MAIN_BEAMS', b.isVert ? (mx - off) : mx, b.isVert ? my : (my + off), txtSm * 0.9, 'B ' + b.widthMm + 'x' + b.depthMm, b.isVert ? 90 : 0, true);
+                    var off = (b.widthMm * (unit === 'mm' ? 1 : 0.001)) * 0.5 + 0.22 * s;
+                    addText('TEXT', b.isVert ? (mx - off) : mx, b.isVert ? my : (my + off), txtSm, bPref + b.widthMm + 'x' + b.depthMm, b.isVert ? 90 : 0, true, 'ROMANC');
                 });
                 pl.secLabelBeams.forEach(function (b) {
                     var mx = ((b.x1 + b.x2) * 0.5) + ox;
                     var my = toPlanY((b.z1 + b.z2) * 0.5);
-                    var off = (b.widthMm * (unit === 'mm' ? 1 : 0.001)) * 0.5 + 0.15 * s;
-                    addText('SEC_BEAMS', b.isVert ? (mx - off) : mx, b.isVert ? my : (my + off), txtSm * 0.85, 'SB ' + b.widthMm + 'x' + b.depthMm, b.isVert ? 90 : 0, true);
+                    var off = (b.widthMm * (unit === 'mm' ? 1 : 0.001)) * 0.5 + 0.20 * s;
+                    addText('TEXT', b.isVert ? (mx - off) : mx, b.isVert ? my : (my + off), txtSm * 0.9, 'SB ' + b.widthMm + 'x' + b.depthMm, b.isVert ? 90 : 0, true, 'ROMANC');
                 });
             }
 
-            // 5. Secondary Beam Spacing Dimension Strings inside bays
+            // 5. Real AutoCAD Secondary Beam Spacing DIMENSION entities inside bays
             if (showSecSpacing) {
                 pl.secSpacings.forEach(function (sp) {
                     var x1 = sp.x1 + ox, y1 = toPlanY(sp.z1);
                     var x2 = sp.x2 + ox, y2 = toPlanY(sp.z2);
-                    addLine('DIMENSIONS', x1, y1, x2, y2);
-                    addDimTick(x1, y1); addDimTick(x2, y2);
                     if (sp.dir === 'Z') {
-                        addText('DIMENSIONS', x1 - 0.2 * s, (y1 + y2) * 0.5, txtSm * 0.85, fmtN(sp.val, dimDec), 90, true);
+                        addLinearDim(x1, y1, x2, y2, x1, y2, true);
                     } else {
-                        addText('DIMENSIONS', (x1 + x2) * 0.5, y1 + 0.2 * s, txtSm * 0.85, fmtN(sp.val, dimDec), 0, true);
+                        addLinearDim(x1, y1, x2, y2, x2, y1, false);
                     }
                 });
             }
 
-            // 6. Columns (true size + BETA + X hatch + label; circular uses CIRCLE)
+            // 6. Columns (SOLID fill on RCC_HATCH + yellow outline on COLUMNS, labels on MAIN_COL)
             pl.cols.forEach(function (c) {
                 if (c.shape === 'circular') {
                     var cr = c.wDraw * 0.5;
                     var ccx = c.x + ox, ccy = toPlanY(c.z);
+                    addSolidCircle('RCC_HATCH', ccx, ccy, cr);
                     addCircle('COLUMNS', ccx, ccy, cr);
-                    addLine('COLUMNS', ccx - cr, ccy, ccx + cr, ccy);
-                    addLine('COLUMNS', ccx, ccy - cr, ccx, ccy + cr);
+                    addLine('CL', ccx - cr, ccy, ccx + cr, ccy, 'CENTER');
+                    addLine('CL', ccx, ccy - cr, ccx, ccy + cr, 'CENTER');
                     if (showColLabels) {
-                        addText('COLUMNS', ccx + cr + 0.16 * s, ccy + cr + 0.16 * s, txtSm * 0.82, 'DIA ' + Math.round(c.diaMm), 0, false);
+                        addText('MAIN_COL', ccx + cr + 0.20 * s, ccy + cr + 0.18 * s, txtCol, 'DIA ' + Math.round(c.diaMm), 0, false, 'ROMANC');
                     }
                 } else {
                     var pts = columnRectCorners({ x: c.x + ox, z: c.z, wDraw: c.wDraw, dDraw: c.dDraw, beta: c.beta }, toPlanY);
+                    addSolidQuad('RCC_HATCH', pts[0], pts[1], pts[2], pts[3]);
                     for (var ci = 0; ci < 4; ci++) {
                         var p1 = pts[ci], p2 = pts[(ci + 1) % 4];
                         addLine('COLUMNS', p1.x, p1.y, p2.x, p2.y);
                     }
-                    // Cross-hatch inside column
-                    addLine('COLUMNS', pts[0].x, pts[0].y, pts[2].x, pts[2].y);
-                    addLine('COLUMNS', pts[1].x, pts[1].y, pts[3].x, pts[3].y);
                     if (showColLabels) {
-                        addText('COLUMNS', c.x + ox + c.wDraw * 0.5 + 0.16 * s, toPlanY(c.z) + c.dDraw * 0.5 + 0.16 * s, txtSm * 0.82, c.dimXMm + 'x' + c.dimZMm, 0, false);
+                        addText('MAIN_COL', c.x + ox + c.wDraw * 0.5 + 0.20 * s, toPlanY(c.z) + c.dDraw * 0.5 + 0.20 * s, txtCol, c.dimXMm + 'x' + c.dimZMm, 0, false, 'ROMANC');
                     }
                 }
             });
 
-            // 7. Sheet Title Block below plan
-            var tY = botY - padGrid - bubbleR * 3.1;
-            var titleTxt = pl.levelName.toUpperCase() + ' - FRAMING PLAN  (TOC = ' + (pl.elevM >= 0 ? '+' : '') + pl.elevM.toFixed(3) + ' m)';
-            addText('TEXT_TITLE', (leftX + rightX) * 0.5, tY, txtTitle, titleTxt, 0, true);
-            addText('TEXT_TITLE', (leftX + rightX) * 0.5, tY - 0.55 * s, txtSm, pl.projectName + '  |  UNITS: ' + unit.toUpperCase() + '  |  SCALE 1:1  |  B=MAIN BEAM  SB=SEC. BEAM  S=SLAB  (SAVE AS .DWG IN AUTOCAD)', 0, true);
-            track(rightX + padGrid + bubbleR * 2, tY - 1.0 * s);
+            // 7. Exact template underlined title (%%U..., layer MAIN_COL, style COMPLEX, h=400mm) — NO overlapping white line!
+            var tY = botY - padGrid - bubbleR * 3.4;
+            var elSign = pl.elevM >= 0 ? '(+)' : '(-)';
+            var elAbs = Math.abs(pl.elevM).toFixed(3);
+            var titleTxt = '%%ULAYOUT OF ' + pl.levelName.toUpperCase() + ' AT EL' + elSign + elAbs + ' T.O.C.';
+            addText('MAIN_COL', (leftX + rightX) * 0.5, tY, txtTitle, titleTxt, 0, true, 'ROMANC');
+            addText('TEXT', (leftX + rightX) * 0.5, tY - 0.65 * s, txtSub, pl.projectName + '   |   UNITS: ' + unit.toUpperCase() + '   |   SCALE 1:100   |   DIMSTYLE: GAU_DIM-100', 0, true, 'ROMANC');
+            track(rightX + padGrid + bubbleR * 2, tY - 1.2 * s);
 
-            curOffsetX += spanX + padGrid * 2 + bubbleR * 4 + 4.0 * s;
+            curOffsetX += spanX + padGrid * 2 + bubbleR * 4 + 5.0 * s;
         });
 
-        // Assemble valid R12 (AC1009) DXF document
+        var dimStyleEntries = [
+            // GAU_DIM-100 (primary template style: red dim/ext lines, green text, 0 decimals)
+            ['GAU_DIM-100', dimScaleStr, '2.5', '1.25', '1.5', '2.5', '1.0', '1', '1', '3', '0', '1'],
+            // GAU_DIM-50
+            ['GAU_DIM-50', (unit === 'mm') ? '50.0' : '0.05', '2.0', '1.25', '1.5', '2.5', '1.0', '1', '1', '3', '0', '1'],
+            // GAU_DIM-25
+            ['GAU_DIM-25', (unit === 'mm') ? '25.0' : '0.025', '2.0', '1.25', '1.5', '2.5', '1.0', '1', '1', '3', '0', '1'],
+            // PH_FLOOR_PLAN_DIM
+            ['PH_FLOOR_PLAN_DIM', dimScaleStr, '3.0', '1.25', '1.5', '2.5', '1.0', '4', '9', '3', '0', '1'],
+            // STANDARD
+            ['STANDARD', '2.0', '2.0', '1.0', '1.0', '1.25', '1.0', '0', '0', '0', '2', '1']
+        ].map(function (ds) {
+            // Exact canonical AutoCAD R12 (AC1009) DIMSTYLE group sequence
+            return [
+                '0', 'DIMSTYLE',
+                '2', ds[0], '70', '0',
+                '3', '', '4', '', '5', '', '6', '', '7', '',
+                '40', ds[1], '41', ds[2], '42', ds[3], '43', '0.0', '44', ds[4],
+                '45', '0.0', '46', '0.0', '47', '0.0', '48', '0.0',
+                '140', ds[5], '141', '1.0', '142', '0.0', '143', '25.4',
+                '144', '1.0', '145', '0.0', '146', '1.0', '147', ds[6],
+                '71', '0', '72', '0', '73', '0', '74', '0',
+                '75', '0', '76', '0', '77', ds[11], '78', '0',
+                '170', '0', '171', '2', '172', '0', '173', '0', '174', '0', '175', '0',
+                '176', ds[7], '177', ds[8], '178', ds[9]
+            ].join('\n');
+        });
+
+        // Assemble valid R12 (AC1009) DXF matching PE-DG-434-673-C035_R0_(Floor_Beams).dwg template
         var dxf = [
             '0', 'SECTION', '2', 'HEADER',
             '9', '$ACADVER', '1', 'AC1009',
             '9', '$EXTMIN', '10', fmtN(extMinX, 2), '20', fmtN(extMinY, 2), '30', '0',
             '9', '$EXTMAX', '10', fmtN(extMaxX, 2), '20', fmtN(extMaxY, 2), '30', '0',
+            '9', '$LTSCALE', '40', ltScaleStr,
+            '9', '$TEXTSTYLE', '7', 'ROMANC',
+            '9', '$DIMSTYLE', '2', dimStyleName,
+            '9', '$DIMSCALE', '40', dimScaleStr,
+            '9', '$DIMTXT', '40', '2.5',
+            '9', '$DIMASZ', '40', '2.5',
+            '9', '$DIMEXO', '40', '1.25',
+            '9', '$DIMEXE', '40', '1.5',
+            '9', '$DIMGAP', '40', '1.0',
+            '9', '$DIMDEC', '70', (unit === 'mm') ? '0' : '2',
+            '9', '$DIMTAD', '70', '1',
+            '9', '$DIMCLRD', '70', '1',
+            '9', '$DIMCLRE', '70', '1',
+            '9', '$DIMCLRT', '70', '3',
             '0', 'ENDSEC',
             '0', 'SECTION', '2', 'TABLES',
-            '0', 'TABLE', '2', 'LTYPE', '70', '3',
+            '0', 'TABLE', '2', 'LTYPE', '70', '5',
             '0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0',
-            '0', 'LTYPE', '2', 'DASHED', '70', '0', '3', '__ __ __', '72', '65', '73', '2', '40', fmtN(0.5 * s, 2), '49', fmtN(0.32 * s, 2), '49', fmtN(-0.18 * s, 2),
-            '0', 'LTYPE', '2', 'DASHDOT', '70', '0', '3', '__ . __ .', '72', '65', '73', '4', '40', fmtN(0.9 * s, 2), '49', fmtN(0.5 * s, 2), '49', fmtN(-0.15 * s, 2), '49', fmtN(0.05 * s, 2), '49', fmtN(-0.2 * s, 2),
+            '0', 'LTYPE', '2', 'CENTER', '70', '0', '3', '____ _ ____ _ ____', '72', '65', '73', '4', '40', '2.0', '49', '1.25', '49', '-0.25', '49', '0.25', '49', '-0.25',
+            '0', 'LTYPE', '2', 'CENTER2', '70', '0', '3', 'Center (.5x) ___ _ ___', '72', '65', '73', '4', '40', '1.0', '49', '0.625', '49', '-0.125', '49', '0.125', '49', '-0.125',
+            '0', 'LTYPE', '2', 'HIDDEN', '70', '0', '3', '_ _ _ _ _ _', '72', '65', '73', '2', '40', '0.375', '49', '0.25', '49', '-0.125',
+            '0', 'LTYPE', '2', 'DASHED', '70', '0', '3', '__ __ __ __', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25',
             '0', 'ENDTAB',
-            '0', 'TABLE', '2', 'LAYER', '70', '8',
-            '0', 'LAYER', '2', 'GRID', '70', '0', '62', '8', '6', 'DASHDOT',
-            '0', 'LAYER', '2', 'GRID_BUBBLE', '70', '0', '62', '5', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'COLUMNS', '70', '0', '62', '4', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'MAIN_BEAMS', '70', '0', '62', '3', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'SEC_BEAMS', '70', '0', '62', '30', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'SLABS', '70', '0', '62', '9', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'DIMENSIONS', '70', '0', '62', '1', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'TEXT_TITLE', '70', '0', '62', '7', '6', 'CONTINUOUS',
+            '0', 'TABLE', '2', 'LAYER', '70', '15',
+            '0', 'LAYER', '2', 'GRID', '70', '0', '62', '8', '6', 'CENTER',
+            '0', 'LAYER', '2', 'GRID_TEXT', '70', '0', '62', '2', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'COLUMNS', '70', '0', '62', '2', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'RCC_HATCH', '70', '0', '62', '63', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'MAIN_COL', '70', '0', '62', '3', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'FLOOR_BEAMS', '70', '0', '62', '4', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'BEAMS', '70', '0', '62', '2', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'CL', '70', '0', '62', '2', '6', 'CENTER',
+            '0', 'LAYER', '2', 'FLOOR_SLAB', '70', '0', '62', '4', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'DIM', '70', '0', '62', '3', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'TEXT', '70', '0', '62', '3', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'FORMAT', '70', '0', '62', '7', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'H', '70', '0', '62', '7', '6', 'HIDDEN',
+            '0', 'LAYER', '2', 'FOUNDATIONS', '70', '0', '62', '4', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'REINF_TEXT', '70', '0', '62', '1', '6', 'CONTINUOUS',
             '0', 'ENDTAB',
-            '0', 'TABLE', '2', 'STYLE', '70', '1',
+            '0', 'TABLE', '2', 'STYLE', '70', '7',
             '0', 'STYLE', '2', 'STANDARD', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', fmtN(txtH, 2), '3', 'txt', '4', '',
+            '0', 'STYLE', '2', 'ROMANS', '70', '0', '40', '0.0', '41', '0.85', '50', '0.0', '71', '0', '42', fmtN(txtSm, 2), '3', 'romans.shx', '4', '',
+            '0', 'STYLE', '2', 'SIMPLEX', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', fmtN(txtH, 2), '3', 'SIMPLEX.SHX', '4', '',
+            '0', 'STYLE', '2', 'DIM_FONT', '70', '0', '40', '0.0', '41', '0.8', '50', '0.0', '71', '0', '42', fmtN(txtSm, 2), '3', 'SIMPLEX.SHX', '4', '',
+            '0', 'STYLE', '2', 'ROMANC', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', fmtN(txtBubble, 2), '3', 'ROMANC.SHX', '4', '',
+            '0', 'STYLE', '2', 'COMPLEX', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', fmtN(txtTitle, 2), '3', 'complex.shx', '4', '',
+            '0', 'STYLE', '2', 'ROMANT', '70', '0', '40', '0.0', '41', '1.0', '50', '0.0', '71', '0', '42', fmtN(txtTitle, 2), '3', 'romant.shx', '4', '',
             '0', 'ENDTAB',
+            '0', 'TABLE', '2', 'DIMSTYLE', '70', String(dimStyleEntries.length),
+            dimStyleEntries.join('\n'),
+            '0', 'ENDTAB',
+            '0', 'ENDSEC',
+            '0', 'SECTION', '2', 'BLOCKS',
+            dimBlocks.join('\n'),
             '0', 'ENDSEC',
             '0', 'SECTION', '2', 'ENTITIES',
             ents.join('\n'),

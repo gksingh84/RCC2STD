@@ -75,6 +75,93 @@
                 plates = plates.filter(function (p) { return p && !postExclPlateKeys[p.geomKey]; });
             }
 
+            // Post-exclusion merge reconciliation:
+            // If an intersecting Plinth/Tie/Floor beam was deleted (e.g. via "Remove Intersecting Beam(s) & Merge"),
+            // the intersection splitter ran BEFORE postExclKeys removed that crossing beam.
+            // Re-merge collinear segments covered by opt.mergedBeamItems when no column or remaining beam touches the interior split node(s).
+            if (Array.isArray(opt.mergedBeamItems) && opt.mergedBeamItems.length > 0 && members.length > 0) {
+                var mToU = (project.lengthUnit === 'MILLIMETER') ? 1000.0 : 1.0;
+                var mTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
+                opt.mergedBeamItems.forEach(function (mg) {
+                    if (!mg || !mg.n1M || !mg.n2M) return;
+                    var x1 = Number(mg.n1M.x) * mToU, y1 = Number(mg.n1M.y) * mToU, z1 = Number(mg.n1M.z) * mToU;
+                    var x2 = Number(mg.n2M.x) * mToU, y2 = Number(mg.n2M.y) * mToU, z2 = Number(mg.n2M.z) * mToU;
+                    if (![x1, y1, z1, x2, y2, z2].every(isFinite)) return;
+                    if (Math.abs(y1 - y2) > mTol) return;
+                    var dir = (Math.abs(z1 - z2) <= mTol && Math.abs(x1 - x2) > mTol) ? 'X'
+                        : ((Math.abs(x1 - x2) <= mTol && Math.abs(z1 - z2) > mTol) ? 'Z' : '');
+                    if (!dir) return;
+                    var yAvg = (y1 + y2) * 0.5;
+                    var fixed = (dir === 'X') ? (z1 + z2) * 0.5 : (x1 + x2) * 0.5;
+                    var lo = (dir === 'X') ? Math.min(x1, x2) : Math.min(z1, z2);
+                    var hi = (dir === 'X') ? Math.max(x1, x2) : Math.max(z1, z2);
+
+                    var insideSegs = [];
+                    members.forEach(function (m, idx) {
+                        if (!m || m.kind === 'column') return;
+                        var a = nodeRegistry.getById(m.n1), b = nodeRegistry.getById(m.n2);
+                        if (!a || !b) return;
+                        if (Math.abs(a.y - yAvg) > mTol || Math.abs(b.y - yAvg) > mTol) return;
+                        var af = (dir === 'X') ? a.z : a.x;
+                        var bf = (dir === 'X') ? b.z : b.x;
+                        if (Math.abs(af - fixed) > mTol || Math.abs(bf - fixed) > mTol) return;
+                        var sLo = (dir === 'X') ? Math.min(a.x, b.x) : Math.min(a.z, b.z);
+                        var sHi = (dir === 'X') ? Math.max(a.x, b.x) : Math.max(a.z, b.z);
+                        if (sLo >= lo - mTol && sHi <= hi + mTol && sHi - sLo > mTol) {
+                            insideSegs.push({ idx: idx, m: m, a: a, b: b, sLo: sLo, sHi: sHi });
+                        }
+                    });
+                    if (insideSegs.length < 2) return;
+                    insideSegs.sort(function (u, v) { return u.sLo - v.sLo; });
+                    // Confirm contiguous coverage of [lo, hi]
+                    var cov = lo;
+                    var insideIdxSet = Object.create(null);
+                    var okCov = true;
+                    for (var ii = 0; ii < insideSegs.length; ii++) {
+                        if (insideSegs[ii].sLo > cov + mTol) { okCov = false; break; }
+                        if (insideSegs[ii].sHi > cov) cov = insideSegs[ii].sHi;
+                        insideIdxSet[insideSegs[ii].idx] = true;
+                    }
+                    if (!okCov || cov < hi - mTol) return;
+
+                    // Confirm NO remaining column or beam outside insideSegs touches any interior split node
+                    var hasInteriorBlocker = false;
+                    var interiorNodeIds = Object.create(null);
+                    insideSegs.forEach(function (sg) {
+                        [sg.a, sg.b].forEach(function (pt) {
+                            var c = (dir === 'X') ? pt.x : pt.z;
+                            if (c > lo + mTol && c < hi - mTol) interiorNodeIds[pt.id] = true;
+                        });
+                    });
+                    for (var mi = 0; mi < members.length; mi++) {
+                        if (insideIdxSet[mi]) continue;
+                        var om = members[mi];
+                        if (interiorNodeIds[om.n1] || interiorNodeIds[om.n2]) { hasInteriorBlocker = true; break; }
+                    }
+                    if (hasInteriorBlocker) return;
+
+                    // Replace split segments with 1 continuous merged member
+                    var firstA = (dir === 'X')
+                        ? (insideSegs[0].a.x <= insideSegs[0].b.x ? insideSegs[0].a : insideSegs[0].b)
+                        : (insideSegs[0].a.z <= insideSegs[0].b.z ? insideSegs[0].a : insideSegs[0].b);
+                    var lastS = insideSegs[insideSegs.length - 1];
+                    var lastB = (dir === 'X')
+                        ? (lastS.a.x >= lastS.b.x ? lastS.a : lastS.b)
+                        : (lastS.a.z >= lastS.b.z ? lastS.a : lastS.b);
+                    var mergedMem = Object.assign({}, insideSegs[0].m, {
+                        n1: firstA.id,
+                        n2: lastB.id,
+                        geomKey: MemberGenerator.memberGeomKey(firstA, lastB, project.lengthUnit),
+                        length: Geometry.round(Geometry.dist3D(firstA, lastB), 4),
+                        fromMerge: true,
+                        gridInfo: mg.gridInfo || insideSegs[0].m.gridInfo,
+                        source: 'Merged Beam: ' + (mg.gridInfo || 'Continuous')
+                    });
+                    members = members.filter(function (m, idx) { return !insideIdxSet[idx]; });
+                    members.push(mergedMem);
+                });
+            }
+
             // If members were removed or column heights overridden, clear dangling supports & orphan nodes
             var hasMemberExclusions = Boolean((opt.excludedMemberItems && opt.excludedMemberItems.length > 0) ||
                 (opt.excludedPlateItems && opt.excludedPlateItems.length > 0) ||

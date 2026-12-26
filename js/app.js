@@ -2809,7 +2809,7 @@
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').disabled = (beamCnt === 0);
-        if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (horizBeamItems.length < 2);
+        if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (beamCnt < 2);
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-sec-between')) {
             $('btn-add-sec-between').disabled = !canAddSecBetween;
@@ -7341,12 +7341,12 @@
         };
 
         // Feature #2: Merge collinear touching horizontal beams into one continuous beam (removes orphan split nodes)
-        function mergeSelectedMainBeams() {
+        function mergeSelectedMainBeams(forceRemoveBeamIds) {
             var model = state.lastResult && state.lastResult.model;
             if (!model) return;
             var sel = ThreePreview.initialized ? ThreePreview.getSelectedMembers() : [];
             var horiz = sel.filter(function (x) {
-                return x && x.kind !== 'column' && (x.direction === 'X' || x.direction === 'Z') && x.geomKey;
+                return x && x.kind !== 'column' && x.geomKey;
             });
             if (horiz.length < 2) {
                 showToast('Select 2 or more collinear touching horizontal beams to merge.', 'warning');
@@ -7358,26 +7358,32 @@
             var dec = isMM ? 1 : 4;
 
             // Collect node IDs that carry a column OR another beam outside the selected set
-            // (preserve column-beam and intersecting-beam connectivity so merged beams never vanish or disconnect)
+            var removeBeamKeySet = Object.create(null);
+            if (Array.isArray(forceRemoveBeamIds)) {
+                forceRemoveBeamIds.forEach(function (k) { if (k) removeBeamKeySet[k] = true; });
+            }
             var selKeySet = Object.create(null);
             horiz.forEach(function (it) { selKeySet[it.geomKey] = true; });
             var colNodeIds = Object.create(null);
-            var otherBeamNodeIds = Object.create(null);
+            var otherBeamsAtNode = Object.create(null);
             (model.members || []).forEach(function (m) {
                 if (m.kind === 'column') {
                     colNodeIds[m.n1] = true; colNodeIds[m.n2] = true;
-                } else if (!selKeySet[m.geomKey]) {
-                    otherBeamNodeIds[m.n1] = true; otherBeamNodeIds[m.n2] = true;
+                } else if (!selKeySet[m.geomKey] && !removeBeamKeySet[m.geomKey]) {
+                    if (!otherBeamsAtNode[m.n1]) otherBeamsAtNode[m.n1] = [];
+                    if (!otherBeamsAtNode[m.n2]) otherBeamsAtNode[m.n2] = [];
+                    otherBeamsAtNode[m.n1].push(m);
+                    otherBeamsAtNode[m.n2].push(m);
                 }
             });
 
-            // Group selected beams by (elev, dir, fixedCoord)
+            // Group selected beams by (elev, dir, fixedCoord) derived directly from node coordinates
             var groups = [];
             horiz.forEach(function (it) {
                 var a = model.nodeById[it.n1], b = model.nodeById[it.n2];
                 if (!a || !b) return;
                 if (Math.abs(a.y - b.y) > tol) return;
-                var dir = Math.abs(a.z - b.z) < tol ? 'X' : (Math.abs(a.x - b.x) < tol ? 'Z' : '');
+                var dir = Math.abs(a.z - b.z) <= tol ? 'X' : (Math.abs(a.x - b.x) <= tol ? 'Z' : '');
                 if (!dir) return;
                 var elev = Geometry.round((a.y + b.y) / 2, dec);
                 var fixed = (dir === 'X') ? Geometry.round((a.z + b.z) / 2, dec) : Geometry.round((a.x + b.x) / 2, dec);
@@ -7386,7 +7392,7 @@
                 var nMinId = (dir === 'X') ? (a.x <= b.x ? a.id : b.id) : (a.z <= b.z ? a.id : b.id);
                 var nMaxId = (dir === 'X') ? (a.x <= b.x ? b.id : a.id) : (a.z <= b.z ? b.id : a.id);
                 var grp = groups.find(function (g) {
-                    return g.dir === dir && Math.abs(g.elev - elev) < tol && Math.abs(g.fixed - fixed) < tol;
+                    return g.dir === dir && Math.abs(g.elev - elev) <= tol && Math.abs(g.fixed - fixed) <= tol;
                 });
                 var seg = { item: it, a: a, b: b, sMin: sMin, sMax: sMax, nMinId: nMinId, nMaxId: nMaxId };
                 if (grp) grp.segs.push(seg);
@@ -7394,8 +7400,9 @@
             });
 
             var chains = [];
-            var skippedColJunctions = 0;
-            var skippedBeamJunctions = 0;
+            var skippedColNodes = [];
+            var blockingBeamsMap = Object.create(null);
+            var blockingNodeIds = [];
             groups.forEach(function (g) {
                 g.segs.sort(function (p, q) { return p.sMin - q.sMin; });
                 var cur = [g.segs[0]];
@@ -7403,11 +7410,17 @@
                     var prev = cur[cur.length - 1];
                     var seg = g.segs[i];
                     var touching = Math.abs(seg.sMin - prev.sMax) <= tol;
+                    var midNid = prev.nMaxId;
                     var sharedColNode = touching && (colNodeIds[prev.nMaxId] || colNodeIds[seg.nMinId]);
-                    var sharedOtherBeamNode = touching && (otherBeamNodeIds[prev.nMaxId] || otherBeamNodeIds[seg.nMinId]);
-                    if (sharedColNode || sharedOtherBeamNode) {
-                        if (sharedColNode) skippedColJunctions++;
-                        else skippedBeamJunctions++;
+                    var otherList = touching ? (otherBeamsAtNode[prev.nMaxId] || otherBeamsAtNode[seg.nMinId] || []) : [];
+                    var sharedOtherBeamNode = otherList.length > 0;
+                    if (sharedColNode) {
+                        if (skippedColNodes.indexOf(midNid) === -1) skippedColNodes.push(midNid);
+                        if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
+                        cur = [seg];
+                    } else if (sharedOtherBeamNode) {
+                        if (blockingNodeIds.indexOf(midNid) === -1) blockingNodeIds.push(midNid);
+                        otherList.forEach(function (bm) { blockingBeamsMap[bm.geomKey] = bm; });
                         if (cur.length >= 2) chains.push({ dir: g.dir, elev: g.elev, fixed: g.fixed, segs: cur });
                         cur = [seg];
                     } else if (touching) {
@@ -7421,11 +7434,34 @@
             });
 
             if (chains.length === 0) {
-                showToast(skippedColJunctions > 0
-                    ? 'Cannot merge across a column node — column-beam connectivity must be preserved.'
-                    : (skippedBeamJunctions > 0
-                        ? 'Cannot merge across an intersecting beam node — remove the intersecting beam first so connectivity is preserved.'
-                        : 'No collinear touching beam segments found in selection.'), 'warning');
+                var blockingBeams = Object.keys(blockingBeamsMap).map(function (k) { return blockingBeamsMap[k]; });
+                if (blockingBeams.length > 0 && !forceRemoveBeamIds) {
+                    var listHtml = blockingBeams.map(function (bm) {
+                        return '<li><strong>Beam #' + bm.id + '</strong> (' + escHtml(bm.kind || 'beam') + ', ' + escHtml(bm.gridInfo || '') + ', ' + (bm.widthMm || 0) + '×' + (bm.depthMm || 0) + ' mm)</li>';
+                    }).join('');
+                    showModal(
+                        'Intersecting Beam(s) at Merge Node',
+                        '<p style="margin:0 0 8px;font-size:12.5px;">The selected beam segments share interior node(s) <strong>' +
+                        blockingNodeIds.map(function (id) { return 'N' + id; }).join(', ') +
+                        '</strong> with the following beam(s):</p>' +
+                        '<ul style="margin:0 0 10px 18px;font-size:12px;">' + listHtml + '</ul>' +
+                        '<p style="margin:0;font-size:12px;color:var(--text-secondary);">In STAAD.Pro, two intersecting beams must share a node at their crossing. Choose <strong>Remove Intersecting Beam(s) &amp; Merge</strong> to delete the beam(s) above and merge the selected segments into one continuous beam.</p>',
+                        [
+                            { label: 'Cancel', cls: 'btn' },
+                            {
+                                label: 'Remove Intersecting Beam(s) & Merge',
+                                cls: 'btn btn-danger',
+                                onClick: function () {
+                                    mergeSelectedMainBeams(blockingBeams.map(function (bm) { return bm.geomKey; }));
+                                }
+                            }
+                        ]
+                    );
+                    return;
+                }
+                showToast(skippedColNodes.length > 0
+                    ? ('Cannot merge across column node(s) ' + skippedColNodes.map(function (id) { return 'N' + id; }).join(', ') + ' — column-beam connectivity must be preserved.')
+                    : 'No collinear touching beam segments found in selection (select 2+ beams on the same gridline and elevation).', 'warning');
                 return;
             }
 
@@ -7433,6 +7469,20 @@
             if (!Array.isArray(state.project.options.mergedBeamItems)) state.project.options.mergedBeamItems = [];
             if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
             push3DUndoSnapshot('Merge ' + chains.length + ' beam chain(s)');
+
+            // If user explicitly chose to remove blocking intersecting beam(s), exclude them first
+            if (Array.isArray(forceRemoveBeamIds) && forceRemoveBeamIds.length > 0) {
+                forceRemoveBeamIds.forEach(function (bk) {
+                    var bMem = (model.members || []).find(function (m) { return m.geomKey === bk; });
+                    if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === bk; })) {
+                        state.project.options.excludedMemberItems.push({
+                            key: bk,
+                            kind: bMem ? bMem.kind : 'secondary_beam',
+                            label: 'Removed for merge: ' + (bMem ? ((bMem.kind || 'beam') + ' ' + (bMem.gridInfo || ('#' + bMem.id))) : bk)
+                        });
+                    }
+                });
+            }
 
             var mergedCount = 0;
             chains.forEach(function (ch) {
@@ -7500,9 +7550,10 @@
             ensureModelGenerated();
             renderOverviewStats();
             renderRemovedMembersList();
+            renderCustomBeamsList();
             renderEntityInspector(null);
             if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
-            var msg = 'Merged ' + mergedCount + ' continuous beam(s) and cleaned orphan split node(s).' + (skippedColJunctions > 0 ? ' (Skipped ' + skippedColJunctions + ' column joint(s).)' : '') + ' (Ctrl+Z to undo)';
+            var msg = 'Merged ' + mergedCount + ' continuous beam(s) and cleaned orphan split node(s).' + (skippedColNodes.length > 0 ? ' (Skipped ' + skippedColNodes.length + ' column joint(s).)' : '') + ' (Ctrl+Z to undo)';
             showToast(msg, 'success');
         }
 
@@ -8143,7 +8194,7 @@
         }
 
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').onclick = openSplitBeamNodesModal;
-        if ($('btn-merge-beams')) $('btn-merge-beams').onclick = mergeSelectedMainBeams;
+        if ($('btn-merge-beams')) $('btn-merge-beams').onclick = function () { mergeSelectedMainBeams(); };
         if ($('btn-shift-entities')) $('btn-shift-entities').onclick = shiftSelectedEntities;
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').onclick = openCopyPasteLevelModal;
         $('btn-shift-sec-x').onclick = function () {
