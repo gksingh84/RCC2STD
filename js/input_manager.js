@@ -50,38 +50,40 @@
                 { id: 'lv_roof', name: 'Roof Beam', category: 'roof', elevation: null, reference: 'ROC', mandatory: true, enabled: true, hasBeams: true, hasSlab: true }
             ],
             column: {
-                dimX: null,
-                dimZ: null,
+                dimX: 400,
+                dimZ: 600,
                 sectionType: 'PRISMATIC',
-                orientation: '' // '' = unconfirmed; '0' or '90' = explicitly confirmed
+                orientation: '0' // Default BETA = 0°
             },
             beams: {
-                plinth:     { label: 'Plinth Beams',     mainW: null, mainD: null, secW: null, secD: null },
-                tie:        { label: 'Tie Beams',        mainW: null, mainD: null, secW: null, secD: null },
-                floor:      { label: 'Floor Beams',      mainW: null, mainD: null, secW: null, secD: null },
-                roof:       { label: 'Roof Beams',       mainW: null, mainD: null, secW: null, secD: null },
+                plinth:     { label: 'Plinth Beams',     mainW: 300, mainD: 600, secW: 250, secD: 500 },
+                tie:        { label: 'Tie Beams',        mainW: 250, mainD: 500, secW: 250, secD: 500 },
+                floor:      { label: 'Floor Beams',      mainW: 300, mainD: 600, secW: 250, secD: 500 },
+                roof:       { label: 'Roof Beams',       mainW: 300, mainD: 600, secW: 250, secD: 500 },
                 additional: { label: 'Additional Beams', mainW: null, mainD: null, secW: null, secD: null }
             },
             extraBeamSections: [],
             slabs: {
-                mode: '', // '' = unconfirmed; 'disabled' or 'plates'
-                floorThickness: null,
-                roofThickness: null,
+                mode: 'panels', // Default: Enabled - Single Plate per Panel
+                floorThickness: 150,
+                roofThickness: 125,
                 meshSize: 1.25,
                 splitBeamsAtMesh: true,
                 extraThicknesses: []
             },
-            materials: {
-                name: '',
-                e: null,
-                poisson: null,
-                density: null,
-                alpha: null,
-                damping: null,
-                assignZeroDensityToSlabs: true,
-                slabMatName: '',
-                slabMatDensity: 0.001
-            },
+            materials: (typeof global.Geometry !== 'undefined' && InputManager.getMaterialPreset)
+                ? InputManager.getMaterialPreset('M25', 'METER', 'KN')
+                : {
+                    name: 'CONC_M25',
+                    e: 25000000,
+                    poisson: 0.17,
+                    density: 25,
+                    alpha: 1e-5,
+                    damping: 0.05,
+                    assignZeroDensityToSlabs: true,
+                    slabMatName: 'CONC_M25_ZERO',
+                    slabMatDensity: 0.001
+                },
             overrides: {
                 columns: [],
                 beams: []
@@ -95,9 +97,9 @@
                 includePlinthSecondaryBeams: false,
                 genSupports: true,
                 includeJobInfo: true,
-                supportType: '', // '' = unconfirmed; 'FIXED', 'PINNED', 'CUSTOM'
+                supportType: 'FIXED', // Default: FIXED supports
                 supportReleases: [],
-                beamArrangement: '', // '' = unconfirmed
+                beamArrangement: 'sec_along_x', // Default: Main + Secondary Beams Along X
                 beamArrangementNote: '',
                 secondaryCountPerBay: 1,
                 splitMainAtSecondary: true,
@@ -178,9 +180,9 @@
 
         p.column = {
             dimX: 400,
-            dimZ: 700,
+            dimZ: 600,
             sectionType: 'PRISMATIC',
-            orientation: '' // Must be explicitly confirmed by user
+            orientation: '0'
         };
 
         p.beams = {
@@ -192,35 +194,23 @@
         };
 
         p.slabs = {
-            mode: '', // Must be explicitly confirmed by user
+            mode: 'panels',
             floorThickness: 150,
-            roofThickness: 150,
+            roofThickness: 125,
             meshSize: 1.25,
             splitBeamsAtMesh: true,
             extraThicknesses: []
         };
 
-        // Material constants left intentionally blank until user confirms
-        p.materials = {
-            name: '',
-            e: null,
-            poisson: null,
-            density: null,
-            alpha: null,
-            damping: null
-        };
+        // Default M25 concrete reference values (IS 456)
+        p.materials = InputManager.getMaterialPreset('M25', p.lengthUnit, p.forceUnit);
 
-        p.options.beamArrangement = ''; // Must be confirmed by user
-        p.options.beamArrangementNote = 'Source document note: "SECONDARY BEAMS ALONG LARGER SPAN". Please select the desired arrangement and secondary beam count per bay.';
-        p.options.supportType = ''; // Must be confirmed by user
+        p.options.beamArrangement = 'sec_along_x';
+        p.options.beamArrangementNote = 'Default: Main + Secondary Beams Along X-Direction (1 secondary beam per bay).';
+        p.options.supportType = 'FIXED';
         p.unconfirmedNotes = [
             'Tie Beam Below Ground elevation is Not Specified — no beams will be generated there.',
-            'Tie Beam Above Ground elevation is Not Specified — no beams will be generated there.',
-            'Column orientation (BETA 0° vs 90°) must be explicitly confirmed.',
-            'Beam arrangement at grid intersections must be explicitly confirmed.',
-            'Slab modelling option (Frame Only vs Plate Mesh) must be explicitly confirmed.',
-            'Foundation support condition (Fixed / Pinned / User-defined) must be explicitly confirmed.',
-            'Material constants (E, Poisson\'s ratio, Density) must be entered or explicitly loaded from a preset.'
+            'Tie Beam Above Ground elevation is Not Specified — no beams will be generated there.'
         ];
         return p;
     };
@@ -385,13 +375,31 @@
         if (typeof merged.geometry.customXLabels !== 'string') merged.geometry.customXLabels = '';
         if (typeof merged.geometry.customZLabels !== 'string') merged.geometry.customZLabels = '';
         if (!Array.isArray(merged.geometry.additionalZGrids)) merged.geometry.additionalZGrids = [];
-        merged.column = Object.assign({}, base.column, raw.column || {});
         merged.beams = Object.assign({}, base.beams);
+        merged.column = Object.assign({}, base.column, raw.column || {});
+        if (merged.column.dimX === null || merged.column.dimX === undefined || merged.column.dimX === '') merged.column.dimX = 400;
+        if (merged.column.dimZ === null || merged.column.dimZ === undefined || merged.column.dimZ === '') merged.column.dimZ = 600;
+        if (merged.column.orientation !== '0' && merged.column.orientation !== '90') merged.column.orientation = '0';
+
         Object.keys(base.beams).forEach(function (k) {
             merged.beams[k] = Object.assign({}, base.beams[k], (raw.beams && raw.beams[k]) || {});
+            var bd = base.beams[k];
+            ['mainW', 'mainD', 'secW', 'secD'].forEach(function (fk) {
+                if ((merged.beams[k][fk] === null || merged.beams[k][fk] === undefined || merged.beams[k][fk] === '') && bd[fk] !== null) {
+                    merged.beams[k][fk] = bd[fk];
+                }
+            });
         });
         merged.slabs = Object.assign({}, base.slabs, raw.slabs || {});
+        if (!merged.slabs.mode) merged.slabs.mode = 'panels';
+        if (merged.slabs.floorThickness === null || merged.slabs.floorThickness === undefined || merged.slabs.floorThickness === '') merged.slabs.floorThickness = 150;
+        if (merged.slabs.roofThickness === null || merged.slabs.roofThickness === undefined || merged.slabs.roofThickness === '') merged.slabs.roofThickness = 125;
+
         merged.materials = Object.assign({}, base.materials, raw.materials || {});
+        var matBlank = (!merged.materials.name && !(Number(merged.materials.e) > 0) && !(Number(merged.materials.density) > 0));
+        if (matBlank && typeof InputManager.getMaterialPreset === 'function' && typeof global.Geometry !== 'undefined') {
+            merged.materials = InputManager.getMaterialPreset('M25', merged.lengthUnit || 'METER', merged.forceUnit || 'KN');
+        }
         if (merged.materials.assignZeroDensityToSlabs === undefined) {
             merged.materials.assignZeroDensityToSlabs = true;
         }
@@ -403,6 +411,8 @@
             beams: Array.isArray(raw.overrides && raw.overrides.beams) ? raw.overrides.beams : []
         };
         merged.options = Object.assign({}, base.options, raw.options || {});
+        if (!merged.options.supportType) merged.options.supportType = 'FIXED';
+        if (!merged.options.beamArrangement) merged.options.beamArrangement = 'sec_along_x';
         // Upgrade legacy snapshots that defaulted startPlateId=1 without plateNumberingMode
         if (!raw.options || !raw.options.plateNumberingMode) {
             merged.options.plateNumberingMode = 'auto_after_member';
@@ -472,6 +482,9 @@
             var out = lv;
             if (out.category === 'plinth') {
                 out = Object.assign({}, out, { hasSlab: false });
+            }
+            if (out.category === 'roof' && out.roofType !== 'other') {
+                out = Object.assign({}, out, { roofType: 'main' });
             }
             if (out.category === 'floor' && Geometry.isAutoFloorLabel(out.name)) {
                 out = Object.assign({}, out, { name: Geometry.formatFloorTocLabel(out.elevation, merged.lengthUnit || 'METER') });

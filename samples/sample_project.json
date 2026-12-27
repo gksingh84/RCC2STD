@@ -88,7 +88,7 @@
   ],
   "column": {
     "dimX": 400,
-    "dimZ": 700,
+    "dimZ": 600,
     "sectionType": "PRISMATIC",
     "orientation": "0"
   },
@@ -133,7 +133,7 @@
   "slabs": {
     "mode": "plates",
     "floorThickness": 150,
-    "roofThickness": 150,
+    "roofThickness": 125,
     "meshSize": 2.5,
     "splitBeamsAtMesh": true,
     "extraThicknesses": []
@@ -165,7 +165,7 @@
     "supportType": "FIXED",
     "supportReleases": [],
     "beamArrangement": "sec_larger_span_auto",
-    "beamArrangementNote": "Source document note: \"SECONDARY BEAMS ALONG LARGER SPAN\". Please select the desired arrangement and secondary beam count per bay.",
+    "beamArrangementNote": "Default: Main + Secondary Beams Along X-Direction (1 secondary beam per bay).",
     "secondaryCountPerBay": 1,
     "splitMainAtSecondary": true,
     "releaseSecondaryBeams": true,
@@ -238,11 +238,6 @@
   },
   "unconfirmedNotes": [
     "Tie Beam Below Ground elevation is Not Specified — no beams will be generated there.",
-    "Tie Beam Above Ground elevation is Not Specified — no beams will be generated there.",
-    "Column orientation (BETA 0° vs 90°) must be explicitly confirmed.",
-    "Beam arrangement at grid intersections must be explicitly confirmed.",
-    "Slab modelling option (Frame Only vs Plate Mesh) must be explicitly confirmed.",
-    "Foundation support condition (Fixed / Pinned / User-defined) must be explicitly confirmed.",
-    "Material constants (E, Poisson's ratio, Density) must be entered or explicitly loaded from a preset."
+    "Tie Beam Above Ground elevation is Not Specified — no beams will be generated there."
   ]
 }

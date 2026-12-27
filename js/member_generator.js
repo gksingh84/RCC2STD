@@ -519,18 +519,56 @@
                 secEnd: (data.secEnd !== undefined && data.secEnd !== null) ? data.secEnd : null,
                 length: Geometry.round(len, 4),
                 source: data.source || '',
-                fromMerge: Boolean(data.fromMerge)
+                fromMerge: Boolean(data.fromMerge),
+                preferredId: (data.preferredId && isFinite(Number(data.preferredId)) && Number(data.preferredId) > 0) ? Number(data.preferredId) : null
             };
             members.push(mem);
             return mem;
         }
 
-        // Precompute primary grid nodes across all active levels (so numbering is clean & supports are marked)
+        // Precompute level plans (secondary beams + plate mesh splits + per-level X/Z grid ranges)
+        for (var lp = 0; lp < levels.length; lp++) {
+            levelPlans[levels[lp].id] = MemberGenerator.computeLevelPlan(project, grid, levels[lp]);
+        }
+
+        // Main Roof vs Other Roof (e.g. Staircase / Mumty) column-stopping rules:
+        // Only columns within an "Other Roof"'s X/Z grid range continue above the highest Main Roof.
+        var mainRoofElev = null;
+        for (var mr = 0; mr < levels.length; mr++) {
+            if (levels[mr].category === 'roof' && levels[mr].roofType !== 'other') {
+                if (mainRoofElev === null || levels[mr].elevation > mainRoofElev) {
+                    mainRoofElev = levels[mr].elevation;
+                }
+            }
+        }
+        function isOtherRoofAboveMain(lv) {
+            return Boolean(
+                lv &&
+                lv.category === 'roof' &&
+                lv.roofType === 'other' &&
+                mainRoofElev !== null &&
+                lv.elevation > mainRoofElev + 1e-5
+            );
+        }
+        function isGridPtInLevelRange(lv, ix, iz) {
+            var plan = levelPlans[lv.id];
+            if (!plan) return true;
+            var xr = plan.xRange, zr = plan.zRange;
+            return (!xr || (ix >= xr.minIdx && ix <= xr.maxIdx)) &&
+                   (!zr || (iz >= zr.minIdx && iz <= zr.maxIdx));
+        }
+        function isColAllowedAtLevel(lv, ix, iz) {
+            if (!isOtherRoofAboveMain(lv)) return true;
+            return isGridPtInLevelRange(lv, ix, iz);
+        }
+
+        // Precompute primary grid nodes across all active levels (skipping outside Other Roof extents)
         for (var li = 0; li < levels.length; li++) {
             var lv = levels[li];
             var isFounding = (lv.elevation === lowestElev && opt.genSupports && opt.supportType);
             for (var ix = 0; ix < grid.xCoords.length; ix++) {
                 for (var iz = 0; iz < grid.zCoords.length; iz++) {
+                    if (!isColAllowedAtLevel(lv, ix, iz)) continue;
                     var xLabel = grid.xLabels[ix];
                     var zLabel = grid.zLabels[iz];
                     var colExcluded = isColumnExcluded(excludedCols, xLabel, zLabel);
@@ -543,11 +581,6 @@
                     });
                 }
             }
-        }
-
-        // Precompute level plans (secondary beams + plate mesh splits)
-        for (var lp = 0; lp < levels.length; lp++) {
-            levelPlans[levels[lp].id] = MemberGenerator.computeLevelPlan(project, grid, levels[lp]);
         }
 
         // Resolve optional base/top elevation overrides for a regular grid column
@@ -570,15 +603,30 @@
 
         function emitColumnsForStory(lvBot, lvTop) {
             if (!opt.genColumns) return;
-            var storyLabel = lvBot.name + ' -> ' + lvTop.name;
+            var botLevelIdx = levels.indexOf(lvBot);
             for (var ix = 0; ix < grid.xCoords.length; ix++) {
                 for (var iz = 0; iz < grid.zCoords.length; iz++) {
                     var xLabel = grid.xLabels[ix];
                     var zLabel = grid.zLabels[iz];
                     if (isColumnExcluded(excludedCols, xLabel, zLabel)) continue;
+                    // Stop columns at Main Roof unless this column lies inside this Other Roof's X/Z grid range
+                    if (!isColAllowedAtLevel(lvTop, ix, iz)) continue;
 
+                    // If lvBot is an intermediate Other Roof that doesn't cover this column, drop down to the
+                    // highest valid level below it so the column connects cleanly (no gap across unrelated Mumty roofs)
+                    var effBotLv = lvBot;
+                    if (isOtherRoofAboveMain(lvBot) && !isColAllowedAtLevel(lvBot, ix, iz)) {
+                        for (var bi = botLevelIdx - 1; bi >= 0; bi--) {
+                            if (isColAllowedAtLevel(levels[bi], ix, iz)) {
+                                effBotLv = levels[bi];
+                                break;
+                            }
+                        }
+                    }
+
+                    var storyLabel = effBotLv.name + ' -> ' + lvTop.name;
                     var range = resolveColumnElevRange(xLabel, zLabel);
-                    var yBot = lvBot.elevation;
+                    var yBot = effBotLv.elevation;
                     var yTop = lvTop.elevation;
                     if (range.base !== null && yTop <= range.base + 1e-5) continue;
                     if (range.base !== null && yBot < range.base - 1e-5) yBot = range.base;
@@ -593,8 +641,8 @@
                         var nBot = nodeRegistry.getOrCreate(grid.xCoords[ix], sy1, grid.zCoords[iz], {
                             kind: 'primary',
                             gridLabel: xLabel + '-' + zLabel,
-                            levelId: se === 0 ? lvBot.id : 'zone_split',
-                            levelName: se === 0 ? lvBot.name : ('Elev ' + Geometry.fmtNum(sy1, 3))
+                            levelId: se === 0 ? effBotLv.id : 'zone_split',
+                            levelName: se === 0 ? effBotLv.name : ('Elev ' + Geometry.fmtNum(sy1, 3))
                         });
                         var nTop = nodeRegistry.getOrCreate(grid.xCoords[ix], sy2, grid.zCoords[iz], {
                             kind: 'primary',
@@ -605,8 +653,8 @@
                         addMember(nBot, nTop, {
                             kind: 'column',
                             levelId: lvTop.id,
-                            levelName: (sy2 !== lvTop.elevation || sy1 !== lvBot.elevation)
-                                ? (lvBot.name + ' (' + Geometry.fmtNum(sy1, 3) + ') -> ' + Geometry.fmtNum(sy2, 3))
+                            levelName: (sy2 !== lvTop.elevation || sy1 !== effBotLv.elevation)
+                                ? (effBotLv.name + ' (' + Geometry.fmtNum(sy1, 3) + ') -> ' + Geometry.fmtNum(sy2, 3))
                                 : storyLabel,
                             direction: 'Y',
                             gridInfo: xLabel + '-' + zLabel,
@@ -1275,7 +1323,8 @@
                     depthMm: Number(mg.depthMm) || 0,
                     beta: Number(mg.beta) || 0,
                     source: 'Merged Beam: ' + (mg.gridInfo || 'Continuous'),
-                    fromMerge: true
+                    fromMerge: true,
+                    preferredId: (mg.preferredId && isFinite(Number(mg.preferredId)) && Number(mg.preferredId) > 0) ? Number(mg.preferredId) : null
                 });
             }
         }

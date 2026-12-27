@@ -215,6 +215,7 @@
             var ok = ThreePreview.init($('three-container'), $('three-labels'), renderEntityInspector, removeMemberEntity, updateMultiSelectUI, removePlateEntity, updatePickedNodesUI, updateMeasureUI, updatePickedBeamNodesUI);
             if (ok) {
                 ThreePreview.onDoubleClickCallback = openMemberRightClickCard;
+                ThreePreview.onPickBeamOrthoCallback = handlePickBeamOrthoSnap;
                 ThreePreview.resize();
                 if (extBundle) {
                     ThreePreview.updateModel(extBundle.project, extBundle.result, false);
@@ -1179,7 +1180,14 @@
                     optHtml('floor', 'Floor Beam', lv.category) +
                     optHtml('roof', 'Roof Beam', lv.category) +
                     optHtml('additional', 'Additional Level', lv.category) +
-                '</select></td>' +
+                '</select>' +
+                (lv.category === 'roof'
+                    ? '<div style="display:flex;gap:8px;margin-top:4px;font-size:10.5px;color:#334155;white-space:nowrap;" title="Only columns inside an Other Roof\'s X/Z grid range extend above the Main Roof.">' +
+                        '<label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" data-act="roofType" data-val="main" data-idx="' + idx + '"' + (lv.roofType !== 'other' ? ' checked' : '') + '> Main Roof</label>' +
+                        '<label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" data-act="roofType" data-val="other" data-idx="' + idx + '"' + (lv.roofType === 'other' ? ' checked' : '') + '> Other Roof</label>' +
+                      '</div>'
+                    : '') +
+                '</td>' +
                 '<td><input type="number" step="0.001" data-act="elevation" data-idx="' + idx + '" value="' + valOrEmpty(lv.elevation) + '" placeholder="Not specified" class="' + (isBlank && lv.mandatory ? 'error-field' : (isBlank ? 'missing-field' : '')) + '"></td>' +
                 '<td><input type="text" data-act="reference" data-idx="' + idx + '" value="' + escHtml(lv.reference || '') + '"></td>' +
                 '<td><select data-act="mandatory" data-idx="' + idx + '">' +
@@ -1244,17 +1252,28 @@
                 else if (act === 'hasSlab') lv.hasSlab = (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') ? false : el.checked;
                 else if (act === 'slabThicknessMm') lv.slabThicknessMm = (el.value === '' ? null : Number(el.value));
                 else if (act === 'xRange' || act === 'zRange') lv[act] = el.value.trim();
+                else if (act === 'roofType') {
+                    var rVal = el.getAttribute('data-val') || 'main';
+                    lv.roofType = rVal;
+                    renderLevelsTable();
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    return;
+                }
                 else if (act === 'category') {
                     lv.category = el.value;
+                    if (lv.category === 'roof' && lv.roofType !== 'other') {
+                        lv.roofType = 'main';
+                    }
                     if (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') {
                         lv.hasSlab = false;
                         lv.xRange = '';
                         lv.zRange = '';
-                        renderLevelsTable();
-                        ensureModelGenerated();
-                        renderOverviewStats();
-                        return;
                     }
+                    renderLevelsTable();
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    return;
                 }
                 else if (act === 'mandatory') lv.mandatory = (el.value === 'true');
                 else if (act === 'elevation') {
@@ -1335,18 +1354,31 @@
         var scaleY = (H - topPad - botPad) / range;
 
         var svg = ['<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="max-width:600px;font-family:monospace;">'];
-        // Columns line representation
         var topPx = H - botPad - (maxY - minY) * scaleY;
         var botPx = H - botPad;
-        [150, 270, 390].forEach(function (cx) {
-            svg.push('<line x1="' + cx + '" y1="' + topPx + '" x2="' + cx + '" y2="' + botPx + '" stroke="#3b82f6" stroke-width="4"/>');
+        var mainRoofLv = null;
+        levels.forEach(function (lv) {
+            if (lv.category === 'roof' && lv.roofType !== 'other') {
+                if (!mainRoofLv || lv.elevation > mainRoofLv.elevation) mainRoofLv = lv;
+            }
+        });
+        var mainRoofTopPx = mainRoofLv ? (H - botPad - (mainRoofLv.elevation - minY) * scaleY) : topPx;
+        var hasHigherOtherRoof = Boolean(mainRoofLv && maxY > mainRoofLv.elevation + 1e-5);
+        // Columns line representation: outer columns stop at Main Roof if higher Other Roofs exist
+        [150, 270, 390].forEach(function (cx, cIdx) {
+            var colTopPx = (hasHigherOtherRoof && cIdx !== 1) ? mainRoofTopPx : topPx;
+            svg.push('<line x1="' + cx + '" y1="' + colTopPx + '" x2="' + cx + '" y2="' + botPx + '" stroke="#3b82f6" stroke-width="4"/>');
         });
         levels.forEach(function (lv) {
             var yPx = H - botPad - (lv.elevation - minY) * scaleY;
-            var stroke = lv.hasBeams ? '#f59e0b' : '#ef4444';
-            svg.push('<line x1="120" y1="' + yPx + '" x2="420" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
+            var isOtherRoof = (lv.category === 'roof' && lv.roofType === 'other');
+            var stroke = lv.hasBeams ? (isOtherRoof ? '#7c3aed' : '#f59e0b') : '#ef4444';
+            var x1 = isOtherRoof ? 210 : 120;
+            var x2 = isOtherRoof ? 330 : 420;
+            var rTag = lv.category === 'roof' ? (isOtherRoof ? ' [Other Roof]' : ' [Main Roof]') : '';
+            svg.push('<line x1="' + x1 + '" y1="' + yPx + '" x2="' + x2 + '" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
             svg.push('<text x="112" y="' + (yPx + 4) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#0f172a">' + lv.elevation + ' ' + u + '</text>');
-            svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
+            svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + rTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
         });
         svg.push('</svg>');
         wrap.innerHTML = svg.join('');
@@ -2501,6 +2533,484 @@
             });
         }
         refreshBeamPreview();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3D Model Preview: Add Cantilever Beam(s) from Face of Column
+    // -------------------------------------------------------------------------
+    function openAddCantileverBeamModal() {
+        ensureModelGenerated();
+        var model = state.lastResult && state.lastResult.model;
+        if (!model || !model.nodes || model.nodes.length === 0) {
+            showToast('Generate a model first before adding cantilever beams.', 'warning');
+            return;
+        }
+        var isMM = state.project.lengthUnit === 'MILLIMETER';
+        var toM = isMM ? 0.001 : 1.0;
+        var u = isMM ? 'mm' : 'm';
+        var dec = isMM ? 1 : 3;
+
+        // Pre-fill support nodes from selected columns (top node), selected nodes, or picked beam nodes
+        var initNodeIds = [];
+        var seenInit = Object.create(null);
+        function pushInitNode(nid) {
+            var id = parseInt(nid, 10);
+            if (!id || !model.nodeById[id] || seenInit[id]) return;
+            seenInit[id] = true;
+            initNodeIds.push(id);
+        }
+        if (ThreePreview.initialized) {
+            var selCols = (ThreePreview.getSelectedMembers ? ThreePreview.getSelectedMembers() : []).filter(function (it) { return it.kind === 'column'; });
+            if (selCols.length > 0) {
+                selCols.forEach(function (ce) {
+                    var cm = model.members.find(function (m) { return m.id === ce.id; });
+                    if (!cm) return;
+                    var a = model.nodeById[cm.n1], b = model.nodeById[cm.n2];
+                    if (a && b) pushInitNode(a.y >= b.y ? a.id : b.id);
+                });
+            } else {
+                var selNodes = ThreePreview.getSelectedNodes ? ThreePreview.getSelectedNodes() : [];
+                if (selNodes.length > 0) {
+                    selNodes.forEach(function (sn) { pushInitNode(sn.id); });
+                } else {
+                    var bNodes = ThreePreview.getBeamNodes ? ThreePreview.getBeamNodes() : [];
+                    bNodes.forEach(function (bn) { pushInitNode(bn.id); });
+                }
+            }
+        }
+
+        // Helper: find attached column at a node (prefer column below the node, else above)
+        function findColAtNode(nodeId) {
+            var below = null, above = null;
+            var nd = model.nodeById[nodeId];
+            if (!nd) return null;
+            for (var i = 0; i < model.members.length; i++) {
+                var m = model.members[i];
+                if (m.kind !== 'column') continue;
+                if (m.n1 !== nodeId && m.n2 !== nodeId) continue;
+                var otherId = (m.n1 === nodeId) ? m.n2 : m.n1;
+                var other = model.nodeById[otherId];
+                if (other && other.y < nd.y - 1e-4) below = m;
+                else if (!above) above = m;
+            }
+            return below || above;
+        }
+
+        // Exact distance from column centerline to outer face along unit direction (ux, uz) in meters
+        function getColumnFaceOffsetM(colMem, ux, uz) {
+            if (!colMem) return 0;
+            if (colMem.shape === 'circular') {
+                return Math.max(0, (Number(colMem.diaMm || colMem.dimXMm || 0)) / 2000);
+            }
+            var dxMm = Number(colMem.dimXMm) || 0;
+            var dzMm = Number(colMem.dimZMm) || 0;
+            if (dxMm <= 0 || dzMm <= 0) return 0;
+            var halfX = dxMm / 2000;
+            var halfZ = dzMm / 2000;
+            var betaRad = ((Number(colMem.beta) || 0) * Math.PI) / 180;
+            var cosB = Math.cos(betaRad), sinB = Math.sin(betaRad);
+            // World -> column local (matches ThreePreview mesh.rotation.y = +betaRad)
+            var lx = ux * cosB - uz * sinB;
+            var lz = ux * sinB + uz * cosB;
+            var tx = Math.abs(lx) > 1e-6 ? halfX / Math.abs(lx) : Infinity;
+            var tz = Math.abs(lz) > 1e-6 ? halfZ / Math.abs(lz) : Infinity;
+            return Math.min(tx, tz);
+        }
+
+        function resolveDirVec(dirVal, angleDeg) {
+            if (dirVal === '+X') return { ux: 1, uz: 0, lbl: '+X' };
+            if (dirVal === '-X') return { ux: -1, uz: 0, lbl: '-X' };
+            if (dirVal === '+Z') return { ux: 0, uz: 1, lbl: '+Z' };
+            if (dirVal === '-Z') return { ux: 0, uz: -1, lbl: '-Z' };
+            var rad = ((Number(angleDeg) || 0) * Math.PI) / 180;
+            return { ux: Math.cos(rad), uz: Math.sin(rad), lbl: (Number(angleDeg) || 0) + '°' };
+        }
+
+        var defW = Number((state.project.beams && state.project.beams.floor && state.project.beams.floor.mainW) || 300);
+        var defD = Number((state.project.beams && state.project.beams.floor && state.project.beams.floor.mainD) || 600);
+        var defLen = isMM ? 1500 : 1.5;
+        var nextIdx = ((state.project.options && state.project.options.customNodeBeams) || []).length + 1;
+
+        var bodyHtml =
+            '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
+                '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;color:#334155;line-height:1.45;">' +
+                    'In STAAD.Pro, cantilever beams must connect to the column centerline node. When <strong>From Face of Column</strong> is chosen, RCC2STD automatically adds the exact half-column face offset (accounting for column shape, size, and BETA angle) so the tip projects to the exact clear distance beyond the column face.' +
+                '</div>' +
+                '<div class="field">' +
+                    '<label>Support Node ID(s) <span class="req-star">*</span> <span style="font-weight:400;color:#64748b;">(comma-separated, pre-filled from selected column top / node)</span></label>' +
+                    '<input type="text" id="cant-nodes" value="' + escHtml(initNodeIds.join(', ')) + '" placeholder="e.g. 45 or 45, 46, 47" style="width:100%;font-size:12px;">' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">' +
+                    '<div class="field"><label>Direction</label>' +
+                        '<select id="cant-dir" style="width:100%;font-size:12px;">' +
+                            '<option value="+X">+X (Right)</option>' +
+                            '<option value="-X">-X (Left)</option>' +
+                            '<option value="+Z">+Z (Front / Down)</option>' +
+                            '<option value="-Z">-Z (Back / Up)</option>' +
+                            '<option value="custom">Custom Angle (°)</option>' +
+                        '</select></div>' +
+                    '<div class="field"><label>Measured From</label>' +
+                        '<select id="cant-ref" style="width:100%;font-size:12px;">' +
+                            '<option value="face" selected>Face of Column (Clear)</option>' +
+                            '<option value="center">Column Centerline</option>' +
+                        '</select></div>' +
+                    '<div class="field"><label>Projection Length (' + u + ') <span class="req-star">*</span></label>' +
+                        '<input type="number" id="cant-len" step="' + (isMM ? '50' : '0.1') + '" min="0.01" value="' + defLen + '" style="width:100%;font-size:12px;"></div>' +
+                '</div>' +
+                '<div id="cant-angle-wrap" style="display:none;">' +
+                    '<label style="font-size:11.5px;font-weight:600;display:block;margin-bottom:3px;">Angle in XZ Plan (degrees from +X toward +Z)</label>' +
+                    '<input type="number" id="cant-angle" step="1" value="45" style="width:140px;font-size:12px;">' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;">' +
+                    '<div class="field"><label>Width W (mm)</label><input type="number" id="cant-w" min="50" step="10" value="' + defW + '" style="width:100%;font-size:12px;"></div>' +
+                    '<div class="field"><label>Depth D (mm)</label><input type="number" id="cant-d" min="50" step="10" value="' + defD + '" style="width:100%;font-size:12px;"></div>' +
+                    '<div class="field"><label>Beam Kind</label>' +
+                        '<select id="cant-kind" style="width:100%;font-size:12px;">' +
+                            '<option value="additional_beam" selected>Additional Beam</option>' +
+                            '<option value="main_beam">Main Beam</option>' +
+                            '<option value="secondary_beam">Secondary Beam</option>' +
+                        '</select></div>' +
+                    '<div class="field"><label>Label Prefix</label><input type="text" id="cant-label" value="CANT" style="width:100%;font-size:12px;"></div>' +
+                '</div>' +
+                '<label class="checkbox-row" style="font-size:11.5px;"><input type="checkbox" id="cant-edge-beam"><span>Connect cantilever tip nodes with edge beam (when 2+ cantilevers added)</span></label>' +
+                '<div id="cant-preview" style="font-size:11.5px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;max-height:140px;overflow-y:auto;color:#1e3a8a;line-height:1.45;"></div>' +
+            '</div>';
+
+        function parseNodeIds() {
+            var raw = ($('cant-nodes') ? $('cant-nodes').value : '');
+            var out = [], seen = Object.create(null);
+            raw.split(/[\s,;]+/).forEach(function (tok) {
+                var id = parseInt(tok, 10);
+                if (id > 0 && !seen[id]) { seen[id] = true; out.push(id); }
+            });
+            return out;
+        }
+
+        function computePlan() {
+            var ids = parseNodeIds();
+            var dirVal = $('cant-dir') ? $('cant-dir').value : '+X';
+            var angleDeg = $('cant-angle') ? $('cant-angle').value : 0;
+            var dv = resolveDirVec(dirVal, angleDeg);
+            var refMode = $('cant-ref') ? $('cant-ref').value : 'face';
+            var projVal = Number($('cant-len') ? $('cant-len').value : 0);
+            var projM = projVal * toM;
+            var rows = [];
+            ids.forEach(function (nid) {
+                var nd = model.nodeById[nid];
+                if (!nd) { rows.push({ id: nid, missing: true }); return; }
+                var col = findColAtNode(nid);
+                var faceOffsetM = (refMode === 'face') ? getColumnFaceOffsetM(col, dv.ux, dv.uz) : 0;
+                var totalLenM = faceOffsetM + projM;
+                var n1M = { x: nd.x * toM, y: nd.y * toM, z: nd.z * toM };
+                var n2M = {
+                    x: Geometry.round(n1M.x + dv.ux * totalLenM, 4),
+                    y: Geometry.round(n1M.y, 4),
+                    z: Geometry.round(n1M.z + dv.uz * totalLenM, 4)
+                };
+                rows.push({
+                    id: nid,
+                    nd: nd,
+                    col: col,
+                    dirLbl: dv.lbl,
+                    ux: dv.ux,
+                    uz: dv.uz,
+                    faceOffsetM: faceOffsetM,
+                    projM: projM,
+                    totalLenM: totalLenM,
+                    n1M: { x: Geometry.round(n1M.x, 4), y: Geometry.round(n1M.y, 4), z: Geometry.round(n1M.z, 4) },
+                    n2M: n2M
+                });
+            });
+            return rows;
+        }
+
+        function refreshPreview() {
+            if ($('cant-angle-wrap')) {
+                $('cant-angle-wrap').style.display = ($('cant-dir') && $('cant-dir').value === 'custom') ? 'block' : 'none';
+            }
+            var pv = $('cant-preview');
+            if (!pv) return;
+            var rows = computePlan();
+            if (rows.length === 0) {
+                pv.innerHTML = 'Enter at least one valid support Node ID (or select column(s)/node(s) in the 3D view first).';
+                return;
+            }
+            var lines = rows.map(function (r) {
+                if (r.missing) return '<div style="color:#991b1b;">Node #' + r.id + ': not found in current model.</div>';
+                var colTxt = r.col
+                    ? (r.col.shape === 'circular'
+                        ? ('Col Ø' + (r.col.diaMm || r.col.dimXMm) + ' mm')
+                        : ('Col ' + r.col.dimXMm + '×' + r.col.dimZMm + ' mm β=' + (r.col.beta || 0) + '°'))
+                    : 'No column attached (offset = 0)';
+                var offDisp = isMM ? Geometry.fmtNum(r.faceOffsetM * 1000, 0) + ' mm' : Geometry.fmtNum(r.faceOffsetM, 3) + ' m';
+                var clrDisp = isMM ? Geometry.fmtNum(r.projM * 1000, 0) + ' mm' : Geometry.fmtNum(r.projM, 3) + ' m';
+                var totDisp = isMM ? Geometry.fmtNum(r.totalLenM * 1000, 0) + ' mm' : Geometry.fmtNum(r.totalLenM, 3) + ' m';
+                return '<div><strong>Node #' + r.id + '</strong>' + (r.nd.gridLabel ? ' (' + escHtml(r.nd.gridLabel) + ')' : '') + ' · ' + colTxt +
+                    ' → Face offset: <b>' + offDisp + '</b> + Clear: <b>' + clrDisp + '</b> = <b>' + totDisp + ' C/L</b> (' + r.dirLbl + ')</div>';
+            });
+            pv.innerHTML = lines.join('');
+        }
+
+        showModal('Add Cantilever Beam(s) from Column Face', bodyHtml, [
+            { label: 'Cancel', cls: 'btn' },
+            {
+                label: 'Create Cantilever Beam(s)',
+                cls: 'btn btn-success',
+                onClick: function () {
+                    var rows = computePlan().filter(function (r) { return !r.missing; });
+                    if (rows.length === 0) {
+                        showToast('Enter at least one valid support Node ID.', 'warning');
+                        return;
+                    }
+                    var projVal = Number($('cant-len') ? $('cant-len').value : 0);
+                    if (!(projVal > 0)) {
+                        showToast('Enter a positive cantilever projection length.', 'warning');
+                        return;
+                    }
+                    var w = Number($('cant-w') ? $('cant-w').value : 0);
+                    var d = Number($('cant-d') ? $('cant-d').value : 0);
+                    if (!(w > 0) || !(d > 0)) {
+                        showToast('Enter positive beam Width and Depth (mm).', 'warning');
+                        return;
+                    }
+                    var kind = ($('cant-kind') && $('cant-kind').value) || 'additional_beam';
+                    var prefix = ($('cant-label') && $('cant-label').value.trim()) || 'CANT';
+                    var addEdge = Boolean($('cant-edge-beam') && $('cant-edge-beam').checked);
+
+                    if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                    push3DUndoSnapshot('Add ' + rows.length + ' cantilever beam(s)');
+
+                    var createdTips = [];
+                    rows.forEach(function (r, idx) {
+                        var lbl = prefix + '-' + (nextIdx + idx);
+                        state.project.options.customNodeBeams.push({
+                            id: InputManager.uid('cb'),
+                            label: lbl,
+                            kind: kind,
+                            widthMm: w,
+                            depthMm: d,
+                            beta: 0,
+                            n1M: r.n1M,
+                            n2M: r.n2M
+                        });
+                        createdTips.push({ n2M: r.n2M, ux: r.ux, uz: r.uz, y: r.n2M.y });
+                    });
+
+                    // Optional edge / facia beam connecting cantilever tips sorted along perpendicular axis
+                    var edgeCount = 0;
+                    if (addEdge && createdTips.length >= 2) {
+                        var ux0 = createdTips[0].ux, uz0 = createdTips[0].uz;
+                        // Perpendicular unit vector (-uz, ux)
+                        var px = -uz0, pz = ux0;
+                        createdTips.sort(function (a, b) {
+                            if (Math.abs(a.y - b.y) > 0.05) return a.y - b.y;
+                            return (a.n2M.x * px + a.n2M.z * pz) - (b.n2M.x * px + b.n2M.z * pz);
+                        });
+                        for (var ti = 0; ti < createdTips.length - 1; ti++) {
+                            var ta = createdTips[ti], tb = createdTips[ti + 1];
+                            if (Math.abs(ta.y - tb.y) > 0.05) continue;
+                            var distTip = Math.hypot(tb.n2M.x - ta.n2M.x, tb.n2M.z - ta.n2M.z);
+                            if (distTip < 0.05) continue;
+                            edgeCount++;
+                            state.project.options.customNodeBeams.push({
+                                id: InputManager.uid('cb'),
+                                label: prefix + '-EDGE-' + edgeCount,
+                                kind: kind,
+                                widthMm: w,
+                                depthMm: d,
+                                beta: 0,
+                                n1M: ta.n2M,
+                                n2M: tb.n2M
+                            });
+                        }
+                    }
+
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    renderCustomBeamsList();
+                    if (ThreePreview.initialized) {
+                        ThreePreview.updateModel(state.project, state.lastResult, true);
+                    }
+                    showToast('Created ' + rows.length + ' cantilever beam(s)' + (edgeCount ? ' + ' + edgeCount + ' edge beam(s)' : '') + ' (' + w + '×' + d + ' mm). (Ctrl+Z to undo)', 'success');
+                }
+            }
+        ]);
+
+        ['cant-nodes', 'cant-dir', 'cant-ref', 'cant-len', 'cant-angle'].forEach(function (id) {
+            var el = $(id);
+            if (!el) return;
+            el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', refreshPreview);
+        });
+        refreshPreview();
+    }
+
+    // Helper: true when collinear span (p1M->p2M) covers segment (s1M->s2M)
+    function isSpanCoveringSegment(p1M, p2M, s1M, s2M) {
+        if (!p1M || !p2M || !s1M || !s2M) return false;
+        var dx = p2M.x - p1M.x, dy = p2M.y - p1M.y, dz = p2M.z - p1M.z;
+        var len2 = dx * dx + dy * dy + dz * dz;
+        if (len2 < 1e-8) return false;
+        function checkPt(pt) {
+            var t = ((pt.x - p1M.x) * dx + (pt.y - p1M.y) * dy + (pt.z - p1M.z) * dz) / len2;
+            if (t < -0.002 || t > 1.002) return false;
+            var px = p1M.x + dx * t, py = p1M.y + dy * t, pz = p1M.z + dz * t;
+            return Math.hypot(pt.x - px, pt.y - py, pt.z - pz) <= 0.015;
+        }
+        return checkPt(s1M) && checkPt(s2M);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3D Model Preview: Orthogonal Snap From Picked Node 1 to Any Target Beam
+    // -------------------------------------------------------------------------
+    function handlePickBeamOrthoSnap(node1Ent, snap) {
+        if (!node1Ent || !snap || !snap.beamMem || !snap.snapM) return;
+        ensureModelGenerated();
+        var model = state.lastResult && state.lastResult.model;
+        if (!model || !model.nodeById) return;
+        var isMM = state.project.lengthUnit === 'MILLIMETER';
+        var toM = isMM ? 0.001 : 1.0;
+        var u = isMM ? 'mm' : 'm';
+        var mem = snap.beamMem;
+        var n1 = model.nodeById[node1Ent.id];
+        var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+        if (!n1 || !a || !b) return;
+
+        var n1M = { x: Geometry.round(n1.x * toM, 4), y: Geometry.round(n1.y * toM, 4), z: Geometry.round(n1.z * toM, 4) };
+        var sM = { x: Geometry.round(snap.snapM.x, 4), y: Geometry.round(snap.snapM.y, 4), z: Geometry.round(snap.snapM.z, 4) };
+        var aM = { x: Geometry.round(a.x * toM, 4), y: Geometry.round(a.y * toM, 4), z: Geometry.round(a.z * toM, 4) };
+        var bM = { x: Geometry.round(b.x * toM, 4), y: Geometry.round(b.y * toM, 4), z: Geometry.round(b.z * toM, 4) };
+
+        var defW = Number(mem.widthMm || (state.project.beams && state.project.beams.floor && state.project.beams.floor.secW) || 250);
+        var defD = Number(mem.depthMm || (state.project.beams && state.project.beams.floor && state.project.beams.floor.secD) || 500);
+        var nextIdx = ((state.project.options && state.project.options.customNodeBeams) || []).length + 1;
+
+        var bodyHtml =
+            '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
+                '<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:8px 10px;color:#166534;line-height:1.45;">' +
+                    '<strong>Orthogonal Snap Detected</strong> from <b>Node #' + n1.id + '</b>' + (n1.gridLabel ? ' (' + escHtml(n1.gridLabel) + ')' : '') +
+                    ' perpendicular to <b>Beam #' + mem.id + '</b>' + (mem.gridInfo ? ' (' + escHtml(mem.gridInfo) + ')' : '') + '.<br>' +
+                    'Snap Point: <b>(' + sM.x.toFixed(3) + ', ' + sM.y.toFixed(3) + ', ' + sM.z.toFixed(3) + ') m</b> · Length: <b>' + (isMM ? (snap.lenM * 1000).toFixed(0) + ' mm' : snap.lenM.toFixed(3) + ' m') + '</b>' +
+                    (snap.sameElev ? '' : '<div style="color:#92400e;margin-top:3px;">Note: Target beam is at a different elevation (inclined beam will be created).</div>') +
+                '</div>' +
+                '<div style="font-size:11.5px;color:#475569;">Target Beam #' + mem.id + ' will be automatically <strong>split at the snap point</strong> to create a properly connected T-junction node for STAAD.Pro.</div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;">' +
+                    '<div class="field"><label>Width W (mm)</label><input type="number" id="ob-w" min="50" step="10" value="' + defW + '" style="width:100%;font-size:12px;"></div>' +
+                    '<div class="field"><label>Depth D (mm)</label><input type="number" id="ob-d" min="50" step="10" value="' + defD + '" style="width:100%;font-size:12px;"></div>' +
+                    '<div class="field"><label>Beam Kind</label><select id="ob-kind" style="width:100%;font-size:12px;">' +
+                        '<option value="secondary_beam" selected>Secondary Beam</option>' +
+                        '<option value="main_beam">Main Beam</option>' +
+                        '<option value="additional_beam">Additional Beam</option>' +
+                    '</select></div>' +
+                    '<div class="field"><label>Label</label><input type="text" id="ob-label" value="B-ORTHO-' + nextIdx + '" style="width:100%;font-size:12px;"></div>' +
+                '</div>' +
+            '</div>';
+
+        showModal('Create Orthogonal Beam to Target Beam', bodyHtml, [
+            { label: 'Cancel', cls: 'btn' },
+            {
+                label: 'Split Target & Add Beam',
+                cls: 'btn btn-success',
+                onClick: function () {
+                    var w = Number($('ob-w') ? $('ob-w').value : 0);
+                    var d = Number($('ob-d') ? $('ob-d').value : 0);
+                    if (!(w > 0) || !(d > 0)) {
+                        showToast('Enter positive beam Width and Depth (mm).', 'warning');
+                        return;
+                    }
+                    var kind = ($('ob-kind') && $('ob-kind').value) || 'secondary_beam';
+                    var label = ($('ob-label') && $('ob-label').value.trim()) || ('B-ORTHO-' + nextIdx);
+
+                    if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                    if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+                    var cBeams = state.project.options.customNodeBeams;
+
+                    push3DUndoSnapshot('Add orthogonal beam "' + label + '" & split #' + mem.id);
+
+                    // 1. Check if an existing model node already lies at sM (within 10 mm)
+                    var existingNode = model.nodes.find(function (nd) {
+                        return Math.hypot(nd.x * toM - sM.x, nd.y * toM - sM.y, nd.z * toM - sM.z) <= 0.01;
+                    });
+
+                    // 2. Split target beam cleanly at sM if no existing node sits there
+                    if (!existingNode) {
+                        var mrgItems = Array.isArray(state.project.options.mergedBeamItems) ? state.project.options.mergedBeamItems : [];
+                        var removedFromCustom = false;
+                        var removedFromMerged = false;
+                        for (var ci = cBeams.length - 1; ci >= 0; ci--) {
+                            var cb = cBeams[ci];
+                            if (!cb || !cb.n1M || !cb.n2M) continue;
+                            var ck = MemberGenerator.memberGeomKey(
+                                { x: cb.n1M.x / toM, y: cb.n1M.y / toM, z: cb.n1M.z / toM },
+                                { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (ck === mem.geomKey) { cBeams.splice(ci, 1); removedFromCustom = true; }
+                        }
+                        for (var mi = mrgItems.length - 1; mi >= 0; mi--) {
+                            var mg = mrgItems[mi];
+                            if (!mg || !mg.n1M || !mg.n2M) continue;
+                            var mk = MemberGenerator.memberGeomKey(
+                                { x: mg.n1M.x / toM, y: mg.n1M.y / toM, z: mg.n1M.z / toM },
+                                { x: mg.n2M.x / toM, y: mg.n2M.y / toM, z: mg.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (mk === mem.geomKey || isSpanCoveringSegment(mg.n1M, mg.n2M, aM, bM)) {
+                                mrgItems.splice(mi, 1);
+                                removedFromMerged = true;
+                            }
+                        }
+                        if (!removedFromCustom && !removedFromMerged && !state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                            state.project.options.excludedMemberItems.push({
+                                key: mem.geomKey,
+                                label: (mem.kind || 'beam') + ' ' + (mem.gridInfo || '') + ' (ortho split)'
+                            });
+                        }
+                        [[aM, sM, 'S1'], [sM, bM, 'S2']].forEach(function (seg) {
+                            var sKey = MemberGenerator.memberGeomKey(
+                                { x: seg[0].x / toM, y: seg[0].y / toM, z: seg[0].z / toM },
+                                { x: seg[1].x / toM, y: seg[1].y / toM, z: seg[1].z / toM },
+                                state.project.lengthUnit
+                            );
+                            state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) { return !ex || ex.key !== sKey; });
+                            cBeams.push({
+                                id: InputManager.uid('spb'),
+                                label: (mem.gridInfo || 'Beam') + ' [' + seg[2] + ']',
+                                kind: mem.kind || 'main_beam',
+                                levelId: mem.levelId || 'custom_2node',
+                                levelName: mem.levelName || '',
+                                widthMm: Number(mem.widthMm) || 0,
+                                depthMm: Number(mem.depthMm) || 0,
+                                beta: Number(mem.beta) || 0,
+                                n1M: seg[0],
+                                n2M: seg[1]
+                            });
+                        });
+                    }
+
+                    // 3. Add the orthogonal connecting beam
+                    cBeams.push({
+                        id: InputManager.uid('cb'),
+                        label: label,
+                        kind: kind,
+                        widthMm: w,
+                        depthMm: d,
+                        beta: 0,
+                        n1M: n1M,
+                        n2M: existingNode ? { x: Geometry.round(existingNode.x * toM, 4), y: Geometry.round(existingNode.y * toM, 4), z: Geometry.round(existingNode.z * toM, 4) } : sM
+                    });
+
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    renderRemovedMembersList();
+                    renderCustomBeamsList();
+                    if (ThreePreview.initialized) {
+                        ThreePreview.clearBeamNodes();
+                        ThreePreview.updateModel(state.project, state.lastResult, true);
+                    }
+                    showToast('Added orthogonal beam "' + label + '" (' + w + '×' + d + ' mm)' + (existingNode ? (' to Node #' + existingNode.id) : (' & split Beam #' + mem.id)) + '. (Ctrl+Z to undo)', 'success');
+                }
+            }
+        ]);
     }
 
     function renderCustomPlatesList() {
@@ -6720,6 +7230,11 @@
         $('btn-add-beam-2nodes').onclick = function () {
             openAddBeam2NodesModal(ThreePreview.initialized ? ThreePreview.getBeamNodes() : []);
         };
+        if ($('btn-add-cantilever-beam')) {
+            $('btn-add-cantilever-beam').onclick = function () {
+                openAddCantileverBeamModal();
+            };
+        }
         $('btn-clear-beam-nodes').onclick = function () {
             if (ThreePreview.initialized && ThreePreview.clearBeamNodes) ThreePreview.clearBeamNodes();
         };
@@ -7151,6 +7666,13 @@
                         '<option value="X"' + (beamDir === 'X' ? ' selected' : '') + '>Along X (runs ' + escHtml(gxLoLbl) + ' → ' + escHtml(gxHiLbl) + ', positioned by Z distance)</option>' +
                         '<option value="Z"' + (beamDir === 'Z' ? ' selected' : '') + '>Along Z (runs ' + escHtml(gzLoLbl) + ' → ' + escHtml(gzHiLbl) + ', positioned by X distance)</option>' +
                     '</select>' +
+                    '<div id="mb-cross-opt-wrap" style="display:none;margin-top:6px;font-size:11.5px;background:#fef3c7;border:1px solid #fde68a;border-radius:6px;padding:6px 8px;color:#92400e;">' +
+                        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;">' +
+                            '<input type="checkbox" id="mb-keep-perp">' +
+                            '<span id="mb-keep-perp-label">Keep existing perpendicular secondary beam(s) (+ cross mode)</span>' +
+                        '</label>' +
+                        '<div style="font-size:10.5px;color:#78350f;margin-top:2px;">Leave unchecked to place secondary beam(s) ONLY along your chosen direction (replaces perpendicular beam(s) in this bay).</div>' +
+                    '</div>' +
                 '</div>' +
                 '<div class="rz-group-box mb-2">' +
                     '<div class="rz-group-header"><span id="mb-pos-header">Position Along ' + initDG.posAxis + ' Axis (Distance from Main Grid)</span></div>' +
@@ -7210,9 +7732,9 @@
                             var wVal = Number($('mb-sec-w').value);
                             var dVal = Number($('mb-sec-d').value);
                             var st = getBayCurrentSecState(bayKey);
-                            var hasExistingOverride = Boolean(state.project.options.baySecOverrides && state.project.options.baySecOverrides[bayKey]);
-                            var existingStationsCount = (st && st.stationsU) ? st.stationsU.length : 0;
-                            var useAsCross = Boolean(st && existingStationsCount > 0 && st.dir !== dg.beamDir);
+                            var livePerpBeams = countLivePerpSecBeams(dg.beamDir);
+                            var keepPerpChecked = Boolean($('mb-keep-perp') && $('mb-keep-perp').checked);
+                            var useAsCross = Boolean(keepPerpChecked && livePerpBeams.length > 0 && st && st.dir !== dg.beamDir);
 
                             if (!state.project.options.baySecOverrides || typeof state.project.options.baySecOverrides !== 'object') {
                                 state.project.options.baySecOverrides = {};
@@ -7270,7 +7792,7 @@
                                     crossBeams: nextCross
                                 };
                             } else {
-                                var baseStationsM = (st && st.dir === dg.beamDir) ? st.stationsM.slice() : (hasExistingOverride ? st.stationsM.slice() : []);
+                                var baseStationsM = (st && st.dir === dg.beamDir) ? st.stationsM.slice() : [];
                                 var dup = newCoordsU.some(function (cu) {
                                     var cm = cu * toM;
                                     return baseStationsM.some(function (em) { return Math.abs(em - cm) < 0.05; });
@@ -7343,6 +7865,51 @@
                     prev.textContent = '→ Places secondary beam along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + p + ' ' + u + ' (' + Geometry.round(p - dg.loPos, dec) + ' from ' + dg.loLbl + ', ' + Geometry.round(dg.hiPos - p, dec) + ' from ' + dg.hiLbl + ')';
                 }
             }
+            function countLivePerpSecBeams(targetDir) {
+                var perpDir = (targetDir === 'X') ? 'Z' : 'X';
+                var eps = isMM ? 10 : 0.01;
+                var seenPos = Object.create(null);
+                var uniqueCount = 0;
+                (model.members || []).forEach(function (m) {
+                    if (!m || m.kind !== 'secondary_beam') return;
+                    var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
+                    if (!a || !b) return;
+                    if (Math.abs(a.y - elev) > eps || Math.abs(b.y - elev) > eps) return;
+                    var isX = (Math.abs(a.z - b.z) <= eps && Math.abs(a.x - b.x) > eps);
+                    var isZ = (Math.abs(a.x - b.x) <= eps && Math.abs(a.z - b.z) > eps);
+                    var mDir = isX ? 'X' : (isZ ? 'Z' : '');
+                    if (mDir !== perpDir) return;
+                    var mx1 = Math.min(a.x, b.x), mx2 = Math.max(a.x, b.x);
+                    var mz1 = Math.min(a.z, b.z), mz2 = Math.max(a.z, b.z);
+                    if (perpDir === 'X') {
+                        var zPos = (a.z + b.z) * 0.5;
+                        if (zPos > bz1 + eps && zPos < bz2 - eps && mx2 > bx1 + eps && mx1 < bx2 - eps) {
+                            var kz = Math.round(zPos * (isMM ? 1 : 100));
+                            if (!seenPos[kz]) { seenPos[kz] = true; uniqueCount++; }
+                        }
+                    } else {
+                        var xPos = (a.x + b.x) * 0.5;
+                        if (xPos > bx1 + eps && xPos < bx2 - eps && mz2 > bz1 + eps && mz1 < bz2 - eps) {
+                            var kx = Math.round(xPos * (isMM ? 1 : 100));
+                            if (!seenPos[kx]) { seenPos[kx] = true; uniqueCount++; }
+                        }
+                    }
+                });
+                return { length: uniqueCount };
+            }
+            function syncCrossOpt() {
+                var wrap = $('mb-cross-opt-wrap');
+                if (!wrap) return;
+                var dg = getDirGeom($('mb-sec-dir').value === 'Z' ? 'Z' : 'X');
+                var perpDir = (dg.beamDir === 'X') ? 'Z' : 'X';
+                var livePerp = countLivePerpSecBeams(dg.beamDir);
+                var hasPerp = Boolean(!useDirectCustomSec && livePerp.length > 0);
+                wrap.style.display = hasPerp ? 'block' : 'none';
+                if (hasPerp && $('mb-keep-perp-label')) {
+                    $('mb-keep-perp-label').textContent = 'Keep existing ' + perpDir + ' secondary beam(s) (' + livePerp.length + ') and add as + cross beam';
+                }
+                if (!hasPerp && $('mb-keep-perp')) $('mb-keep-perp').checked = false;
+            }
             $('mb-sec-dir').onchange = syncDirControls;
             $('mb-sec-count').oninput = updatePosPreview;
             $('mb-ref-mode').onchange = function () {
@@ -7352,6 +7919,10 @@
                 updatePosPreview();
             };
             $('mb-dist-val').oninput = updatePosPreview;
+            var origSyncDirControls = syncDirControls;
+            syncDirControls = function () { origSyncDirControls(); syncCrossOpt(); };
+            $('mb-sec-dir').onchange = syncDirControls;
+            syncCrossOpt();
             updatePosPreview();
         }
 
@@ -7516,7 +8087,10 @@
                 var ref = first.item;
                 var refMem = (model.members || []).find(function (m) { return m.geomKey === ref.geomKey; }) || ref;
                 var segKeySet = Object.create(null);
+                var minSegId = Infinity;
                 ch.segs.forEach(function (s) {
+                    var sid = Number(s.item && s.item.id);
+                    if (isFinite(sid) && sid > 0 && sid < minSegId) minSegId = sid;
                     segKeySet[s.item.geomKey] = true;
                     if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === s.item.geomKey; })) {
                         state.project.options.excludedMemberItems.push({
@@ -7559,6 +8133,7 @@
                 });
                 state.project.options.mergedBeamItems.push({
                     id: InputManager.uid('mrg'),
+                    preferredId: isFinite(minSegId) ? minSegId : null,
                     levelId: refMem.levelId || '',
                     levelName: refMem.levelName || ref.level || '',
                     kind: (refMem.kind === 'secondary_beam') ? 'secondary_beam' : 'main_beam',
@@ -8149,9 +8724,11 @@
                                 });
                                 ptsM.push(bM);
 
-                                // Remove matching customNodeBeams entry if splitting an already-custom beam
-                                var matchIdx = -1;
-                                for (var ci = 0; ci < cBeams.length; ci++) {
+                                // Remove matching customNodeBeams & mergedBeamItems entries (prevents re-merging or duplicate beams!)
+                                var mrgItems = Array.isArray(state.project.options.mergedBeamItems) ? state.project.options.mergedBeamItems : [];
+                                var removedFromCustom = false;
+                                var removedFromMerged = false;
+                                for (var ci = cBeams.length - 1; ci >= 0; ci--) {
                                     var cb = cBeams[ci];
                                     if (!cb || !cb.n1M || !cb.n2M) continue;
                                     var ck = MemberGenerator.memberGeomKey(
@@ -8159,11 +8736,49 @@
                                         { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
                                         state.project.lengthUnit
                                     );
-                                    if (ck === mem.geomKey) { matchIdx = ci; break; }
+                                    if (ck === mem.geomKey) { cBeams.splice(ci, 1); removedFromCustom = true; }
                                 }
-                                if (matchIdx >= 0) {
-                                    cBeams.splice(matchIdx, 1);
-                                } else if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                                for (var mi = mrgItems.length - 1; mi >= 0; mi--) {
+                                    var mg = mrgItems[mi];
+                                    if (!mg || !mg.n1M || !mg.n2M) continue;
+                                    var mk = MemberGenerator.memberGeomKey(
+                                        { x: mg.n1M.x / toM, y: mg.n1M.y / toM, z: mg.n1M.z / toM },
+                                        { x: mg.n2M.x / toM, y: mg.n2M.y / toM, z: mg.n2M.z / toM },
+                                        state.project.lengthUnit
+                                    );
+                                    if (mk === mem.geomKey || isSpanCoveringSegment(mg.n1M, mg.n2M, aM, bM)) {
+                                        // Preserve any unsplit remainder of a wider merged beam on either side of mem
+                                        var pLen = Math.hypot(mg.n2M.x - mg.n1M.x, mg.n2M.y - mg.n1M.y, mg.n2M.z - mg.n1M.z);
+                                        var mLen = Math.hypot(bM.x - aM.x, bM.y - aM.y, bM.z - aM.z);
+                                        if (pLen > mLen + 0.05) {
+                                            var ddx = mg.n2M.x - mg.n1M.x, ddy = mg.n2M.y - mg.n1M.y, ddz = mg.n2M.z - mg.n1M.z;
+                                            var pl2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                                            var ta = ((aM.x - mg.n1M.x) * ddx + (aM.y - mg.n1M.y) * ddy + (aM.z - mg.n1M.z) * ddz) / pl2;
+                                            var tb = ((bM.x - mg.n1M.x) * ddx + (bM.y - mg.n1M.y) * ddy + (bM.z - mg.n1M.z) * ddz) / pl2;
+                                            var tLo = Math.min(ta, tb), tHi = Math.max(ta, tb);
+                                            var pLo = (ta <= tb) ? aM : bM, pHi = (ta <= tb) ? bM : aM;
+                                            if (tLo > 0.01) {
+                                                cBeams.push({
+                                                    id: InputManager.uid('spb'), label: (mg.gridInfo || 'Beam') + ' [L]',
+                                                    kind: mg.kind || 'main_beam', levelId: mg.levelId || 'custom_2node', levelName: mg.levelName || '',
+                                                    widthMm: Number(mg.widthMm) || 0, depthMm: Number(mg.depthMm) || 0, beta: Number(mg.beta) || 0,
+                                                    n1M: { x: mg.n1M.x, y: mg.n1M.y, z: mg.n1M.z }, n2M: pLo
+                                                });
+                                            }
+                                            if (tHi < 0.99) {
+                                                cBeams.push({
+                                                    id: InputManager.uid('spb'), label: (mg.gridInfo || 'Beam') + ' [R]',
+                                                    kind: mg.kind || 'main_beam', levelId: mg.levelId || 'custom_2node', levelName: mg.levelName || '',
+                                                    widthMm: Number(mg.widthMm) || 0, depthMm: Number(mg.depthMm) || 0, beta: Number(mg.beta) || 0,
+                                                    n1M: pHi, n2M: { x: mg.n2M.x, y: mg.n2M.y, z: mg.n2M.z }
+                                                });
+                                            }
+                                        }
+                                        mrgItems.splice(mi, 1);
+                                        removedFromMerged = true;
+                                    }
+                                }
+                                if (!removedFromCustom && !removedFromMerged && !state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
                                     state.project.options.excludedMemberItems.push({
                                         key: mem.geomKey,
                                         label: (mem.kind || 'beam') + ' ' + (mem.gridInfo || '') + ' (split)'
@@ -10312,9 +10927,313 @@
         };
     }
 
+    // -------------------------------------------------------------------------
+    // Tab 2: AutoCAD ASCII .DXF Grid & Elevation Importer (Review & Confirm)
+    // -------------------------------------------------------------------------
+    var _lastDxfParsed = null;
+
+    function initDxfImportUI() {
+        var drop = $('dxf-import-dropzone');
+        var input = $('dxf-import-file-input');
+        if (!drop || !input) return;
+
+        function handleDxfFile(file) {
+            if (!file) return;
+            var name = file.name || 'drawing.dxf';
+            if (/\.dwg$/i.test(name)) {
+                showModal(
+                    'Convert .DWG to .DXF First',
+                    '<p style="margin:0;line-height:1.55;">Native binary <code>.dwg</code> files cannot be parsed directly in a 100% offline browser tool.</p>' +
+                    '<p style="margin:10px 0 0;line-height:1.55;">Please open <strong>' + escHtml(name) + '</strong> in AutoCAD or Autodesk DWG TrueView, choose <strong>Save As → AutoCAD DXF (.dxf)</strong> (ASCII R12–R2018), and upload the <code>.dxf</code> file here.</p>',
+                    [{ label: 'OK', cls: 'btn btn-primary' }]
+                );
+                return;
+            }
+            if (typeof DxfImport === 'undefined') {
+                showToast('DXF importer module not loaded.', 'error');
+                return;
+            }
+            var statusEl = $('dxf-import-status');
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.innerHTML = '<div style="padding:8px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:6px;font-size:12px;color:#1e40af;">Reading &amp; analysing <strong>' + escHtml(name) + '</strong> (' + (file.size / (1024 * 1024)).toFixed(2) + ' MB)...</div>';
+            }
+            var reader = new FileReader();
+            reader.onload = function (ev) {
+                try {
+                    var parsed = DxfImport.parseDxf(ev.target.result || '', name);
+                    _lastDxfParsed = parsed;
+                    var det = DxfImport.detectGeometry(parsed);
+                    if (statusEl) {
+                        var lvlCnt = (det.levels || []).filter(function (l) { return l.checked; }).length;
+                        statusEl.innerHTML =
+                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:6px;font-size:12px;color:#166534;">' +
+                                '<div><strong>✓ Parsed ' + escHtml(name) + '</strong> — Unit: <b>' + escHtml(det.detectedUnit) + '</b> · ' + det.plans.length + ' plan(s) · ' + (det.xLabels.length) + '×' + (det.zLabels.length) + ' grids · ' + lvlCnt + ' primary level(s)</div>' +
+                                '<button type="button" class="btn btn-sm btn-primary" id="btn-dxf-reopen-review" style="white-space:nowrap;">Review &amp; Apply</button>' +
+                            '</div>';
+                        var rb = $('btn-dxf-reopen-review');
+                        if (rb) rb.onclick = function () { openDxfImportReviewModal(parsed); };
+                    }
+                    openDxfImportReviewModal(parsed);
+                } catch (err) {
+                    if (statusEl) {
+                        statusEl.innerHTML = '<div style="padding:8px 12px;border:1px solid #fecaca;background:#fef2f2;border-radius:6px;font-size:12px;color:#991b1b;"><strong>Error:</strong> ' + escHtml(err && err.message ? err.message : String(err)) + '</div>';
+                    }
+                    showToast('Could not parse DXF: ' + (err && err.message ? err.message : err), 'error');
+                }
+            };
+            reader.onerror = function () {
+                showToast('Failed to read file.', 'error');
+            };
+            reader.readAsText(file);
+        }
+
+        drop.onclick = function () { input.value = ''; input.click(); };
+        input.onchange = function () { if (input.files && input.files[0]) handleDxfFile(input.files[0]); };
+        drop.ondragover = function (e) { e.preventDefault(); drop.classList.add('dragover'); };
+        drop.ondragleave = function () { drop.classList.remove('dragover'); };
+        drop.ondrop = function (e) {
+            e.preventDefault();
+            drop.classList.remove('dragover');
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) handleDxfFile(e.dataTransfer.files[0]);
+        };
+    }
+
+    function openDxfImportReviewModal(parsed) {
+        if (!parsed || typeof DxfImport === 'undefined') return;
+        var curOpts = { planIndex: 0 };
+        var det = DxfImport.detectGeometry(parsed, curOpts);
+        var modalBox = $('app-modal-box');
+        var prevMaxW = modalBox ? modalBox.style.maxWidth : '';
+        if (modalBox) modalBox.style.maxWidth = '860px';
+
+        function restoreModalWidth() {
+            if (modalBox) modalBox.style.maxWidth = prevMaxW;
+        }
+
+        function buildBodyHtml(d) {
+            var lineOpts = parsed.lineLayers.slice(0, 40).map(function (l) {
+                var sel = (d.gridLayers.indexOf(l) >= 0) ? ' selected' : '';
+                return '<option value="' + escHtml(l) + '"' + sel + '>' + escHtml(l) + ' (' + (parsed.layerLineCounts[l] || 0) + ' lines)</option>';
+            }).join('');
+            var textOpts = parsed.textLayers.slice(0, 40).map(function (l) {
+                var sel = (d.textLayers.indexOf(l) >= 0) ? ' selected' : '';
+                return '<option value="' + escHtml(l) + '"' + sel + '>' + escHtml(l) + ' (' + (parsed.layerTextCounts[l] || 0) + ' texts)</option>';
+            }).join('');
+            var planOpts = d.plans.length
+                ? d.plans.map(function (p) {
+                    var sel = (p.index === d.planIndex) ? ' selected' : '';
+                    return '<option value="' + p.index + '"' + sel + '>' + escHtml(p.label) + ' [' + p.xCount + '×' + p.zCount + ']</option>';
+                }).join('')
+                : '<option value="0">No orthogonal grid plan detected on selected layer</option>';
+
+            var lvlRows = (d.levels || []).map(function (lv, idx) {
+                var cats = ['floor', 'roof', 'plinth', 'tie_below', 'tie_above', 'founding'];
+                var catOpts = cats.map(function (c) {
+                    return '<option value="' + c + '"' + (lv.category === c ? ' selected' : '') + '>' + c + '</option>';
+                }).join('');
+                var refs = ['TOC', 'FFL', 'ROC', 'As specified'];
+                var refOpts = refs.map(function (r) {
+                    return '<option value="' + r + '"' + (lv.reference === r ? ' selected' : '') + '>' + r + '</option>';
+                }).join('');
+                return '<tr>' +
+                    '<td style="text-align:center;"><input type="checkbox" class="dxf-lv-chk" data-idx="' + idx + '"' + (lv.checked ? ' checked' : '') + '></td>' +
+                    '<td><input type="text" class="dxf-lv-name" data-idx="' + idx + '" value="' + escHtml(lv.name) + '" style="width:100%;font-size:11.5px;padding:3px 6px;"></td>' +
+                    '<td><select class="dxf-lv-cat" data-idx="' + idx + '" style="width:100%;font-size:11.5px;padding:3px 4px;">' + catOpts + '</select></td>' +
+                    '<td><input type="number" step="0.001" class="dxf-lv-elev" data-idx="' + idx + '" value="' + lv.elevation + '" style="width:82px;font-size:11.5px;padding:3px 6px;text-align:right;"></td>' +
+                    '<td><select class="dxf-lv-ref" data-idx="' + idx + '" style="width:100%;font-size:11.5px;padding:3px 4px;">' + refOpts + '</select></td>' +
+                '</tr>';
+            }).join('');
+
+            return '' +
+                '<div style="font-size:12px;color:#334155;display:flex;flex-direction:column;gap:12px;max-height:68vh;overflow-y:auto;padding-right:2px;">' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;">' +
+                        '<span><strong>File:</strong> ' + escHtml(parsed.fileName) + '</span>' +
+                        '<span class="tag tag-blue">Detected Unit: ' + escHtml(d.detectedUnit.toUpperCase()) + '</span>' +
+                        (parsed.acadVer ? '<span class="tag">DXF ' + escHtml(parsed.acadVer) + '</span>' : '') +
+                        '<span style="color:#64748b;">' + d.plans.length + ' plan(s) · ' + (d.levels || []).length + ' elevation tag(s)</span>' +
+                    '</div>' +
+
+                    '<div style="display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:8px;">' +
+                        '<div><label style="font-size:11px;font-weight:600;display:block;margin-bottom:3px;">Select Plan Cluster</label>' +
+                            '<select id="dxf-sel-plan" style="width:100%;font-size:12px;">' + planOpts + '</select></div>' +
+                        '<div><label style="font-size:11px;font-weight:600;display:block;margin-bottom:3px;">Grid Line Layer</label>' +
+                            '<select id="dxf-sel-grid-layer" style="width:100%;font-size:12px;">' + lineOpts + '</select></div>' +
+                        '<div><label style="font-size:11px;font-weight:600;display:block;margin-bottom:3px;">Grid Bubble Text Layer</label>' +
+                            '<select id="dxf-sel-text-layer" style="width:100%;font-size:12px;">' + textOpts + '</select></div>' +
+                    '</div>' +
+
+                    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">' +
+                        '<div style="border:1px solid #e2e8f0;border-radius:6px;padding:9px;background:#fff;">' +
+                            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+                                '<label style="font-weight:600;font-size:12px;"><input type="checkbox" id="dxf-apply-x"' + (d.xSpacingsM.length ? ' checked' : '') + '> Apply X Grids</label>' +
+                                '<span id="dxf-x-summary" style="font-size:11px;color:#0369a1;">' + d.xLabels.length + ' grids · Total ' + d.totalXM + ' m</span>' +
+                            '</div>' +
+                            '<label style="font-size:11px;color:#64748b;display:block;">X Labels (comma-separated)</label>' +
+                            '<input type="text" id="dxf-x-labels" value="' + escHtml(d.xLabels.join(', ')) + '" style="width:100%;font-size:12px;margin-bottom:6px;">' +
+                            '<label style="font-size:11px;color:#64748b;display:block;">X Bay Spacings in metres (comma-separated)</label>' +
+                            '<input type="text" id="dxf-x-spacings" value="' + escHtml(d.xSpacingsM.join(', ')) + '" style="width:100%;font-size:12px;">' +
+                        '</div>' +
+                        '<div style="border:1px solid #e2e8f0;border-radius:6px;padding:9px;background:#fff;">' +
+                            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+                                '<label style="font-weight:600;font-size:12px;"><input type="checkbox" id="dxf-apply-z"' + (d.zSpacingsM.length ? ' checked' : '') + '> Apply Z Grids</label>' +
+                                '<span id="dxf-z-summary" style="font-size:11px;color:#0369a1;">' + d.zLabels.length + ' grids · Total ' + d.totalZM + ' m</span>' +
+                            '</div>' +
+                            '<label style="font-size:11px;color:#64748b;display:block;">Z Labels (comma-separated, top → bottom)</label>' +
+                            '<input type="text" id="dxf-z-labels" value="' + escHtml(d.zLabels.join(', ')) + '" style="width:100%;font-size:12px;margin-bottom:6px;">' +
+                            '<label style="font-size:11px;color:#64748b;display:block;">Z Bay Spacings in metres (comma-separated)</label>' +
+                            '<input type="text" id="dxf-z-spacings" value="' + escHtml(d.zSpacingsM.join(', ')) + '" style="width:100%;font-size:12px;">' +
+                        '</div>' +
+                    '</div>' +
+
+                    '<div style="border:1px solid #e2e8f0;border-radius:6px;padding:9px;background:#fff;">' +
+                        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+                            '<label style="font-weight:600;font-size:12px;"><input type="checkbox" id="dxf-apply-levels"' + (d.levels.some(function (l) { return l.checked; }) ? ' checked' : '') + '> Apply Checked Levels / Elevations (Founding Level auto-preserved)</label>' +
+                            '<div style="display:flex;gap:8px;font-size:11px;">' +
+                                '<a href="#" id="dxf-lv-select-primary" style="color:#2563eb;">Primary only</a>' +
+                                '<a href="#" id="dxf-lv-select-none" style="color:#64748b;">Clear all</a>' +
+                            '</div>' +
+                        '</div>' +
+                        (d.levels.length
+                            ? '<div class="table-wrap" style="max-height:190px;overflow-y:auto;"><table class="data-table" style="font-size:11.5px;"><thead><tr><th style="width:36px;">Use</th><th>Level Name</th><th style="width:105px;">Category</th><th style="width:90px;">Elev (m)</th><th style="width:95px;">Ref</th></tr></thead><tbody>' + lvlRows + '</tbody></table></div>'
+                            : '<div style="font-size:11.5px;color:#64748b;">No EL(...) annotations detected in this DXF. Uncheck Apply Levels to keep your existing levels.</div>') +
+                    '</div>' +
+                '</div>';
+        }
+
+        function wireBodyEvents() {
+            function refreshTotals() {
+                var xs = ($('dxf-x-spacings') ? $('dxf-x-spacings').value : '').split(',').map(function (v) { return Number(v.trim()); }).filter(function (v) { return isFinite(v) && v > 0; });
+                var zs = ($('dxf-z-spacings') ? $('dxf-z-spacings').value : '').split(',').map(function (v) { return Number(v.trim()); }).filter(function (v) { return isFinite(v) && v > 0; });
+                var tx = Math.round(xs.reduce(function (s, v) { return s + v; }, 0) * 1000) / 1000;
+                var tz = Math.round(zs.reduce(function (s, v) { return s + v; }, 0) * 1000) / 1000;
+                if ($('dxf-x-summary')) $('dxf-x-summary').textContent = (xs.length ? xs.length + 1 : 0) + ' grids · Total ' + tx + ' m';
+                if ($('dxf-z-summary')) $('dxf-z-summary').textContent = (zs.length ? zs.length + 1 : 0) + ' grids · Total ' + tz + ' m';
+            }
+            if ($('dxf-x-spacings')) $('dxf-x-spacings').oninput = refreshTotals;
+            if ($('dxf-z-spacings')) $('dxf-z-spacings').oninput = refreshTotals;
+
+            function redetect(planIdx) {
+                curOpts = {
+                    planIndex: planIdx,
+                    gridLayers: $('dxf-sel-grid-layer') ? [$('dxf-sel-grid-layer').value] : undefined,
+                    textLayers: $('dxf-sel-text-layer') ? [$('dxf-sel-text-layer').value] : undefined
+                };
+                det = DxfImport.detectGeometry(parsed, curOpts);
+                $('modal-body').innerHTML = buildBodyHtml(det);
+                wireBodyEvents();
+            }
+            if ($('dxf-sel-plan')) $('dxf-sel-plan').onchange = function (e) { redetect(parseInt(e.target.value, 10) || 0); };
+            if ($('dxf-sel-grid-layer')) $('dxf-sel-grid-layer').onchange = function () { redetect(0); };
+            if ($('dxf-sel-text-layer')) $('dxf-sel-text-layer').onchange = function () { redetect(curOpts.planIndex || 0); };
+
+            if ($('dxf-lv-select-primary')) $('dxf-lv-select-primary').onclick = function (e) {
+                e.preventDefault();
+                document.querySelectorAll('.dxf-lv-chk').forEach(function (chk) {
+                    var idx = parseInt(chk.getAttribute('data-idx'), 10);
+                    chk.checked = Boolean(det.levels[idx] && det.levels[idx].checked);
+                });
+            };
+            if ($('dxf-lv-select-none')) $('dxf-lv-select-none').onclick = function (e) {
+                e.preventDefault();
+                document.querySelectorAll('.dxf-lv-chk').forEach(function (chk) { chk.checked = false; });
+            };
+        }
+
+        function collectSelection() {
+            var applyX = Boolean($('dxf-apply-x') && $('dxf-apply-x').checked);
+            var applyZ = Boolean($('dxf-apply-z') && $('dxf-apply-z').checked);
+            var applyLevels = Boolean($('dxf-apply-levels') && $('dxf-apply-levels').checked);
+
+            var xLabels = ($('dxf-x-labels') ? $('dxf-x-labels').value : '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+            var xSpacingsM = ($('dxf-x-spacings') ? $('dxf-x-spacings').value : '').split(',').map(function (s) { return Number(s.trim()); }).filter(function (v) { return isFinite(v) && v > 0; });
+            var zLabels = ($('dxf-z-labels') ? $('dxf-z-labels').value : '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+            var zSpacingsM = ($('dxf-z-spacings') ? $('dxf-z-spacings').value : '').split(',').map(function (s) { return Number(s.trim()); }).filter(function (v) { return isFinite(v) && v > 0; });
+
+            var chosenLevels = [];
+            document.querySelectorAll('.dxf-lv-chk').forEach(function (chk) {
+                if (!chk.checked) return;
+                var idx = chk.getAttribute('data-idx');
+                var nameEl = document.querySelector('.dxf-lv-name[data-idx="' + idx + '"]');
+                var catEl = document.querySelector('.dxf-lv-cat[data-idx="' + idx + '"]');
+                var elevEl = document.querySelector('.dxf-lv-elev[data-idx="' + idx + '"]');
+                var refEl = document.querySelector('.dxf-lv-ref[data-idx="' + idx + '"]');
+                var elev = Number(elevEl ? elevEl.value : NaN);
+                if (!isFinite(elev)) return;
+                chosenLevels.push({
+                    name: nameEl ? nameEl.value.trim() : ('EL ' + elev + ' m'),
+                    category: catEl ? catEl.value : 'floor',
+                    elevation: elev,
+                    reference: refEl ? refEl.value : 'TOC'
+                });
+            });
+            return {
+                applyX: applyX,
+                xLabels: xLabels,
+                xSpacingsM: xSpacingsM,
+                applyZ: applyZ,
+                zLabels: zLabels,
+                zSpacingsM: zSpacingsM,
+                applyLevels: applyLevels,
+                levels: chosenLevels
+            };
+        }
+
+        showModal(
+            'Review & Confirm AutoCAD .DXF Grids & Elevations',
+            buildBodyHtml(det),
+            [
+                { label: 'Cancel', cls: 'btn', onClick: restoreModalWidth },
+                {
+                    label: 'Apply to Project Geometry',
+                    cls: 'btn btn-primary',
+                    onClick: function () {
+                        var sel = collectSelection();
+                        restoreModalWidth();
+                        if (!sel.applyX && !sel.applyZ && !sel.applyLevels) {
+                            showToast('Nothing selected to apply.', 'warning');
+                            return;
+                        }
+                        if (sel.applyX && sel.xSpacingsM.length < 1) {
+                            showToast('Enter valid X bay spacings in metres.', 'warning');
+                            return;
+                        }
+                        if (sel.applyZ && sel.zSpacingsM.length < 1) {
+                            showToast('Enter valid Z bay spacings in metres.', 'warning');
+                            return;
+                        }
+                        if (sel.applyLevels && sel.levels.length < 1) {
+                            showToast('Check at least one level to apply.', 'warning');
+                            return;
+                        }
+                        DxfImport.applyToProject(state.project, sel);
+                        state.manualStdText = null;
+                        state.staadEditMode = false;
+                        renderAllFromProject();
+                        ensureModelGenerated();
+                        scheduleAutosave();
+                        var parts = [];
+                        if (sel.applyX) parts.push((sel.xSpacingsM.length + 1) + ' X grids');
+                        if (sel.applyZ) parts.push((sel.zSpacingsM.length + 1) + ' Z grids');
+                        if (sel.applyLevels) parts.push(sel.levels.length + ' level(s)');
+                        showToast('Applied from DXF: ' + parts.join(', ') + '.', 'success');
+                        switchTab('geometry');
+                    }
+                }
+            ]
+        );
+        wireBodyEvents();
+        var closeX = $('modal-close-x');
+        if (closeX) {
+            var origCloseX = closeX.onclick;
+            closeX.onclick = function () { restoreModalWidth(); if (origCloseX) origCloseX(); };
+        }
+    }
+
     // Boot — restore autosaved session if present so refreshing never loses entered data
     document.addEventListener('DOMContentLoaded', function () {
         bindEvents();
+        initDxfImportUI();
         initDrawingsAndStdSyncUI();
         initDesignDocUI();
         if (window.DesignSummaryUI) {

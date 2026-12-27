@@ -50,6 +50,31 @@
         var activeLevels = [];
         var elevMap = Object.create(null);
 
+        // Helper: check if two levels at the same Y elevation have non-overlapping X/Z bay ranges
+        // (e.g. Stair-1 Roof @ 25.30 m on X1-X2 and Stair-2 Roof @ 25.30 m on X5-X6)
+        function levelBayRangeIndices(lv) {
+            if (!lv || lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') {
+                return null;
+            }
+            var hasCustomX = Boolean(lv.xRange && String(lv.xRange).trim());
+            var hasCustomZ = Boolean(lv.zRange && String(lv.zRange).trim());
+            if (!hasCustomX && !hasCustomZ) return null;
+            var xRng = (Geometry.parseGridRangeIndices && grid.xLabels) ? Geometry.parseGridRangeIndices(lv.xRange, grid.xLabels) : null;
+            var zRng = (Geometry.parseGridRangeIndices && grid.zLabels) ? Geometry.parseGridRangeIndices(lv.zRange, grid.zLabels) : null;
+            return {
+                xMin: xRng ? xRng.minIdx : 0,
+                xMax: xRng ? xRng.maxIdx : Math.max(0, (grid.xCoords || []).length - 1),
+                zMin: zRng ? zRng.minIdx : 0,
+                zMax: zRng ? zRng.maxIdx : Math.max(0, (grid.zCoords || []).length - 1)
+            };
+        }
+        function areDisjointPartialLevels(a, b) {
+            var ra = levelBayRangeIndices(a);
+            var rb = levelBayRangeIndices(b);
+            if (!ra || !rb) return false;
+            return ra.xMax <= rb.xMin || rb.xMax <= ra.xMin || ra.zMax <= rb.zMin || rb.zMax <= ra.zMin;
+        }
+
         allLevels.forEach(function (lv) {
             var hasVal = lv.elevation !== null && lv.elevation !== '' && lv.elevation !== undefined && isFinite(Number(lv.elevation));
             if (lv.enabled && !hasVal) {
@@ -62,10 +87,17 @@
                 inf('Optional level not specified: ' + lv.name, 'Excluded safely — no beams will be generated at this level.', 'levels');
             } else if (lv.enabled && hasVal) {
                 var eKey = Geometry.round(Number(lv.elevation), 4).toFixed(4);
-                if (elevMap[eKey]) {
-                    err('Duplicate structural elevation (' + eKey + ')', 'Levels "' + elevMap[eKey] + '" and "' + lv.name + '" share the same Y elevation.', 'levels');
+                if (!elevMap[eKey]) {
+                    elevMap[eKey] = [lv];
                 } else {
-                    elevMap[eKey] = lv.name;
+                    elevMap[eKey].forEach(function (prevLv) {
+                        if (areDisjointPartialLevels(prevLv, lv)) {
+                            inf('Co-planar partial levels (' + eKey + ')', 'Levels "' + prevLv.name + '" and "' + lv.name + '" share Y elevation on separate grid ranges.', 'levels');
+                        } else {
+                            err('Duplicate structural elevation (' + eKey + ')', 'Levels "' + prevLv.name + '" and "' + lv.name + '" share the same Y elevation.', 'levels');
+                        }
+                    });
+                    elevMap[eKey].push(lv);
                 }
                 activeLevels.push(lv);
             }

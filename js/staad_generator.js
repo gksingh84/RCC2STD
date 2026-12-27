@@ -140,7 +140,11 @@
                     }
                     if (hasInteriorBlocker) return;
 
-                    // Replace split segments with 1 continuous merged member
+                    // Replace split segments with 1 continuous merged member, retaining the smallest original beam ID
+                    var minSegId = insideSegs.reduce(function (mn, sg) {
+                        var sid = Number(sg.m && sg.m.id);
+                        return (isFinite(sid) && sid > 0 && sid < mn) ? sid : mn;
+                    }, Infinity);
                     var firstA = (dir === 'X')
                         ? (insideSegs[0].a.x <= insideSegs[0].b.x ? insideSegs[0].a : insideSegs[0].b)
                         : (insideSegs[0].a.z <= insideSegs[0].b.z ? insideSegs[0].a : insideSegs[0].b);
@@ -149,6 +153,7 @@
                         ? (lastS.a.x >= lastS.b.x ? lastS.a : lastS.b)
                         : (lastS.a.z >= lastS.b.z ? lastS.a : lastS.b);
                     var mergedMem = Object.assign({}, insideSegs[0].m, {
+                        id: isFinite(minSegId) ? minSegId : insideSegs[0].m.id,
                         n1: firstA.id,
                         n2: lastB.id,
                         geomKey: MemberGenerator.memberGeomKey(firstA, lastB, project.lengthUnit),
@@ -160,6 +165,47 @@
                     members = members.filter(function (m, idx) { return !insideIdxSet[idx]; });
                     members.push(mergedMem);
                 });
+            }
+
+            // Ensure merged beams emitted directly by member_generator.js also retain their smallest original ID
+            // (swap cleanly if another member slid into that numeric slot during sequential renumbering)
+            var reassignedMergeId = false;
+            if (members.some(function (m) { return m && m.fromMerge; })) {
+                var memById = Object.create(null);
+                var maxMemId = 0;
+                members.forEach(function (m) {
+                    if (!m) return;
+                    memById[m.id] = m;
+                    if (m.id > maxMemId) maxMemId = m.id;
+                });
+                var claimedPref = Object.create(null);
+                var mergedWithPref = members.filter(function (m) {
+                    return m && m.fromMerge && m.preferredId > 0;
+                }).sort(function (a, b) { return a.preferredId - b.preferredId; });
+                mergedWithPref.forEach(function (m) {
+                    var targetId = m.preferredId;
+                    if (claimedPref[targetId] || m.id === targetId) {
+                        claimedPref[m.id] = true;
+                        return;
+                    }
+                    var oldId = m.id;
+                    var occupant = memById[targetId];
+                    if (occupant && occupant !== m) {
+                        var newOccId = oldId;
+                        if (memById[newOccId] && memById[newOccId] !== m) newOccId = ++maxMemId;
+                        occupant.id = newOccId;
+                        memById[newOccId] = occupant;
+                    } else {
+                        delete memById[oldId];
+                    }
+                    m.id = targetId;
+                    memById[targetId] = m;
+                    claimedPref[targetId] = true;
+                    reassignedMergeId = true;
+                });
+                if (reassignedMergeId) {
+                    members.sort(function (a, b) { return a.id - b.id; });
+                }
             }
 
             // If members were removed or column heights overridden, clear dangling supports & orphan nodes

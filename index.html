@@ -197,8 +197,8 @@
             <section class="tab-panel" id="tab-import-docx">
                 <div class="section-heading">
                     <div>
-                        <h2>2. Import Input Document (.docx / .xlsx)</h2>
-                        <p>Fully offline parser reads Word (<code>.docx</code>) and Excel (<code>.xlsx</code> / <code>.xls</code> / <code>.csv</code>) files directly in your browser. Download the formatted sample templates below to fill Geometry, Levels, Sections, Concrete Design, and All Loads.</p>
+                        <h2>2. Import Input Document (.docx / .xlsx / .dxf)</h2>
+                        <p>Fully offline parser reads Word (<code>.docx</code>), Excel (<code>.xlsx</code> / <code>.xls</code> / <code>.csv</code>), and AutoCAD ASCII <code>.dxf</code> drawings directly in your browser.</p>
                     </div>
                     <div class="btn-group">
                         <button class="btn btn-sm" id="btn-load-sample-docx-text">Test with Sample Document Text</button>
@@ -253,6 +253,25 @@
                                 <button class="btn btn-sm" id="btn-clear-import">Clear Report</button>
                             </div>
                         </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Import Grids &amp; Elevations from AutoCAD Drawing (.dxf)</h3>
+                        <span class="tag tag-blue">Multi-Plan &amp; Elevation Detector</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="dropzone" id="dxf-import-dropzone" style="padding:18px 16px;">
+                            <div class="dropzone-icon">📐</div>
+                            <div class="dropzone-title">Drop an AutoCAD ASCII .DXF file here or click to browse</div>
+                            <div class="text-muted">Automatically detects grid lines, grid bubble labels (e.g. A–F, 1–6), exact bay spacings, and floor/roof elevation labels (e.g. EL(+)3.500 M). Opens a Review &amp; Confirm modal before updating Project Geometry.</div>
+                            <input type="file" id="dxf-import-file-input" accept=".dxf" style="display:none;">
+                        </div>
+                        <div style="margin-top:8px;font-size:11.5px;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 10px;">
+                            <strong>Have a .DWG file?</strong> Binary <code>.dwg</code> files cannot be parsed offline in the browser — open the file in AutoCAD or Autodesk DWG TrueView and choose <strong>Save As → AutoCAD DXF (.dxf)</strong> (ASCII R12–R2018), then upload it here.
+                        </div>
+                        <div id="dxf-import-status" style="display:none;margin-top:10px;"></div>
                     </div>
                 </div>
 
@@ -2083,11 +2102,11 @@
                             </div>
                             <div class="btn-group">
                                 <button class="btn active" id="tool-inspect">Inspect</button>
-                                <button class="btn" id="tool-multi" title="Click multiple columns, beams &amp; slab plates (or Ctrl+Click in Inspect mode) to batch-rotate or batch-remove">Multi-Select</button>
+                                <button class="btn" id="tool-multi" title="Click items or click &amp; drag a box (L→R Window, R→L Crossing) to select multiple columns, beams &amp; slabs. Alt+Drag orbits; Right-Drag pans. Also works with Ctrl+Drag in Inspect mode.">Multi-Select</button>
                                 <button class="btn" id="tool-sel-node" title="Highlight &amp; click any node directly (even inside extruded columns/beams) to inspect or apply JOINT LOAD">Select Node</button>
                                 <button class="btn" id="tool-delete" title="Click any column or beam (even inside through slabs) to remove it from 3D &amp; STAAD">Remove Member</button>
                                 <button class="btn" id="tool-delete-slab" title="Click any slab plate to remove it from 3D &amp; STAAD">Remove Slab</button>
-                                <button class="btn" id="tool-pick-beam" title="Click 2 nodes in 3D to add a beam or column between them">Pick 2 Nodes (Beam)</button>
+                                <button class="btn" id="tool-pick-beam" title="Click 2 nodes — OR click a column/node first, then click anywhere on a beam to snap orthogonally and auto-split the beam at a T-junction">Pick 2 Nodes (Beam)</button>
                                 <button class="btn" id="tool-pick-nodes" title="Click 4 nodes in 3D to add a slab plate between them">Pick 4 Nodes</button>
                                 <button class="btn" id="tool-measure" title="Click 2 nodes in 3D to measure exact 3D &amp; ΔX/ΔY/ΔZ distance">Measure</button>
                                 <button class="btn" id="btn-sel-duplicates" title="Find and select exact or overlapping duplicate columns, beams &amp; slab plates">Select Duplicates</button>
@@ -2195,7 +2214,7 @@
 
                         <div id="selection-panel" style="display:none;">
                             <h4>Selection &amp; Orientation (<span id="selected-members-count">0</span>)</h4>
-                            <div id="multi-select-summary" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">No members selected. Use <strong>Multi-Select</strong> or Ctrl+Click.</div>
+                            <div id="multi-select-summary" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">No members selected. Use <strong>Multi-Select</strong> (click or drag a box: L→R inside, R→L crossing), or <strong>Ctrl+Drag</strong> in Inspect mode.</div>
                             <div class="btn-group mb-1" style="flex-wrap:wrap;gap:4px;">
                                 <button class="btn btn-sm" id="btn-sel-all-cols" style="padding:3px 7px;font-size:11px;">All Cols</button>
                                 <button class="btn btn-sm" id="btn-sel-all-beams" style="padding:3px 7px;font-size:11px;">All Beams</button>
@@ -2273,6 +2292,7 @@
                                 <button class="btn btn-sm btn-primary" id="btn-add-beam-2nodes" style="flex:1;">+ Add Beam (2 Nodes)...</button>
                                 <button class="btn btn-sm" id="btn-clear-beam-nodes" disabled>Clear</button>
                             </div>
+                            <button class="btn btn-sm btn-success mb-1" id="btn-add-cantilever-beam" style="width:100%;" title="Create cantilever beam(s) projecting from the outer face of selected column(s) or node(s) up to a specified distance">+ Add Cantilever Beam (Col Face)...</button>
                             <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin:6px 0 3px;">Custom 2-Node Beams (<span id="custom-beams-count">0</span>)</div>
                             <div id="custom-beams-list" style="max-height:95px;overflow-y:auto;font-size:11.5px;color:var(--text-secondary);">None added.</div>
                             <button class="btn btn-sm mt-1" id="btn-3d-clear-custom-beams" style="width:100%;" disabled>Remove All Custom Beams</button>
@@ -2945,6 +2965,7 @@
 <script src="js/concrete_design_generator.js"></script>
 <script src="js/input_manager.js"></script>
 <script src="js/docx_import.js"></script>
+<script src="js/dxf_import.js"></script>
 <script src="js/template_io.js"></script>
 <script src="js/node_generator.js"></script>
 <script src="js/member_generator.js"></script>

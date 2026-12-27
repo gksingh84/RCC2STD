@@ -186,6 +186,63 @@
     function bindInteractionEvents(dom) {
         dom.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
+        // Create rubber-band selection overlay (Window: blue solid L->R, Crossing: green dashed R->L)
+        var boxEl = document.createElement('div');
+        boxEl.style.cssText = 'position:absolute;pointer-events:none;z-index:25;display:none;box-sizing:border-box;border-radius:2px;';
+        var boxTag = document.createElement('span');
+        boxTag.style.cssText = 'position:absolute;right:4px;bottom:2px;font-size:10px;font-weight:700;padding:0 4px;border-radius:2px;font-family:sans-serif;letter-spacing:0.2px;';
+        boxEl.appendChild(boxTag);
+        if (ThreePreview.container) {
+            if (getComputedStyle(ThreePreview.container).position === 'static') {
+                ThreePreview.container.style.position = 'relative';
+            }
+            ThreePreview.container.appendChild(boxEl);
+        }
+
+        var marquee = { active: false, startX: 0, startY: 0, curX: 0, curY: 0 };
+
+        function hideMarquee() {
+            marquee.active = false;
+            boxEl.style.display = 'none';
+        }
+
+        function updateMarqueeVisual() {
+            var rect = dom.getBoundingClientRect();
+            var x1 = Math.max(0, Math.min(rect.width, marquee.startX));
+            var y1 = Math.max(0, Math.min(rect.height, marquee.startY));
+            var x2 = Math.max(0, Math.min(rect.width, marquee.curX));
+            var y2 = Math.max(0, Math.min(rect.height, marquee.curY));
+            var left = Math.min(x1, x2), top = Math.min(y1, y2);
+            var w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+            var isCrossing = (x2 < x1);
+            boxEl.style.left = left + 'px';
+            boxEl.style.top = top + 'px';
+            boxEl.style.width = w + 'px';
+            boxEl.style.height = h + 'px';
+            boxEl.style.display = (w > 2 || h > 2) ? 'block' : 'none';
+            if (isCrossing) {
+                boxEl.style.border = '1.5px dashed #027502';
+                boxEl.style.background = 'rgba(2, 117, 2, 0.14)';
+                boxTag.textContent = 'Crossing';
+                boxTag.style.background = 'rgba(2, 117, 2, 0.85)';
+                boxTag.style.color = '#fff';
+            } else {
+                boxEl.style.border = '1.5px solid #2563eb';
+                boxEl.style.background = 'rgba(37, 99, 235, 0.13)';
+                boxTag.textContent = 'Window';
+                boxTag.style.background = 'rgba(37, 99, 235, 0.85)';
+                boxTag.style.color = '#fff';
+            }
+        }
+
+        function shouldBoxSelect(e) {
+            if (e.button !== 0 || e.altKey || e.shiftKey) return false;
+            var mode = ThreePreview.state.interactionMode;
+            if (mode === 'multi' || mode === 'select_node') return true;
+            if ((e.ctrlKey || e.metaKey) && mode === 'inspect') return true;
+            return false;
+        }
+
         dom.addEventListener('pointerdown', function (e) {
             ThreePreview.pointer.down = true;
             ThreePreview.pointer.btn = e.button;
@@ -193,6 +250,16 @@
             ThreePreview.pointer.lastX = e.clientX;
             ThreePreview.pointer.lastY = e.clientY;
             ThreePreview.pointer.moved = false;
+            if (shouldBoxSelect(e)) {
+                var rect = dom.getBoundingClientRect();
+                marquee.active = true;
+                marquee.startX = e.clientX - rect.left;
+                marquee.startY = e.clientY - rect.top;
+                marquee.curX = marquee.startX;
+                marquee.curY = marquee.startY;
+            } else {
+                hideMarquee();
+            }
             try { dom.setPointerCapture(e.pointerId); } catch (err) {}
         });
 
@@ -207,6 +274,17 @@
             ThreePreview.pointer.lastX = e.clientX;
             ThreePreview.pointer.lastY = e.clientY;
 
+            if (marquee.active) {
+                var rect = dom.getBoundingClientRect();
+                marquee.curX = e.clientX - rect.left;
+                marquee.curY = e.clientY - rect.top;
+                if (Math.abs(marquee.curX - marquee.startX) > 4 || Math.abs(marquee.curY - marquee.startY) > 4) {
+                    ThreePreview.pointer.moved = true;
+                    updateMarqueeVisual();
+                }
+                return;
+            }
+
             var isPan = (ThreePreview.pointer.btn === 2 || ThreePreview.pointer.btn === 1 || e.shiftKey || ThreePreview.pointer.shift);
             if (isPan) {
                 panCamera(dx, dy);
@@ -218,11 +296,22 @@
         });
 
         dom.addEventListener('pointerup', function (e) {
+            var wasMarquee = marquee.active && ThreePreview.pointer.moved &&
+                             (Math.abs(marquee.curX - marquee.startX) > 5 || Math.abs(marquee.curY - marquee.startY) > 5);
+            var sx = marquee.startX, sy = marquee.startY, ex = marquee.curX, ey = marquee.curY;
+            hideMarquee();
             var wasClick = ThreePreview.pointer.down && !ThreePreview.pointer.moved && ThreePreview.pointer.btn === 0;
             ThreePreview.pointer.down = false;
-            if (wasClick) {
+            if (wasMarquee) {
+                applyMarqueeSelection(sx, sy, ex, ey);
+            } else if (wasClick) {
                 pickEntity(e);
             }
+        });
+
+        dom.addEventListener('pointercancel', function () {
+            hideMarquee();
+            ThreePreview.pointer.down = false;
         });
 
         dom.addEventListener('dblclick', function (e) {
@@ -398,6 +487,69 @@
         }) || null;
     }
 
+    // Compute orthogonal snap point on a target beam from Node 1 (in XZ plane, clamped to segment)
+    function computeOrthoBeamSnap(node1Ent, beamEnt) {
+        if (!node1Ent || !beamEnt || beamEnt.type !== 'Member' || beamEnt.kind === 'column') return null;
+        if (!ThreePreview.lastModel || !ThreePreview.lastModel.result || !ThreePreview.lastModel.project) return null;
+        var model = ThreePreview.lastModel.result.model;
+        var proj = ThreePreview.lastModel.project;
+        if (!model || !model.members || !model.nodeById) return null;
+        var n1 = model.nodeById[node1Ent.id];
+        var mem = model.members.find(function (m) { return m.id === beamEnt.id; });
+        if (!n1 || !mem) return null;
+        var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+        if (!a || !b) return null;
+        var toM = (proj.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        var ax = a.x * toM, ay = a.y * toM, az = a.z * toM;
+        var bx = b.x * toM, by = b.y * toM, bz = b.z * toM;
+        var px = n1.x * toM, py = n1.y * toM, pz = n1.z * toM;
+        var dx = bx - ax, dy = by - ay, dz = bz - az;
+        var len2XZ = dx * dx + dz * dz;
+        if (len2XZ < 1e-8) return null;
+        // Exact perpendicular foot in XZ onto beam line A->B
+        var t = ((px - ax) * dx + (pz - az) * dz) / len2XZ;
+        t = Math.max(0, Math.min(1, t));
+        var sx = ax + dx * t;
+        var sy = ay + dy * t;
+        var sz = az + dz * t;
+        var distFromStart = Math.hypot(sx - ax, sy - ay, sz - az);
+        var distFromEnd = Math.hypot(sx - bx, sy - by, sz - bz);
+        var endSnap = null;
+        if (distFromStart <= 0.01) endSnap = a;
+        else if (distFromEnd <= 0.01) endSnap = b;
+        var lenM = Math.hypot(sx - px, sy - py, sz - pz);
+        if (lenM < 0.01) return null;
+        return {
+            beamMem: mem,
+            beamEnt: beamEnt,
+            node1: n1,
+            snapM: { x: sx, y: sy, z: sz },
+            t: t,
+            endSnapNode: endSnap,
+            lenM: lenM,
+            sameElev: Math.abs(sy - py) <= 0.02
+        };
+    }
+
+    function updateOrthoBeamPreview(snap) {
+        if (!ThreePreview.groups.beam_pick) return;
+        disposeGroup(ThreePreview.groups.beam_pick);
+        if (!snap || !ThreePreview.lastModel || !ThreePreview.lastModel.project) return;
+        var toM = (ThreePreview.lastModel.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        var p1 = new THREE.Vector3(snap.node1.x * toM, snap.node1.y * toM, snap.node1.z * toM);
+        var p2 = new THREE.Vector3(snap.snapM.x, snap.snapM.y, snap.snapM.z);
+        var lineGeom = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+        var lineMat = new THREE.LineDashedMaterial({ color: 0x027502, dashSize: 0.35, gapSize: 0.18, linewidth: 2 });
+        var ln = new THREE.Line(lineGeom, lineMat);
+        ln.computeLineDistances();
+        ThreePreview.groups.beam_pick.add(ln);
+        var dotGeom = new THREE.SphereGeometry(0.18, 12, 12);
+        var dotMat = new THREE.MeshBasicMaterial({ color: 0x027502 });
+        var dot = new THREE.Mesh(dotGeom, dotMat);
+        dot.position.copy(p2);
+        ThreePreview.groups.beam_pick.add(dot);
+    }
+
     function updateHoverHighlight(event) {
         var mode = ThreePreview.state.interactionMode;
         var isDelete = (mode === 'delete');
@@ -408,9 +560,35 @@
         var isSelNode = (mode === 'select_node');
         var isInspect = (mode === 'inspect');
         var isMulti = (mode === 'multi');
-        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isPickBeam || isMeasure || isSelNode) ? 'Node' : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member')));
+        var hasOneBeamNode = isPickBeam && ThreePreview.beamNodes && ThreePreview.beamNodes.length === 1;
+        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isMeasure || isSelNode) ? 'Node' : (isPickBeam ? (hasOneBeamNode ? false : 'Node') : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member'))));
         var hit = raycastPick(event, filter);
+        // When picking the 2nd point on a beam, prefer exact Node if right under cursor, else snap orthogonally to Beam
+        if (hasOneBeamNode && hit && hit.object && hit.object.userData && hit.object.userData.entity) {
+            var hEnt = hit.object.userData.entity;
+            if (hEnt.type === 'Plate' || (hEnt.type === 'Member' && hEnt.kind === 'column')) {
+                var nodeHitOnly = raycastPick(event, 'Node');
+                var beamHitOnly = raycastPick(event, 'Member');
+                hit = nodeHitOnly || (beamHitOnly && beamHitOnly.object.userData.entity.kind !== 'column' ? beamHitOnly : null);
+            }
+        }
         var hitObj = hit ? hit.object : null;
+        if (hasOneBeamNode && hitObj && hitObj.userData && hitObj.userData.entity && hitObj.userData.entity.type === 'Member' && hitObj.userData.entity.kind !== 'column') {
+            var orthoPrev = computeOrthoBeamSnap(ThreePreview.beamNodes[0], hitObj.userData.entity);
+            updateOrthoBeamPreview(orthoPrev);
+            ThreePreview.render();
+            var infoOrtho = document.getElementById('viewer-selection-info');
+            if (infoOrtho && orthoPrev) {
+                var sPt = orthoPrev.snapM;
+                infoOrtho.textContent = (orthoPrev.endSnapNode
+                    ? ('CLICK TO CONNECT TO END NODE #' + orthoPrev.endSnapNode.id)
+                    : ('ORTHOGONAL SNAP ON BEAM #' + orthoPrev.beamMem.id + ' (' + sPt.x.toFixed(3) + ', ' + sPt.y.toFixed(3) + ', ' + sPt.z.toFixed(3) + ' m)')) +
+                    ' · L = ' + orthoPrev.lenM.toFixed(3) + ' m — Click to create beam!';
+            }
+        } else if (hasOneBeamNode && !hitObj) {
+            rebuildBeamPickVisual();
+            ThreePreview.render();
+        }
         if (ThreePreview.hoverHighlight && ThreePreview.hoverHighlight.obj === hitObj) return;
         clearHoverHighlight();
         if (hitObj && hitObj.material && hitObj.material.color) {
@@ -429,8 +607,10 @@
                     var stepTxt = (mCount === 1) ? '2/2' : '1/2';
                     infoEl.textContent = 'CLICK TO MEASURE (' + stepTxt + '): Node #' + ent.id + ' (' + ent.coords + ')';
                 } else if (isPickBeam) {
-                    var bAlready = ThreePreview.beamNodeIds && ThreePreview.beamNodeIds[ent.id];
-                    infoEl.textContent = (bAlready ? 'CLICK TO UNSELECT: ' : 'CLICK TO PICK BEAM NODE (' + ((ThreePreview.beamNodes || []).length + 1) + '/2): ') + 'Node #' + ent.id + ' (' + ent.coords + ')';
+                    if (ent.type === 'Node') {
+                        var bAlready = ThreePreview.beamNodeIds && ThreePreview.beamNodeIds[ent.id];
+                        infoEl.textContent = (bAlready ? 'CLICK TO UNSELECT: ' : 'CLICK TO PICK BEAM NODE (' + ((ThreePreview.beamNodes || []).length + 1) + '/2): ') + 'Node #' + ent.id + ' (' + ent.coords + ')';
+                    }
                 } else if (isPickNodes) {
                     var already = ThreePreview.pickedNodeIds && ThreePreview.pickedNodeIds[ent.id];
                     infoEl.textContent = (already ? 'CLICK TO UNSELECT: ' : 'CLICK TO PICK NODE (' + ((ThreePreview.pickedNodes || []).length + 1) + '/4): ') + 'Node #' + ent.id + ' (' + ent.coords + ')';
@@ -508,6 +688,159 @@
             .map(function (k) { return ThreePreview.selectedMap[k]; })
             .filter(Boolean);
         ThreePreview.onMultiSelectCallback(items);
+    }
+
+    // Marquee / Box Selection helper (Window L->R = fully inside; Crossing R->L = intersecting)
+    function isPointInClipBox(v) {
+        var c = ThreePreview.clip;
+        if (!c || !c.enabled) return true;
+        var eps = 1e-3;
+        return v.x >= c.xMin - eps && v.x <= c.xMax + eps &&
+               v.y >= c.yMin - eps && v.y <= c.yMax + eps &&
+               v.z >= c.zMin - eps && v.z <= c.zMax + eps;
+    }
+
+    function segIntersectsRect(x1, y1, x2, y2, rx1, ry1, rx2, ry2) {
+        // Cohen-Sutherland trivial accept / reject / clip
+        function code(x, y) {
+            var c = 0;
+            if (x < rx1) c |= 1; else if (x > rx2) c |= 2;
+            if (y < ry1) c |= 4; else if (y > ry2) c |= 8;
+            return c;
+        }
+        var c1 = code(x1, y1), c2 = code(x2, y2);
+        for (var iter = 0; iter < 8; iter++) {
+            if ((c1 | c2) === 0) return true;
+            if ((c1 & c2) !== 0) return false;
+            var co = c1 || c2;
+            var x = 0, y = 0;
+            if (co & 8) { x = x1 + (x2 - x1) * (ry2 - y1) / (y2 - y1 || 1e-9); y = ry2; }
+            else if (co & 4) { x = x1 + (x2 - x1) * (ry1 - y1) / (y2 - y1 || 1e-9); y = ry1; }
+            else if (co & 2) { y = y1 + (y2 - y1) * (rx2 - x1) / (x2 - x1 || 1e-9); x = rx2; }
+            else if (co & 1) { y = y1 + (y2 - y1) * (rx1 - x1) / (x2 - x1 || 1e-9); x = rx1; }
+            if (co === c1) { x1 = x; y1 = y; c1 = code(x1, y1); }
+            else { x2 = x; y2 = y; c2 = code(x2, y2); }
+        }
+        return false;
+    }
+
+    function applyMarqueeSelection(sx, sy, ex, ey) {
+        if (!ThreePreview.camera || !ThreePreview.renderer || !ThreePreview.lastModel) return;
+        var rect = ThreePreview.renderer.domElement.getBoundingClientRect();
+        var W = rect.width, H = rect.height;
+        if (W <= 0 || H <= 0) return;
+        var rx1 = Math.min(sx, ex), rx2 = Math.max(sx, ex);
+        var ry1 = Math.min(sy, ey), ry2 = Math.max(sy, ey);
+        var isCrossing = (ex < sx);
+        var mode = ThreePreview.state.interactionMode;
+        var isNodeBox = (mode === 'select_node');
+
+        var model = ThreePreview.lastModel.result && ThreePreview.lastModel.result.model;
+        var proj = ThreePreview.lastModel.project;
+        var scaleToM = (proj && proj.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        var nodePosById = Object.create(null);
+        if (model && model.nodes) {
+            model.nodes.forEach(function (n) {
+                nodePosById[n.id] = new THREE.Vector3(n.x * scaleToM, n.y * scaleToM, n.z * scaleToM);
+            });
+        }
+
+        function projectPt(v) {
+            var p = v.clone().project(ThreePreview.camera);
+            return { x: (p.x * 0.5 + 0.5) * W, y: (-p.y * 0.5 + 0.5) * H, z: p.z };
+        }
+        function ptInside(p) {
+            return p.z >= -1 && p.z <= 1 && p.x >= rx1 && p.x <= rx2 && p.y >= ry1 && p.y <= ry2;
+        }
+
+        // Build lookup maps for fast endpoint access
+        var memberById = Object.create(null);
+        var plateById = Object.create(null);
+        if (model && model.members) model.members.forEach(function (m) { memberById[m.id] = m; });
+        if (model && model.plates) model.plates.forEach(function (pl) { plateById[pl.id] = pl; });
+
+        var addedCount = 0;
+        if (isNodeBox) {
+            if (!ThreePreview.selectedNodeIds) ThreePreview.selectedNodeIds = {};
+            if (!ThreePreview.selectedNodeMap) ThreePreview.selectedNodeMap = {};
+            ThreePreview.pickables.forEach(function (obj) {
+                var ent = obj.userData && obj.userData.entity;
+                if (!ent || ent.type !== 'Node' || !obj.visible || !obj.parent || !obj.parent.visible) return;
+                var wp = obj.position;
+                if (!isPointInClipBox(wp)) return;
+                var pp = projectPt(wp);
+                if (ptInside(pp)) {
+                    if (!ThreePreview.selectedNodeIds[ent.id]) addedCount++;
+                    ThreePreview.selectedNodeIds[ent.id] = true;
+                    ThreePreview.selectedNodeMap[ent.id] = ent;
+                }
+            });
+            refreshAllSelectionColors();
+            notifyMultiSelect();
+            if (addedCount === 1 && ThreePreview.onSelectCallback) {
+                var nKeys = Object.keys(ThreePreview.selectedNodeMap);
+                ThreePreview.onSelectCallback(ThreePreview.selectedNodeMap[nKeys[nKeys.length - 1]]);
+            }
+            return;
+        }
+
+        // Member & Plate marquee selection (adds to existing selection)
+        var lastAddedEnt = null;
+        ThreePreview.pickables.forEach(function (obj) {
+            var ent = obj.userData && obj.userData.entity;
+            if (!ent || (ent.type !== 'Member' && ent.type !== 'Plate') || !ent.geomKey) return;
+            if (!obj.visible || !obj.parent || !obj.parent.visible) return;
+
+            var hit = false;
+            if (ent.type === 'Member') {
+                var m = memberById[ent.id];
+                var a = m && nodePosById[m.n1];
+                var b = m && nodePosById[m.n2];
+                if (!a || !b) return;
+                var mid = a.clone().add(b).multiplyScalar(0.5);
+                if (!isPointInClipBox(a) && !isPointInClipBox(b) && !isPointInClipBox(mid)) return;
+                var pa = projectPt(a), pb = projectPt(b);
+                if (pa.z < -1 && pb.z < -1) return;
+                if (pa.z > 1 && pb.z > 1) return;
+                hit = isCrossing
+                    ? segIntersectsRect(pa.x, pa.y, pb.x, pb.y, rx1, ry1, rx2, ry2)
+                    : (ptInside(pa) && ptInside(pb));
+            } else if (ent.type === 'Plate') {
+                var pl = plateById[ent.id];
+                if (!pl || !pl.nodes || pl.nodes.length < 3) return;
+                var wPts = pl.nodes.map(function (nid) { return nodePosById[nid]; });
+                if (wPts.some(function (v) { return !v; })) return;
+                var center = new THREE.Vector3();
+                wPts.forEach(function (v) { center.add(v); });
+                center.multiplyScalar(1 / wPts.length);
+                if (!wPts.some(isPointInClipBox) && !isPointInClipBox(center)) return;
+                var pPts = wPts.map(projectPt);
+                if (pPts.every(function (p) { return p.z < -1 || p.z > 1; })) return;
+                if (isCrossing) {
+                    hit = pPts.some(ptInside) || ptInside(projectPt(center));
+                    if (!hit) {
+                        for (var ei = 0; ei < pPts.length; ei++) {
+                            var ep1 = pPts[ei], ep2 = pPts[(ei + 1) % pPts.length];
+                            if (segIntersectsRect(ep1.x, ep1.y, ep2.x, ep2.y, rx1, ry1, rx2, ry2)) { hit = true; break; }
+                        }
+                    }
+                } else {
+                    hit = pPts.every(ptInside);
+                }
+            }
+
+            if (hit) {
+                if (!ThreePreview.selectedKeys[ent.geomKey]) addedCount++;
+                ThreePreview.selectedKeys[ent.geomKey] = true;
+                ThreePreview.selectedMap[ent.geomKey] = ent;
+                lastAddedEnt = ent;
+            }
+        });
+        refreshAllSelectionColors();
+        notifyMultiSelect();
+        if (lastAddedEnt && ThreePreview.onSelectCallback) {
+            ThreePreview.onSelectCallback(lastAddedEnt);
+        }
     }
 
     function toggleMemberKey(entity) {
@@ -690,6 +1023,28 @@
             var bHit = raycastPick(event, 'Node');
             if (bHit && bHit.object.userData && bHit.object.userData.entity) {
                 toggleBeamNode(bHit.object.userData.entity);
+                return;
+            }
+            // If Node 1 is already picked, allow clicking anywhere on a beam to snap orthogonally!
+            if (ThreePreview.beamNodes && ThreePreview.beamNodes.length === 1 && ThreePreview.onPickBeamOrthoCallback) {
+                var bmHit = raycastPick(event, 'Member');
+                var bmEnt = bmHit && bmHit.object && bmHit.object.userData && bmHit.object.userData.entity;
+                if (bmEnt && bmEnt.kind !== 'column') {
+                    var snap = computeOrthoBeamSnap(ThreePreview.beamNodes[0], bmEnt);
+                    if (snap) {
+                        if (snap.endSnapNode) {
+                            // Exact snap to beam endpoint node
+                            var endEnt = {
+                                type: 'Node',
+                                id: snap.endSnapNode.id,
+                                coords: snap.endSnapNode.x + ', ' + snap.endSnapNode.y + ', ' + snap.endSnapNode.z
+                            };
+                            toggleBeamNode(endEnt);
+                        } else {
+                            ThreePreview.onPickBeamOrthoCallback(ThreePreview.beamNodes[0], snap);
+                        }
+                    }
+                }
             }
             return;
         }
@@ -793,7 +1148,7 @@
         var frag = document.createDocumentFragment();
 
         function projectLabel(pt, text, cls) {
-            if (cls !== 'measure-lbl' && cls.indexOf('axis-') === -1 && !isPointInClip(pt, 0.08)) return;
+            if (cls !== 'measure-lbl' && cls !== 'grid-lbl' && cls.indexOf('axis-') === -1 && !isPointInClip(pt, 0.08)) return;
             var v = new THREE.Vector3(pt.x, pt.y, pt.z);
             v.project(cam);
             if (v.z < -1 || v.z > 1) return;
@@ -819,7 +1174,9 @@
         }
 
         if (vis.gridLabels) {
+            var clipOn = Boolean(ThreePreview.clip && ThreePreview.clip.enabled);
             ThreePreview.labelsData.grids.forEach(function (g) {
+                if (clipOn && g.isLevelLabel) return;
                 projectLabel(g, g.text, 'grid-lbl');
             });
         }
@@ -997,7 +1354,7 @@
                 new THREE.Vector3(xMinG, ym, zMinG)
             ];
             ThreePreview.groups.levels.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lvlMat));
-            ThreePreview.labelsData.grids.push({ x: xMaxG + pad * 0.9, y: ym, z: zMinG, text: lv.name.split(' ')[0] + ' (' + Geometry.fmtCoord(lv.elevation, project.lengthUnit) + ')' });
+            ThreePreview.labelsData.grids.push({ x: xMaxG + pad * 0.9, y: ym, z: zMinG, text: lv.name.split(' ')[0] + ' (' + Geometry.fmtCoord(lv.elevation, project.lengthUnit) + ')', isLevelLabel: true });
         });
 
         // 3. Members (Columns, Main Beams, Secondary Beams, Additional Beams)
