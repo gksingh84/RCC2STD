@@ -355,6 +355,7 @@
         renderExtraColsTable();
         renderColHeightsTable();
         renderRaisedZonesTable();
+        renderSlabOpeningsTable();
 
         // Tab 4: Levels
         renderLevelsTable();
@@ -1125,6 +1126,357 @@
             });
             wrap.appendChild(card);
         });
+    }
+
+    function renderSlabOpeningsTable() {
+        var wrap = $('slab-openings-list');
+        if (!wrap) return;
+        wrap.innerHTML = '';
+        var uShort = Geometry.unitShort(state.project.lengthUnit);
+        var list = (state.project.options && state.project.options.slabOpenings) || [];
+        if (list.length === 0) {
+            wrap.innerHTML = '<div class="text-muted" style="text-align:center;font-size:12.5px;padding:14px;border:1px dashed var(--border);border-radius:var(--radius-sm);">No slab openings added. Click <strong>+ Add Slab Opening</strong> to cut out shafts, staircases, or atriums.</div>';
+            return;
+        }
+        var grid = Geometry.buildGrid(state.project);
+        var resolved = (typeof MemberGenerator !== 'undefined' && MemberGenerator.resolveSlabOpenings)
+            ? MemberGenerator.resolveSlabOpenings(state.project, grid)
+            : [];
+        var resById = Object.create(null);
+        resolved.forEach(function (r) { resById[r.id] = r; });
+
+        list.forEach(function (op, idx) {
+            var oid = op.id || ('op_' + idx);
+            var scope = op.scope || 'all_floors_roofs';
+            var coordMode = (op.coordMode === 'coords') ? 'coords' : 'grids';
+            if (!Array.isArray(op.corners) || op.corners.length < 4) {
+                op.corners = [{ x: '', z: '' }, { x: '', z: '' }, { x: '', z: '' }, { x: '', z: '' }];
+            }
+            var rmCols = (op.removeInteriorCols !== false);
+            var rInfo = resById[oid];
+            var previewHtml = rInfo
+                ? ('<span style="color:#0f766e;font-weight:600;">✓ Cutout: X = ' + Geometry.fmtNum(rInfo.xMin, 3) + '–' + Geometry.fmtNum(rInfo.xMax, 3) + ' ' + uShort +
+                    ', Z = ' + Geometry.fmtNum(rInfo.zMin, 3) + '–' + Geometry.fmtNum(rInfo.zMax, 3) + ' ' + uShort +
+                    '</span>')
+                : (coordMode === 'coords'
+                    ? '<span style="color:#b45309;">Enter at least 2 corners with X &amp; Z spanning a non-zero area.</span>'
+                    : '<span style="color:#b45309;">Enter at least 2 grid intersections spanning X &amp; Z (e.g. A-2a, A-4, B-4, B-2a).</span>');
+
+            var cornersHtml = '';
+            if (coordMode === 'coords') {
+                cornersHtml =
+                    '<div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">' +
+                        '<div style="font-size:11px;font-weight:600;color:#475569;margin-bottom:6px;">4 Corner Coordinates (' + uShort + ') — Slab trims automatically around exact rectangle:</div>' +
+                        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;">' +
+                        [0, 1, 2, 3].map(function (ci) {
+                            var pt = op.corners[ci] || { x: '', z: '' };
+                            return '<div style="border:1px solid #cbd5e1;border-radius:5px;padding:6px;background:#fff;">' +
+                                '<div style="font-size:10.5px;font-weight:700;color:#1e3a8a;margin-bottom:4px;">Corner ' + (ci + 1) + '</div>' +
+                                '<div style="display:flex;flex-direction:column;gap:4px;">' +
+                                    '<div style="display:flex;align-items:center;gap:4px;"><span style="font-size:10.5px;color:#64748b;width:14px;">X</span><input type="number" step="any" data-corner="' + ci + '" data-axis="x" value="' + valOrEmpty(pt.x) + '" placeholder="X (' + uShort + ')" style="width:100%;font-size:11.5px;padding:3px 5px;"></div>' +
+                                    '<div style="display:flex;align-items:center;gap:4px;"><span style="font-size:10.5px;color:#64748b;width:14px;">Z</span><input type="number" step="any" data-corner="' + ci + '" data-axis="z" value="' + valOrEmpty(pt.z) + '" placeholder="Z (' + uShort + ')" style="width:100%;font-size:11.5px;padding:3px 5px;"></div>' +
+                                '</div></div>';
+                        }).join('') +
+                        '</div>' +
+                    '</div>';
+            }
+
+            var card = document.createElement('div');
+            card.className = 'raised-zone-card';
+            card.innerHTML =
+                '<div class="raised-zone-top" style="grid-template-columns:1fr 1.1fr 1.75fr 1.05fr auto;">' +
+                    '<div class="field">' +
+                        '<label>Opening Name</label>' +
+                        '<input type="text" data-f="name" value="' + escHtml(op.name || '') + '" placeholder="e.g. Atrium / Shaft">' +
+                    '</div>' +
+                    '<div class="field">' +
+                        '<label>Define By</label>' +
+                        '<select data-f="coordMode">' +
+                            '<option value="grids"' + (coordMode === 'grids' ? ' selected' : '') + '>Grid Intersections</option>' +
+                            '<option value="coords"' + (coordMode === 'coords' ? ' selected' : '') + '>X &amp; Z Coords (4 Corners)</option>' +
+                        '</select>' +
+                    '</div>' +
+                    '<div class="field">' +
+                        (coordMode === 'grids'
+                            ? '<label>Grid Intersections (e.g. A-2a, A-4, B-4, B-2a)</label>' +
+                              '<div style="display:flex;gap:5px;">' +
+                                  '<input type="text" data-f="intersections" value="' + escHtml(op.intersections || '') + '" placeholder="A-2a, A-4, B-4, B-2a" style="flex:1;">' +
+                                  '<button type="button" class="btn btn-sm btn-primary" data-act="pick-grid" title="Click intersections visually on the building grid plan" style="white-space:nowrap;">⊞ Pick on Grid</button>' +
+                              '</div>'
+                            : '<label>Quick Seed from Grid (optional)</label>' +
+                              '<button type="button" class="btn btn-sm" data-act="pick-grid" title="Fill corner coordinates from grid intersections" style="width:100%;">⊞ Fill Corners from Grid Plan...</button>') +
+                    '</div>' +
+                    '<div class="field">' +
+                        '<label>Applies To</label>' +
+                        '<select data-f="scope">' +
+                            '<option value="all_floors_roofs"' + (scope === 'all_floors_roofs' ? ' selected' : '') + '>All Floor &amp; Roof Levels</option>' +
+                            '<option value="floors_only"' + (scope === 'floors_only' ? ' selected' : '') + '>Floors Only (keep Roof)</option>' +
+                            '<option value="all_levels"' + (scope === 'all_levels' ? ' selected' : '') + '>All Levels (incl. Plinth/Tie)</option>' +
+                            '<option value="specific"' + (scope === 'specific' ? ' selected' : '') + '>Specific Level(s)</option>' +
+                        '</select>' +
+                    '</div>' +
+                    '<button class="btn btn-sm btn-danger" data-act="del" title="Delete Opening" style="height:32px;">Remove</button>' +
+                '</div>' +
+                cornersHtml +
+                '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;">' +
+                    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">' +
+                        '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0;"><input type="checkbox" data-f="removeInteriorCols"' + (rmCols ? ' checked' : '') + '> Also remove strictly interior columns (perimeter beams &amp; columns are always kept)</label>' +
+                        (scope === 'specific'
+                            ? '<input type="text" data-f="levelNames" value="' + escHtml(op.levelNames || '') + '" placeholder="Level names (comma-sep, e.g. FLOOR @ +3.500)" style="padding:3px 7px;font-size:11.5px;min-width:230px;">'
+                            : '') +
+                    '</div>' +
+                    '<div class="op-preview">' + previewHtml + '</div>' +
+                '</div>';
+
+            card.querySelector('[data-act="del"]').onclick = function () {
+                state.project.options.slabOpenings.splice(idx, 1);
+                renderSlabOpeningsTable();
+                ensureModelGenerated();
+                renderOverviewStats();
+            };
+            var pickBtn = card.querySelector('[data-act="pick-grid"]');
+            if (pickBtn) {
+                pickBtn.onclick = function () {
+                    openGridOpeningPickerModal(op, function (selStr) {
+                        op.intersections = selStr;
+                        if (op.coordMode === 'coords') {
+                            var gNow = Geometry.buildGrid(state.project);
+                            var hits = Geometry.resolveGridLocations(selStr, gNow);
+                            if (hits.length >= 2) {
+                                var x1 = Infinity, x2 = -Infinity, z1 = Infinity, z2 = -Infinity;
+                                hits.forEach(function (h) {
+                                    if (h.x < x1) x1 = h.x; if (h.x > x2) x2 = h.x;
+                                    if (h.z < z1) z1 = h.z; if (h.z > z2) z2 = h.z;
+                                });
+                                op.corners = [
+                                    { x: Geometry.round(x1, 3), z: Geometry.round(z1, 3) },
+                                    { x: Geometry.round(x2, 3), z: Geometry.round(z1, 3) },
+                                    { x: Geometry.round(x2, 3), z: Geometry.round(z2, 3) },
+                                    { x: Geometry.round(x1, 3), z: Geometry.round(z2, 3) }
+                                ];
+                            }
+                        }
+                        renderSlabOpeningsTable();
+                        ensureModelGenerated();
+                        renderOverviewStats();
+                    });
+                };
+            }
+            card.querySelectorAll('input[data-corner]').forEach(function (cinp) {
+                cinp.addEventListener('input', function () {
+                    var ci = parseInt(cinp.getAttribute('data-corner'), 10);
+                    var ax = cinp.getAttribute('data-axis');
+                    if (!Array.isArray(op.corners)) op.corners = [{ x: '', z: '' }, { x: '', z: '' }, { x: '', z: '' }, { x: '', z: '' }];
+                    if (!op.corners[ci]) op.corners[ci] = { x: '', z: '' };
+                    op.corners[ci][ax] = (cinp.value === '' ? '' : Number(cinp.value));
+                    var resNow = (typeof MemberGenerator !== 'undefined' && MemberGenerator.resolveSlabOpenings)
+                        ? MemberGenerator.resolveSlabOpenings(state.project, Geometry.buildGrid(state.project))
+                        : [];
+                    var rn = resNow.find(function (x) { return x.id === oid; });
+                    var pvEl = card.querySelector('.op-preview');
+                    if (pvEl) {
+                        pvEl.innerHTML = rn
+                            ? ('<span style="color:#0f766e;font-weight:600;">✓ Cutout: X = ' + Geometry.fmtNum(rn.xMin, 3) + '–' + Geometry.fmtNum(rn.xMax, 3) + ' ' + uShort +
+                                ', Z = ' + Geometry.fmtNum(rn.zMin, 3) + '–' + Geometry.fmtNum(rn.zMax, 3) + ' ' + uShort + '</span>')
+                            : '<span style="color:#b45309;">Enter at least 2 corners with X &amp; Z spanning a non-zero area.</span>';
+                    }
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                });
+            });
+            card.querySelectorAll('input:not([data-corner]),select').forEach(function (inp) {
+                var evt = (inp.type === 'checkbox' || inp.tagName === 'SELECT') ? 'change' : 'input';
+                inp.addEventListener(evt, function () {
+                    var f = inp.getAttribute('data-f');
+                    if (f === 'removeInteriorCols') {
+                        op[f] = inp.checked;
+                    } else {
+                        op[f] = inp.value;
+                    }
+                    if (f === 'scope' || f === 'coordMode') renderSlabOpeningsTable();
+                    else {
+                        var resNow = (typeof MemberGenerator !== 'undefined' && MemberGenerator.resolveSlabOpenings)
+                            ? MemberGenerator.resolveSlabOpenings(state.project, Geometry.buildGrid(state.project))
+                            : [];
+                        var rn = resNow.find(function (x) { return x.id === oid; });
+                        var pvEl = card.querySelector('.op-preview');
+                        if (pvEl) {
+                            pvEl.innerHTML = rn
+                                ? ('<span style="color:#0f766e;font-weight:600;">✓ Cutout: X = ' + Geometry.fmtNum(rn.xMin, 3) + '–' + Geometry.fmtNum(rn.xMax, 3) + ' ' + uShort +
+                                    ', Z = ' + Geometry.fmtNum(rn.zMin, 3) + '–' + Geometry.fmtNum(rn.zMax, 3) + ' ' + uShort + '</span>')
+                                : (op.coordMode === 'coords'
+                                    ? '<span style="color:#b45309;">Enter at least 2 corners with X &amp; Z spanning a non-zero area.</span>'
+                                    : '<span style="color:#b45309;">Enter at least 2 grid intersections spanning X &amp; Z (e.g. X2-Z2, X4-Z3).</span>');
+                        }
+                    }
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                });
+            });
+            wrap.appendChild(card);
+        });
+    }
+
+    // Visual interactive SVG Grid Plan Picker for Floor / Slab Openings
+    function openGridOpeningPickerModal(op, onApply) {
+        var grid = Geometry.buildGrid(state.project);
+        var uShort = Geometry.unitShort(state.project.lengthUnit);
+        var xList = grid.xCoords.map(function (c, i) { return { coord: c, label: grid.xLabels[i] }; })
+            .concat((grid.addXGrids || []).map(function (ag) { return { coord: ag.coord, label: ag.label }; }))
+            .sort(function (a, b) { return a.coord - b.coord; });
+        var zList = grid.zCoords.map(function (c, i) { return { coord: c, label: grid.zLabels[i] }; })
+            .concat((grid.addZGrids || []).map(function (ag) { return { coord: ag.coord, label: ag.label }; }))
+            .sort(function (a, b) { return a.coord - b.coord; });
+
+        if (xList.length < 2 || zList.length < 2) {
+            showToast('Define at least 2 X and 2 Z gridlines first.', 'warning');
+            return;
+        }
+
+        // Pre-seed from existing op.intersections
+        var selectedMap = Object.create(null);
+        var existingHits = Geometry.resolveGridLocations(op.intersections || '', grid);
+        existingHits.forEach(function (h) {
+            var key = h.xLabel + '-' + h.zLabel;
+            selectedMap[key] = { x: h.x, z: h.z, label: key };
+        });
+
+        var minX = xList[0].coord, maxX = xList[xList.length - 1].coord;
+        var minZ = zList[0].coord, maxZ = zList[zList.length - 1].coord;
+        var spanX = Math.max(maxX - minX, 1e-3);
+        var spanZ = Math.max(maxZ - minZ, 1e-3);
+        var W = 640, H = 360, padL = 62, padR = 36, padT = 46, padB = 34;
+        var sc = Math.min((W - padL - padR) / spanX, (H - padT - padB) / spanZ);
+        var ox = padL + ((W - padL - padR) - spanX * sc) * 0.5;
+        var oy = padT + ((H - padT - padB) - spanZ * sc) * 0.5;
+        function px(x) { return ox + (x - minX) * sc; }
+        function py(z) { return oy + (z - minZ) * sc; }
+
+        var modalBox = $('app-modal-box');
+        var prevMaxW = modalBox ? modalBox.style.maxWidth : '';
+        if (modalBox) modalBox.style.maxWidth = '720px';
+        function restoreW() { if (modalBox) modalBox.style.maxWidth = prevMaxW; }
+
+        function buildSvg() {
+            var pts = Object.keys(selectedMap).map(function (k) { return selectedMap[k]; });
+            var xMinS = Infinity, xMaxS = -Infinity, zMinS = Infinity, zMaxS = -Infinity;
+            pts.forEach(function (pt) {
+                if (pt.x < xMinS) xMinS = pt.x;
+                if (pt.x > xMaxS) xMaxS = pt.x;
+                if (pt.z < zMinS) zMinS = pt.z;
+                if (pt.z > zMaxS) zMaxS = pt.z;
+            });
+            var hasBox = pts.length >= 2 && xMaxS - xMinS > 1e-4 && zMaxS - zMinS > 1e-4;
+
+            var s = ['<svg id="op-picker-svg" width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;user-select:none;font-family:monospace;">'];
+            // Shaded opening preview rectangle
+            if (hasBox) {
+                var bx = px(xMinS), by = py(zMinS), bw = px(xMaxS) - bx, bh = py(zMaxS) - by;
+                s.push('<rect x="' + bx + '" y="' + by + '" width="' + bw + '" height="' + bh + '" fill="rgba(220,38,38,0.16)" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="7 4"/>');
+                s.push('<line x1="' + bx + '" y1="' + by + '" x2="' + (bx + bw) + '" y2="' + (by + bh) + '" stroke="#dc2626" stroke-width="1.2" opacity="0.65"/>');
+                s.push('<line x1="' + (bx + bw) + '" y1="' + by + '" x2="' + bx + '" y2="' + (by + bh) + '" stroke="#dc2626" stroke-width="1.2" opacity="0.65"/>');
+                s.push('<text x="' + (bx + bw * 0.5) + '" y="' + (by + bh * 0.5 + 4) + '" text-anchor="middle" font-size="11" font-weight="bold" fill="#991b1b">OPENING</text>');
+            }
+            // Grid lines + labels
+            xList.forEach(function (xo) {
+                var xPx = px(xo.coord);
+                s.push('<line x1="' + xPx + '" y1="' + py(minZ) + '" x2="' + xPx + '" y2="' + py(maxZ) + '" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>');
+                s.push('<circle cx="' + xPx + '" cy="' + (oy - 22) + '" r="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.2"/>');
+                s.push('<text x="' + xPx + '" y="' + (oy - 18) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1e3a8a">' + escHtml(xo.label) + '</text>');
+            });
+            zList.forEach(function (zo) {
+                var yPx = py(zo.coord);
+                s.push('<line x1="' + px(minX) + '" y1="' + yPx + '" x2="' + px(maxX) + '" y2="' + yPx + '" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>');
+                s.push('<circle cx="' + (ox - 28) + '" cy="' + yPx + '" r="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.2"/>');
+                s.push('<text x="' + (ox - 28) + '" y="' + (yPx + 4) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1e3a8a">' + escHtml(zo.label) + '</text>');
+            });
+            // Clickable intersection dots
+            xList.forEach(function (xo) {
+                zList.forEach(function (zo) {
+                    var key = xo.label + '-' + zo.label;
+                    var isSel = Boolean(selectedMap[key]);
+                    var cx = px(xo.coord), cy = py(zo.coord);
+                    s.push('<circle class="op-int-dot" data-lbl="' + escHtml(key) + '" data-x="' + xo.coord + '" data-z="' + zo.coord + '" cx="' + cx + '" cy="' + cy + '" r="' + (isSel ? 8 : 6) + '" fill="' + (isSel ? '#dc2626' : '#ffffff') + '" stroke="' + (isSel ? '#7f1d1d' : '#1d4ed8') + '" stroke-width="2" style="cursor:pointer;"><title>' + escHtml(key) + ' (' + Geometry.fmtNum(xo.coord, 2) + ', ' + Geometry.fmtNum(zo.coord, 2) + ' ' + uShort + ')</title></circle>');
+                });
+            });
+            s.push('</svg>');
+            return s.join('');
+        }
+
+        function summaryHtml() {
+            var keys = Object.keys(selectedMap);
+            if (keys.length === 0) return '<span style="color:#64748b;">Click 2 opposite corners or all 4 corner intersections (e.g. <b>A-2a, A-4, B-4, B-2a</b>).</span>';
+            var pts = keys.map(function (k) { return selectedMap[k]; });
+            var xMinS = Infinity, xMaxS = -Infinity, zMinS = Infinity, zMaxS = -Infinity;
+            pts.forEach(function (pt) {
+                if (pt.x < xMinS) xMinS = pt.x; if (pt.x > xMaxS) xMaxS = pt.x;
+                if (pt.z < zMinS) zMinS = pt.z; if (pt.z > zMaxS) zMaxS = pt.z;
+            });
+            var ok = pts.length >= 2 && xMaxS - xMinS > 1e-4 && zMaxS - zMinS > 1e-4;
+            return '<strong>Selected (' + keys.length + '):</strong> <code>' + escHtml(keys.join(', ')) + '</code>' +
+                (ok ? (' — <span style="color:#0f766e;font-weight:600;">Opening X: ' + Geometry.fmtNum(xMinS, 3) + '–' + Geometry.fmtNum(xMaxS, 3) + ' ' + uShort + ', Z: ' + Geometry.fmtNum(zMinS, 3) + '–' + Geometry.fmtNum(zMaxS, 3) + ' ' + uShort + '</span>')
+                    : ' — <span style="color:#b45309;">Pick another corner spanning both X and Z.</span>');
+        }
+
+        function refreshPicker() {
+            var svgWrap = $('op-picker-svg-wrap');
+            var sumEl = $('op-picker-summary');
+            if (svgWrap) {
+                svgWrap.innerHTML = buildSvg();
+                svgWrap.querySelectorAll('.op-int-dot').forEach(function (dot) {
+                    dot.onclick = function () {
+                        var lbl = dot.getAttribute('data-lbl');
+                        if (selectedMap[lbl]) {
+                            delete selectedMap[lbl];
+                        } else {
+                            selectedMap[lbl] = {
+                                label: lbl,
+                                x: Number(dot.getAttribute('data-x')),
+                                z: Number(dot.getAttribute('data-z'))
+                            };
+                        }
+                        refreshPicker();
+                    };
+                });
+            }
+            if (sumEl) sumEl.innerHTML = summaryHtml();
+        }
+
+        var body =
+            '<div style="font-size:12px;color:#334155;display:flex;flex-direction:column;gap:8px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                    '<span>Click the grid intersections defining <strong>' + escHtml(op.name || 'this opening') + '</strong> (click again to deselect):</span>' +
+                    '<button type="button" class="btn btn-sm" id="btn-op-picker-clear">Clear Selection</button>' +
+                '</div>' +
+                '<div id="op-picker-svg-wrap"></div>' +
+                '<div id="op-picker-summary" style="padding:7px 10px;border:1px solid #e2e8f0;background:#fff;border-radius:6px;line-height:1.45;"></div>' +
+            '</div>';
+
+        showModal('Pick Grid Intersections for Slab Opening', body, [
+            { label: 'Cancel', cls: 'btn', onClick: restoreW },
+            {
+                label: 'Apply Opening',
+                cls: 'btn btn-primary',
+                onClick: function () {
+                    restoreW();
+                    var keys = Object.keys(selectedMap);
+                    if (keys.length < 2) {
+                        showToast('Select at least 2 corner intersections spanning X and Z.', 'warning');
+                        return;
+                    }
+                    if (typeof onApply === 'function') onApply(keys.join(', '));
+                }
+            }
+        ]);
+        refreshPicker();
+        if ($('btn-op-picker-clear')) {
+            $('btn-op-picker-clear').onclick = function () {
+                selectedMap = Object.create(null);
+                refreshPicker();
+            };
+        }
+        var closeX = $('modal-close-x');
+        if (closeX) closeX.addEventListener('click', restoreW, { once: true });
     }
 
     function renderColHeightsTable() {
@@ -5731,6 +6083,25 @@
             ensureModelGenerated();
             renderOverviewStats();
         };
+        if ($('btn-add-slab-opening')) $('btn-add-slab-opening').onclick = function () {
+            if (!Array.isArray(state.project.options.slabOpenings)) state.project.options.slabOpenings = [];
+            var g = Geometry.buildGrid(state.project);
+            var defX1 = g.xLabels[Math.min(1, g.xLabels.length - 1)] || 'X1';
+            var defX2 = g.xLabels[Math.min(2, g.xLabels.length - 1)] || defX1;
+            var defZ1 = g.zLabels[Math.min(1, g.zLabels.length - 1)] || 'Z1';
+            var defZ2 = g.zLabels[Math.min(2, g.zLabels.length - 1)] || defZ1;
+            state.project.options.slabOpenings.push({
+                id: InputManager.uid('op'),
+                name: 'Slab Opening ' + (state.project.options.slabOpenings.length + 1),
+                intersections: defX1 + '-' + defZ1 + ', ' + defX2 + '-' + defZ2,
+                scope: 'all_floors_roofs',
+                levelNames: '',
+                removeInteriorCols: true
+            });
+            renderSlabOpeningsTable();
+            ensureModelGenerated();
+            renderOverviewStats();
+        };
         $('btn-add-col-height-ov').onclick = function () {
             if (!Array.isArray(state.project.options.columnTopOverrides)) state.project.options.columnTopOverrides = [];
             var g = Geometry.buildGrid(state.project);
@@ -9111,7 +9482,8 @@
             ['vis-grid', 'grid'], ['vis-levels', 'levels'], ['vis-axes', 'axes'], ['vis-wind', 'wind'],
             ['vis-node-labels', 'nodeLabels'], ['vis-col-labels', 'colLabels'],
             ['vis-beam-labels', 'beamLabels'], ['vis-plate-labels', 'plateLabels'],
-            ['vis-member-labels', 'memberLabels'], ['vis-grid-labels', 'gridLabels']
+            ['vis-member-labels', 'memberLabels'], ['vis-grid-labels', 'gridLabels'],
+            ['vis-floor-labels', 'floorLabels']
         ].forEach(function (pair) {
             var el = $(pair[0]);
             if (!el) return;

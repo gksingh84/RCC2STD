@@ -147,6 +147,11 @@
         var actualStartPlateId = nextPlateId;
         var levels = grid.activeLevels;
 
+        var resolvedOpenings = (typeof MemberGenerator !== 'undefined' && MemberGenerator.resolveSlabOpenings)
+            ? MemberGenerator.resolveSlabOpenings(project, grid)
+            : [];
+        var opTolP = (grid.unit === 'MILLIMETER') ? 5.0 : 0.005;
+
         if (hasMainSlabs) for (var li = 0; li < levels.length; li++) {
             var lv = levels[li];
             // Never model slab plates at Plinth or Tie Beam levels
@@ -170,6 +175,14 @@
                         var z1 = zs[iz];
                         var z2 = zs[iz + 1];
                         if (Math.abs(x2 - x1) < 1e-5 || Math.abs(z2 - z1) < 1e-5) continue;
+                        // Skip any sub-plate cell strictly inside a slab opening (supports exact X/Z coordinate cutouts!)
+                        var pcxOp = (x1 + x2) * 0.5, pczOp = (z1 + z2) * 0.5;
+                        var cellInOpening = resolvedOpenings.some(function (op) {
+                            return MemberGenerator.levelMatchesOpening(lv, op) &&
+                                   pcxOp > op.xMin + opTolP && pcxOp < op.xMax - opTolP &&
+                                   pczOp > op.zMin + opTolP && pczOp < op.zMax - opTolP;
+                        });
+                        if (cellInOpening) continue;
 
                         // CCW winding around +Y upward normal
                         var n1 = nodeRegistry.getOrCreate(x1, lv.elevation, z1, { kind: 'mesh', levelId: lv.id, levelName: lv.name });

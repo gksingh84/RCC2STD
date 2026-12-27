@@ -277,6 +277,73 @@
         return (isFinite(defN) && defN >= 0) ? defN : 1;
     };
 
+    // Resolve Floor / Slab Opening definitions (grid intersections -> bounding cutout rectangles)
+    MemberGenerator.resolveSlabOpenings = function (project, grid) {
+        var opt = (project && project.options) || {};
+        var raw = opt.slabOpenings || [];
+        if (!Array.isArray(raw) || raw.length === 0) return [];
+        var out = [];
+        raw.forEach(function (op, idx) {
+            if (!op || op.enabled === false) return;
+            var pts = [];
+            var isCoordMode = (op.coordMode === 'coords');
+            if (isCoordMode) {
+                (Array.isArray(op.corners) ? op.corners : []).forEach(function (c) {
+                    if (!c) return;
+                    var cx = Number(c.x), cz = Number(c.z);
+                    if (c.x !== '' && c.x !== null && c.x !== undefined &&
+                        c.z !== '' && c.z !== null && c.z !== undefined &&
+                        isFinite(cx) && isFinite(cz)) {
+                        pts.push({ x: cx, z: cz });
+                    }
+                });
+                if (pts.length < 2) return;
+            } else {
+                var tokens = String(op.intersections || '').split(/[\n,;]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+                if (tokens.length < 2) return;
+                tokens.forEach(function (tok) {
+                    var hits = Geometry.resolveGridLocations(tok, grid);
+                    hits.forEach(function (h) { pts.push(h); });
+                });
+                if (pts.length < 2) return;
+            }
+            var xMin = Infinity, xMax = -Infinity, zMin = Infinity, zMax = -Infinity;
+            pts.forEach(function (p) {
+                if (p.x < xMin) xMin = p.x;
+                if (p.x > xMax) xMax = p.x;
+                if (p.z < zMin) zMin = p.z;
+                if (p.z > zMax) zMax = p.z;
+            });
+            if (xMax - xMin < 1e-4 || zMax - zMin < 1e-4) return;
+            out.push({
+                id: op.id || ('op_' + idx),
+                name: (op.name && String(op.name).trim()) ? String(op.name).trim() : ('Opening ' + (idx + 1)),
+                xMin: xMin,
+                xMax: xMax,
+                zMin: zMin,
+                zMax: zMax,
+                isCoordMode: isCoordMode,
+                scope: op.scope || 'all_floors_roofs',
+                levelNames: String(op.levelNames || '').split(/[,;]+/).map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean),
+                removeInteriorCols: op.removeInteriorCols !== false
+            });
+        });
+        return out;
+    };
+
+    MemberGenerator.levelMatchesOpening = function (lv, op) {
+        if (!lv || !op || lv.category === 'founding') return false;
+        if (op.scope === 'all_levels') return true;
+        if (op.scope === 'floors_only') return lv.category === 'floor' || lv.category === 'additional';
+        if (op.scope === 'specific') {
+            if (!op.levelNames || op.levelNames.length === 0) return false;
+            var nm = String(lv.name || '').trim().toUpperCase();
+            return op.levelNames.some(function (tok) { return nm === tok || nm.indexOf(tok) !== -1; });
+        }
+        // Default: 'all_floors_roofs'
+        return lv.category === 'floor' || lv.category === 'roof' || lv.category === 'additional';
+    };
+
     MemberGenerator.computeLevelPlan = function (project, grid, level) {
         var opt = project.options || {};
         var slabs = project.slabs || {};
@@ -308,10 +375,19 @@
         var bayPlans = [];
         var bayDirOvs = opt.baySecDirOverrides || {};
         var baySecOvs = opt.baySecOverrides || {};
+        var resolvedOpenings = MemberGenerator.resolveSlabOpenings(project, grid);
+        var opTol = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
         for (var b = 0; b < grid.bays.length; b++) {
             var bay = grid.bays[b];
             // Skip bays outside the level's optional X / Z grid range
             if (bay.ix < ixMin || bay.ix >= ixMax || bay.iz < izMin || bay.iz >= izMax) continue;
+            // Skip bay ONLY when wholly covered by an opening; partially-cut bays trim around the exact cutout below!
+            var fullyInOpening = resolvedOpenings.some(function (op) {
+                return MemberGenerator.levelMatchesOpening(level, op) &&
+                       bay.x1 >= op.xMin - opTol && bay.x2 <= op.xMax + opTol &&
+                       bay.z1 >= op.zMin - opTol && bay.z2 <= op.zMax + opTol;
+            });
+            if (fullyInOpening) continue;
             var bKey = MemberGenerator.bayKey(level.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
             var ovDir = bayDirOvs[bKey] || null;
             var bayOv = baySecOvs[bKey] || null;
@@ -340,11 +416,21 @@
                 });
             }
 
-            // Build plate gridlines inside bay, strictly incorporating secondary & cross beam stations
+            // Build plate gridlines inside bay, strictly incorporating secondary, cross beam & partial-opening cutout edges
             var meshXs = [bay.x1, bay.x2];
             var meshZs = [bay.z1, bay.z2];
             (sec.crossSplitX || []).forEach(function (xv) { meshXs.push(xv); });
             (sec.crossSplitZ || []).forEach(function (zv) { meshZs.push(zv); });
+            resolvedOpenings.forEach(function (op) {
+                if (!MemberGenerator.levelMatchesOpening(level, op)) return;
+                // Only inject cut edges if this opening actually overlaps the interior of this bay
+                if (op.xMax <= bay.x1 + opTol || op.xMin >= bay.x2 - opTol ||
+                    op.zMax <= bay.z1 + opTol || op.zMin >= bay.z2 - opTol) return;
+                if (op.xMin > bay.x1 + opTol && op.xMin < bay.x2 - opTol) meshXs.push(op.xMin);
+                if (op.xMax > bay.x1 + opTol && op.xMax < bay.x2 - opTol) meshXs.push(op.xMax);
+                if (op.zMin > bay.z1 + opTol && op.zMin < bay.z2 - opTol) meshZs.push(op.zMin);
+                if (op.zMax > bay.z1 + opTol && op.zMax < bay.z2 - opTol) meshZs.push(op.zMax);
+            });
             if (doSlabMesh) {
                 sec.xStations.forEach(function (xv) { meshXs.push(xv); });
                 sec.zStations.forEach(function (zv) { meshZs.push(zv); });
@@ -562,6 +648,68 @@
             return isGridPtInLevelRange(lv, ix, iz);
         }
 
+        var activeOpenings = MemberGenerator.resolveSlabOpenings(project, grid);
+        var openTol = (grid.unit === 'MILLIMETER') ? 5.0 : 0.005;
+        function isMainBeamOnAnyOpeningPerimeter(lv, dir, fixedCoord, s1, s2) {
+            var sLo = Math.min(s1, s2), sHi = Math.max(s1, s2);
+            for (var oi = 0; oi < activeOpenings.length; oi++) {
+                var op = activeOpenings[oi];
+                if (!MemberGenerator.levelMatchesOpening(lv, op)) continue;
+                if (dir === 'X') {
+                    var onZEdge = Math.abs(fixedCoord - op.zMin) <= openTol || Math.abs(fixedCoord - op.zMax) <= openTol;
+                    if (onZEdge && sHi >= op.xMin - openTol && sLo <= op.xMax + openTol) return true;
+                } else {
+                    var onXEdge = Math.abs(fixedCoord - op.xMin) <= openTol || Math.abs(fixedCoord - op.xMax) <= openTol;
+                    if (onXEdge && sHi >= op.zMin - openTol && sLo <= op.zMax + openTol) return true;
+                }
+            }
+            return false;
+        }
+        function isColOnAnyOpeningPerimeter(lv, xCoord, zCoord) {
+            for (var oi = 0; oi < activeOpenings.length; oi++) {
+                var op = activeOpenings[oi];
+                if (!MemberGenerator.levelMatchesOpening(lv, op)) continue;
+                var inXSpan = xCoord >= op.xMin - openTol && xCoord <= op.xMax + openTol;
+                var inZSpan = zCoord >= op.zMin - openTol && zCoord <= op.zMax + openTol;
+                var onXEdge = Math.abs(xCoord - op.xMin) <= openTol || Math.abs(xCoord - op.xMax) <= openTol;
+                var onZEdge = Math.abs(zCoord - op.zMin) <= openTol || Math.abs(zCoord - op.zMax) <= openTol;
+                if ((onXEdge && inZSpan) || (onZEdge && inXSpan)) return true;
+            }
+            return false;
+        }
+        function isMainBeamInsideOpening(lv, dir, fixedCoord, s1, s2) {
+            if (!activeOpenings.length) return false;
+            // NEVER delete beams touching or running along the periphery of any opening
+            if (isMainBeamOnAnyOpeningPerimeter(lv, dir, fixedCoord, s1, s2)) return false;
+            var sLo = Math.min(s1, s2), sHi = Math.max(s1, s2);
+            for (var oi = 0; oi < activeOpenings.length; oi++) {
+                var op = activeOpenings[oi];
+                if (!MemberGenerator.levelMatchesOpening(lv, op)) continue;
+                if (dir === 'X') {
+                    // Only remove main beam when strictly inside the opening along BOTH axes (wholly contained)
+                    if (fixedCoord > op.zMin + openTol && fixedCoord < op.zMax - openTol &&
+                        sLo >= op.xMin - openTol && sHi <= op.xMax + openTol) return true;
+                } else {
+                    if (fixedCoord > op.xMin + openTol && fixedCoord < op.xMax - openTol &&
+                        sLo >= op.zMin - openTol && sHi <= op.zMax + openTol) return true;
+                }
+            }
+            return false;
+        }
+        function isInteriorColInsideOpening(lv, xCoord, zCoord) {
+            if (!activeOpenings.length) return false;
+            // NEVER delete columns along the periphery of any opening
+            if (isColOnAnyOpeningPerimeter(lv, xCoord, zCoord)) return false;
+            for (var oi = 0; oi < activeOpenings.length; oi++) {
+                var op = activeOpenings[oi];
+                if (!op.removeInteriorCols) continue;
+                if (!MemberGenerator.levelMatchesOpening(lv, op)) continue;
+                if (xCoord > op.xMin + openTol && xCoord < op.xMax - openTol &&
+                    zCoord > op.zMin + openTol && zCoord < op.zMax - openTol) return true;
+            }
+            return false;
+        }
+
         // Precompute primary grid nodes across all active levels (skipping outside Other Roof extents)
         for (var li = 0; li < levels.length; li++) {
             var lv = levels[li];
@@ -611,6 +759,8 @@
                     if (isColumnExcluded(excludedCols, xLabel, zLabel)) continue;
                     // Stop columns at Main Roof unless this column lies inside this Other Roof's X/Z grid range
                     if (!isColAllowedAtLevel(lvTop, ix, iz)) continue;
+                    // Skip interior columns inside a Floor / Slab Opening matching this level
+                    if (isInteriorColInsideOpening(lvTop, grid.xCoords[ix], grid.zCoords[iz])) continue;
 
                     // If lvBot is an intermediate Other Roof that doesn't cover this column, drop down to the
                     // highest valid level below it so the column connects cleanly (no gap across unrelated Mumty roofs)
@@ -999,6 +1149,7 @@
                     for (var ix = ixMin; ix < ixMax; ix++) {
                         var x1 = grid.xCoords[ix];
                         var x2 = grid.xCoords[ix + 1];
+                        if (isMainBeamInsideOpening(lv, 'X', z, x1, x2)) continue;
                         if (isBeamExcluded(excludedBeams, lv.name, zLabel, grid.xLabels[ix], grid.xLabels[ix + 1])) continue;
 
                         var stationsX = [x1, x2];
@@ -1067,6 +1218,7 @@
                     for (var iz2 = izMin; iz2 < izMax; iz2++) {
                         var z1 = grid.zCoords[iz2];
                         var z2 = grid.zCoords[iz2 + 1];
+                        if (isMainBeamInsideOpening(lv, 'Z', x, z1, z2)) continue;
                         if (isBeamExcluded(excludedBeams, lv.name, xLabel, grid.zLabels[iz2], grid.zLabels[iz2 + 1])) continue;
 
                         var stationsZ = [z1, z2];

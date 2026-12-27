@@ -620,6 +620,17 @@
                         <div id="raised-zones-list"></div>
                     </div>
                 </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Openings in Floor Slabs (Cutout / No-Floor &amp; No-Beam Zones)</h3>
+                        <button class="btn btn-sm btn-primary" id="btn-add-slab-opening">+ Add Slab Opening</button>
+                    </div>
+                    <div class="card-body">
+                        <p class="text-muted mb-2" style="font-size:12px;">Enter the grid intersections defining an opening (e.g. <code>X2-Z2, X4-Z3</code> or <code>X2-Z2, X2-Z3, X4-Z2, X4-Z3</code>). No slab plates, secondary beams, or interior main beams will be modelled inside that zone; perimeter framing beams and columns stay intact.</p>
+                        <div id="slab-openings-list"></div>
+                    </div>
+                </div>
                 </div><!-- /#geom-pane-grids -->
 
             <!-- 3B. STRUCTURAL LEVELS -->
@@ -2159,6 +2170,7 @@
                             <label class="checkbox-row"><input type="checkbox" id="vis-plate-labels"><span>Show Plate Numbers</span></label>
                             <label class="checkbox-row"><input type="checkbox" id="vis-member-labels"><span>Show All Member Numbers</span></label>
                             <label class="checkbox-row"><input type="checkbox" id="vis-grid-labels" checked><span>Show Grid Labels</span></label>
+                            <label class="checkbox-row"><input type="checkbox" id="vis-floor-labels" checked><span>Show Floor Labels</span></label>
                             <span class="hint">Displays all visible labels in the current view.</span>
                         </div>
 

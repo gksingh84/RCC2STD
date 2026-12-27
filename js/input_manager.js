@@ -131,6 +131,7 @@
                 autoFrameAdditionalCols: true,
                 columnTopOverrides: [],
                 raisedZones: [],
+                slabOpenings: [],
                 manualBeams: []
             },
             loadings: {
@@ -285,6 +286,17 @@
                         if (rz[k] !== null && rz[k] !== '' && isFinite(Number(rz[k]))) {
                             rz[k] = Geometry.convertLength(rz[k], oldL, newLengthUnit);
                         }
+                    });
+                });
+                (project.options.slabOpenings || []).forEach(function (op) {
+                    if (!op || !Array.isArray(op.corners)) return;
+                    op.corners.forEach(function (pt) {
+                        if (!pt) return;
+                        ['x', 'z'].forEach(function (k) {
+                            if (pt[k] !== null && pt[k] !== '' && isFinite(Number(pt[k]))) {
+                                pt[k] = Geometry.convertLength(pt[k], oldL, newLengthUnit);
+                            }
+                        });
                     });
                 });
             }
@@ -476,6 +488,9 @@
         }
         if (!Array.isArray(merged.options.raisedZones)) {
             merged.options.raisedZones = [];
+        }
+        if (!Array.isArray(merged.options.slabOpenings)) {
+            merged.options.slabOpenings = [];
         }
         merged.levels = (Array.isArray(raw.levels) && raw.levels.length > 0 ? raw.levels : base.levels).map(function (lv) {
             if (!lv) return lv;

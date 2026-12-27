@@ -36,7 +36,8 @@
                 colLabels: false,
                 beamLabels: false,
                 plateLabels: false,
-                gridLabels: true
+                gridLabels: true,
+                floorLabels: true
             },
             windDirection: 'off', // 'off' | '+X' | '-X' | '+Z' | '-Z'
             lastWindDirection: '+X'
@@ -1140,7 +1141,7 @@
 
         var vis = ThreePreview.state.visibility;
         var showAnyMemberLbl = Boolean(vis.memberLabels || vis.colLabels || vis.beamLabels);
-        if (!vis.nodeLabels && !showAnyMemberLbl && !vis.plateLabels && !vis.gridLabels && vis.axes === false && !ThreePreview.labelsData.measure) return;
+        if (!vis.nodeLabels && !showAnyMemberLbl && !vis.plateLabels && !vis.gridLabels && !vis.floorLabels && vis.axes === false && !ThreePreview.labelsData.measure) return;
 
         var w = ThreePreview.renderer.domElement.clientWidth;
         var h = ThreePreview.renderer.domElement.clientHeight;
@@ -1173,10 +1174,14 @@
             });
         }
 
-        if (vis.gridLabels) {
+        if (vis.gridLabels || vis.floorLabels) {
             var clipOn = Boolean(ThreePreview.clip && ThreePreview.clip.enabled);
             ThreePreview.labelsData.grids.forEach(function (g) {
-                if (clipOn && g.isLevelLabel) return;
+                if (g.isLevelLabel) {
+                    if (!vis.floorLabels || clipOn) return;
+                } else {
+                    if (!vis.gridLabels) return;
+                }
                 projectLabel(g, g.text, 'grid-lbl');
             });
         }

@@ -213,7 +213,8 @@
                 (opt.excludedPlateItems && opt.excludedPlateItems.length > 0) ||
                 (opt.excludeColumns && opt.excludeColumns.trim()) ||
                 (opt.excludeBeams && opt.excludeBeams.trim()) ||
-                (opt.columnTopOverrides && opt.columnTopOverrides.length > 0));
+                (opt.columnTopOverrides && opt.columnTopOverrides.length > 0) ||
+                (opt.slabOpenings && opt.slabOpenings.length > 0));
             if (hasMemberExclusions) {
                 var usedNodeIds = Object.create(null);
                 var colNodeIds = Object.create(null);
