@@ -464,7 +464,12 @@
     // Apply user-confirmed DXF grid & level selection into RCC2STD project
     DxfImport.applyToProject = function (project, sel) {
         if (!project || !sel) return;
-        project.lengthUnit = 'METER';
+        // Preserve user settings & units: convert existing project values cleanly to METER instead of overwriting lengthUnit
+        if (project.lengthUnit && project.lengthUnit !== 'METER' && typeof InputManager !== 'undefined' && InputManager.switchUnits) {
+            InputManager.switchUnits(project, 'METER', project.forceUnit || 'KN');
+        } else {
+            project.lengthUnit = 'METER';
+        }
         if (!project.geometry) project.geometry = {};
 
         if (sel.applyX && Array.isArray(sel.xSpacingsM) && sel.xSpacingsM.length >= 1) {

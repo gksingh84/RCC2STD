@@ -170,6 +170,7 @@
                 widthMm: wMm,
                 depthMm: dMm,
                 wDraw: wMm * mmToDraw,
+                hasSizeOverride: Boolean(m.hasSizeOverride),
                 designMark: bMark,
                 designDetail: bDetail,
                 isHoriz: Math.abs(a.z - b.z) < 0.01,
@@ -179,15 +180,55 @@
             else mainBeams.push(item);
         });
 
-        // Deduplicate collinear touching beam labels — NEVER merge across a column so labels stay centered in clear bay space!
-        function mergeLinesForLabels(list) {
+        // Deduplicate coincident overlapping beams on the exact same span (prevents double lines
+        // and duplicate labels after re-importing a modified .STD file!)
+        function dedupCoincidentBeams(list) {
+            var tolD = 0.03 * scale;
+            var out = [];
+            list.forEach(function (b) {
+                var bx1 = Math.min(b.x1, b.x2), bx2 = Math.max(b.x1, b.x2);
+                var bz1 = Math.min(b.z1, b.z2), bz2 = Math.max(b.z1, b.z2);
+                var matchIdx = out.findIndex(function (e) {
+                    var ex1 = Math.min(e.x1, e.x2), ex2 = Math.max(e.x1, e.x2);
+                    var ez1 = Math.min(e.z1, e.z2), ez2 = Math.max(e.z1, e.z2);
+                    return Math.abs(ex1 - bx1) <= tolD && Math.abs(ex2 - bx2) <= tolD &&
+                           Math.abs(ez1 - bz1) <= tolD && Math.abs(ez2 - bz2) <= tolD;
+                });
+                if (matchIdx === -1) {
+                    out.push(b);
+                } else {
+                    var prev = out[matchIdx];
+                    var scoreNew = (b.hasSizeOverride ? 4 : 0) + (b.designMark ? 2 : 0) + (b.id > prev.id ? 1 : 0);
+                    var scoreOld = (prev.hasSizeOverride ? 4 : 0) + (prev.designMark ? 2 : 0) + (prev.id > b.id ? 1 : 0);
+                    if (scoreNew >= scoreOld) out[matchIdx] = b;
+                }
+            });
+            return out;
+        }
+        mainBeams = dedupCoincidentBeams(mainBeams);
+        secBeams = dedupCoincidentBeams(secBeams);
+        // Cross-deduplicate: if a main beam and secondary beam occupy the exact same span (e.g. after .STD re-import), keep only the higher-priority one
+        var tolCrossD = 0.03 * scale;
+        secBeams = secBeams.filter(function (sb) {
+            var sx1 = Math.min(sb.x1, sb.x2), sx2 = Math.max(sb.x1, sb.x2);
+            var sz1 = Math.min(sb.z1, sb.z2), sz2 = Math.max(sb.z1, sb.z2);
+            return !mainBeams.some(function (mb) {
+                var mx1 = Math.min(mb.x1, mb.x2), mx2 = Math.max(mb.x1, mb.x2);
+                var mz1 = Math.min(mb.z1, mb.z2), mz2 = Math.max(mb.z1, mb.z2);
+                return Math.abs(mx1 - sx1) <= tolCrossD && Math.abs(mx2 - sx2) <= tolCrossD &&
+                       Math.abs(mz1 - sz1) <= tolCrossD && Math.abs(mz2 - sz2) <= tolCrossD;
+            });
+        });
+
+        // Deduplicate collinear touching beam labels — NEVER merge across a column OR an intersecting main beam
+        // so every label stays centered inside clear bay space (never overlapping a crossing beam)!
+        function mergeLinesForLabels(list, crossingBeams) {
             var groups = [];
             list.forEach(function (b) {
                 if (!b.isHoriz && !b.isVert) { groups.push({ b: b, x1: b.x1, z1: b.z1, x2: b.x2, z2: b.z2, widthMm: b.widthMm, depthMm: b.depthMm, designMark: b.designMark || '', isHoriz: false, isVert: false }); return; }
                 var fixed = b.isHoriz ? b.z1 : b.x1;
                 var lo = b.isHoriz ? Math.min(b.x1, b.x2) : Math.min(b.z1, b.z2);
                 var hi = b.isHoriz ? Math.max(b.x1, b.x2) : Math.max(b.z1, b.z2);
-                var mid = (lo + hi) * 0.5;
                 var grp = groups.find(function (g) {
                     if (g.isHoriz !== b.isHoriz || g.isVert !== b.isVert) return false;
                     if (Math.abs(g.fixed - fixed) >= 0.02 * scale) return false;
@@ -201,7 +242,23 @@
                             ? (Math.abs(c.z - fixed) < 0.05 * scale && Math.abs(c.x - jCoord) < 0.05 * scale)
                             : (Math.abs(c.x - fixed) < 0.05 * scale && Math.abs(c.z - jCoord) < 0.05 * scale);
                     });
-                    return !hasColAtJunc;
+                    if (hasColAtJunc) return false;
+                    // Do not merge secondary beam label across an intersecting perpendicular main beam
+                    if (Array.isArray(crossingBeams) && crossingBeams.length > 0) {
+                        var hasCrossBeam = crossingBeams.some(function (cb) {
+                            if (b.isHoriz && cb.isVert) {
+                                var cz1 = Math.min(cb.z1, cb.z2), cz2 = Math.max(cb.z1, cb.z2);
+                                return Math.abs(cb.x1 - jCoord) < 0.05 * scale && fixed >= cz1 - 0.05 * scale && fixed <= cz2 + 0.05 * scale;
+                            }
+                            if (b.isVert && cb.isHoriz) {
+                                var cx1 = Math.min(cb.x1, cb.x2), cx2 = Math.max(cb.x1, cb.x2);
+                                return Math.abs(cb.z1 - jCoord) < 0.05 * scale && fixed >= cx1 - 0.05 * scale && fixed <= cx2 + 0.05 * scale;
+                            }
+                            return false;
+                        });
+                        if (hasCrossBeam) return false;
+                    }
+                    return true;
                 });
                 if (grp) {
                     grp.lo = Math.min(grp.lo, lo);
@@ -217,8 +274,25 @@
             });
         }
 
-        var mainLabelBeams = mergeLinesForLabels(mainBeams);
-        var secLabelBeams = mergeLinesForLabels(secBeams);
+        // Prevent duplicate overlapping labels at the same midpoint & orientation
+        // (prefers Finalised Design Mark over default FB/SB label when both exist on a span!)
+        function dedupLabelsAtMidpoint(labels) {
+            var tolM = 0.05 * scale;
+            var out = [];
+            labels.forEach(function (lb) {
+                var mx = (lb.x1 + lb.x2) * 0.5, mz = (lb.z1 + lb.z2) * 0.5;
+                var idx = out.findIndex(function (e) {
+                    var emx = (e.x1 + e.x2) * 0.5, emz = (e.z1 + e.z2) * 0.5;
+                    return e.isVert === lb.isVert && Math.abs(emx - mx) <= tolM && Math.abs(emz - mz) <= tolM;
+                });
+                if (idx === -1) out.push(lb);
+                else if (lb.designMark && !out[idx].designMark) out[idx] = lb;
+            });
+            return out;
+        }
+
+        var mainLabelBeams = dedupLabelsAtMidpoint(mergeLinesForLabels(mainBeams, null));
+        var secLabelBeams = dedupLabelsAtMidpoint(mergeLinesForLabels(secBeams, mainBeams));
 
         // Compute secondary beam spacing dimension chains inside each main grid bay
         var secSpacings = [];
@@ -553,18 +627,32 @@
                 track(dX2 - 0.5 * s, botY);
             }
 
-            // 3. Slab Outlines & Thickness Tags (layer FLOOR SLAB, text on TEXT/ROMANC)
+            // 3. Slab Thickness Tags (S-150) — no overlapping cyan border inside beams!
+            //    Auto-nudge label into clear sub-panel space whenever a secondary beam crosses the bay center.
             if (showSlabs) {
                 pl.slabs.forEach(function (sl) {
                     var sx1 = sl.x1 + ox, sx2 = sl.x2 + ox;
                     var sy1 = toPlanY(sl.z2), sy2 = toPlanY(sl.z1);
-                    var inset = 0.08 * s;
-                    if (sx2 - sx1 > inset * 3 && sy2 - sy1 > inset * 3) {
-                        addLine('FLOOR_SLAB', sx1 + inset, sy1 + inset, sx2 - inset, sy1 + inset);
-                        addLine('FLOOR_SLAB', sx2 - inset, sy1 + inset, sx2 - inset, sy2 - inset);
-                        addLine('FLOOR_SLAB', sx2 - inset, sy2 - inset, sx1 + inset, sy2 - inset);
-                        addLine('FLOOR_SLAB', sx1 + inset, sy2 - inset, sx1 + inset, sy1 + inset);
-                        addText('TEXT', (sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5, txtSm, 'S-' + Math.round(sl.thkMm), 0, true, 'ROMANC');
+                    var tagX = (sx1 + sx2) * 0.5;
+                    var tagY = (sy1 + sy2) * 0.5;
+                    var bayH = Math.abs(sy2 - sy1);
+                    var bayW = Math.abs(sx2 - sx1);
+                    if (bayW > 0.4 * s && bayH > 0.4 * s) {
+                        var hitHorizSec = pl.secBeams.some(function (sb) {
+                            if (!sb.isHoriz) return false;
+                            var sby = toPlanY(sb.z1);
+                            var sbx1 = Math.min(sb.x1, sb.x2) + ox, sbx2 = Math.max(sb.x1, sb.x2) + ox;
+                            return sbx2 > sx1 + 0.05 * s && sbx1 < sx2 - 0.05 * s && Math.abs(sby - tagY) < 0.35 * s;
+                        });
+                        var hitVertSec = pl.secBeams.some(function (sb) {
+                            if (!sb.isVert) return false;
+                            var sbx = sb.x1 + ox;
+                            var sby1 = Math.min(toPlanY(sb.z1), toPlanY(sb.z2)), sby2 = Math.max(toPlanY(sb.z1), toPlanY(sb.z2));
+                            return sby2 > sy1 + 0.05 * s && sby1 < sy2 - 0.05 * s && Math.abs(sbx - tagX) < 0.35 * s;
+                        });
+                        if (hitHorizSec) tagY = sy1 + bayH * 0.25;
+                        else if (hitVertSec) tagX = sx1 + bayW * 0.65;
+                        addText('TEXT', tagX, tagY, txtSm, 'S-' + Math.round(sl.thkMm), 0, true, 'ROMANC');
                     }
                 });
             }
@@ -997,8 +1085,8 @@
             '0', 'LAYER', '2', 'MAIN_COL', '70', '0', '62', '3', '6', 'CONTINUOUS',
             '0', 'LAYER', '2', 'FLOOR_BEAMS', '70', '0', '62', '4', '6', 'CONTINUOUS',
             '0', 'LAYER', '2', 'BEAMS', '70', '0', '62', '2', '6', 'CONTINUOUS',
-            '0', 'LAYER', '2', 'CL', '70', '0', '62', '2', '6', 'CENTER',
-            '0', 'LAYER', '2', 'FLOOR_SLAB', '70', '0', '62', '4', '6', 'CONTINUOUS',
+            '0', 'LAYER', '2', 'CL', '70', '0', '62', '8', '6', 'CENTER',
+            '0', 'LAYER', '2', 'FLOOR_SLAB', '70', '0', '62', '8', '6', 'HIDDEN',
             '0', 'LAYER', '2', 'DIM', '70', '0', '62', '3', '6', 'CONTINUOUS',
             '0', 'LAYER', '2', 'TEXT', '70', '0', '62', '3', '6', 'CONTINUOUS',
             '0', 'LAYER', '2', 'FORMAT', '70', '0', '62', '7', '6', 'CONTINUOUS',

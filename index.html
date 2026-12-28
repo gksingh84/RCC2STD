@@ -543,8 +543,14 @@
                                 <button class="btn btn-sm" id="btn-plan-sync-grids" style="display:none;">Create Grid Lines from Columns</button>
                                 <button class="btn btn-sm btn-danger" id="btn-plan-clear-extra-cols" style="display:none;">Clear Added Cols</button>
                             </div>
+                            <div class="btn-group" style="display:inline-flex;align-items:center;gap:3px;">
+                                <button type="button" class="btn btn-sm" id="btn-plan-zoom-out" title="Zoom Out (or Ctrl + Scroll)">−</button>
+                                <span id="plan-zoom-label" style="font-size:11.5px;font-weight:700;min-width:44px;text-align:center;color:var(--text-secondary);">100%</span>
+                                <button type="button" class="btn btn-sm" id="btn-plan-zoom-in" title="Zoom In (or Ctrl + Scroll)">+</button>
+                                <button type="button" class="btn btn-sm" id="btn-plan-zoom-reset" title="Reset Zoom to Fit (100%)">Fit</button>
+                            </div>
                         </div>
-                        <div class="plan-svg-wrap" id="grid-plan-svg"></div>
+                        <div class="plan-svg-wrap" id="grid-plan-svg" style="overflow:auto;max-height:540px;"></div>
                         <div class="hint mt-1" style="text-align:center;">
                             <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#1d4ed8;vertical-align:middle;"></span> Main Grid Column &nbsp;|&nbsp;
                             <span style="display:inline-block;width:9px;height:9px;background:#7c3aed;vertical-align:middle;"></span> Additional Column &nbsp;|&nbsp;
@@ -1062,9 +1068,24 @@
                                     <option value="sec_larger_span_auto">Main + Secondary Beams Spanning Along Larger Bay Dimension</option>
                                     <option value="sec_along_x">Main + Secondary Beams Always Along X-Direction</option>
                                     <option value="sec_along_z">Main + Secondary Beams Always Along Z-Direction</option>
+                                    <option value="sec_auto_is456">Auto (IS 456 lx / ly Criteria — Normal if no LL, Heavy if LL &gt; 5 kN/m²)</option>
                                     <option value="all_main_no_sec">Perimeter &amp; Internal Gridlines Only (No Interior Secondary Beams)</option>
                                 </select>
                                 <span class="hint" id="beam-arrangement-note"></span>
+                            </div>
+                            <div id="auto-sec-panel" style="display:none;margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                                    <div style="font-size:12px;font-weight:700;color:#0f172a;">Auto Secondary Beam Sizing Audit (IS 456:2000 Annex D · lx / ly)</div>
+                                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;">
+                                        <label for="opt-auto-sec-tie" style="margin:0;color:#475569;font-weight:600;">Square bay (lx = ly) tie-breaker:</label>
+                                        <select id="opt-auto-sec-tie" style="font-size:11.5px;padding:2px 6px;">
+                                            <option value="X">Along X</option>
+                                            <option value="Z">Along Z</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div id="auto-sec-audit-summary" style="font-size:11.5px;color:#475569;margin-bottom:6px;"></div>
+                                <div id="auto-sec-audit-table-wrap" style="max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;"></div>
                             </div>
                             <div class="grid-2">
                                 <div class="field">
@@ -2103,29 +2124,59 @@
 
                 <div class="viewer-layout">
                     <div class="viewer-canvas-card">
-                        <div class="viewer-toolbar">
-                            <div class="btn-group">
-                                <button class="btn" id="cam-iso">Isometric</button>
-                                <button class="btn" id="cam-top">Top (Plan)</button>
-                                <button class="btn" id="cam-front">Front (X-Y)</button>
-                                <button class="btn" id="cam-side">Side (Z-Y)</button>
-                                <button class="btn" id="cam-fit">Fit Model</button>
+                        <div class="viewer-toolbar" style="display:flex;flex-direction:column;gap:7px;padding:8px 10px;background:#f8fafc;border-bottom:1px solid var(--border);">
+                            <!-- Row 1: Camera Views · Display Mode · Find by ID -->
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;">
+                                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                                    <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;">
+                                        <span style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.05em;margin-right:2px;">VIEW</span>
+                                        <button class="btn btn-sm" id="cam-iso">Iso</button>
+                                        <button class="btn btn-sm" id="cam-top" title="Top (Plan View)">Top</button>
+                                        <button class="btn btn-sm" id="cam-front" title="Front (X-Y Elevation)">Front</button>
+                                        <button class="btn btn-sm" id="cam-side" title="Side (Z-Y Elevation)">Side</button>
+                                        <button class="btn btn-sm" id="cam-fit" title="Fit Entire Model">Fit</button>
+                                    </div>
+                                    <span style="width:1px;height:20px;background:#cbd5e1;display:inline-block;"></span>
+                                    <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;">
+                                        <span style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.05em;margin-right:2px;">STYLE</span>
+                                        <button class="btn btn-sm active" id="mode-extruded" title="Extruded 3D Sections">Extruded</button>
+                                        <button class="btn btn-sm" id="mode-wireframe" title="Centerline Wireframe">Wireframe</button>
+                                    </div>
+                                </div>
+                                <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 6px;" title="Find and zoom to a Beam, Column, Slab, or Node by its numeric ID">
+                                    <span style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.05em;">FIND</span>
+                                    <select id="find-ent-kind" style="font-size:11.5px;padding:2px 5px;border:1px solid #e2e8f0;border-radius:4px;background:#f8fafc;">
+                                        <option value="beam">Beam</option>
+                                        <option value="column">Column</option>
+                                        <option value="slab">Slab</option>
+                                        <option value="node">Node</option>
+                                    </select>
+                                    <input type="number" id="find-ent-id" min="1" step="1" placeholder="ID #" style="width:66px;font-size:11.5px;padding:2px 6px;border:1px solid #e2e8f0;border-radius:4px;">
+                                    <button type="button" class="btn btn-sm btn-primary" id="btn-find-ent" style="padding:2px 10px;font-size:11.5px;">Go</button>
+                                </div>
                             </div>
-                            <div class="btn-group">
-                                <button class="btn active" id="tool-inspect">Inspect</button>
-                                <button class="btn" id="tool-multi" title="Click items or click &amp; drag a box (L→R Window, R→L Crossing) to select multiple columns, beams &amp; slabs. Alt+Drag orbits; Right-Drag pans. Also works with Ctrl+Drag in Inspect mode.">Multi-Select</button>
-                                <button class="btn" id="tool-sel-node" title="Highlight &amp; click any node directly (even inside extruded columns/beams) to inspect or apply JOINT LOAD">Select Node</button>
-                                <button class="btn" id="tool-delete" title="Click any column or beam (even inside through slabs) to remove it from 3D &amp; STAAD">Remove Member</button>
-                                <button class="btn" id="tool-delete-slab" title="Click any slab plate to remove it from 3D &amp; STAAD">Remove Slab</button>
-                                <button class="btn" id="tool-pick-beam" title="Click 2 nodes — OR click a column/node first, then click anywhere on a beam to snap orthogonally and auto-split the beam at a T-junction">Pick 2 Nodes (Beam)</button>
-                                <button class="btn" id="tool-pick-nodes" title="Click 4 nodes in 3D to add a slab plate between them">Pick 4 Nodes</button>
-                                <button class="btn" id="tool-measure" title="Click 2 nodes in 3D to measure exact 3D &amp; ΔX/ΔY/ΔZ distance">Measure</button>
-                                <button class="btn" id="btn-sel-duplicates" title="Find and select exact or overlapping duplicate columns, beams &amp; slab plates">Select Duplicates</button>
-                                <button class="btn" id="btn-3d-undo-remove" title="Nothing to undo (Ctrl+Z)" disabled>Undo</button>
-                            </div>
-                            <div class="btn-group">
-                                <button class="btn active" id="mode-extruded">Extruded Sections</button>
-                                <button class="btn" id="mode-wireframe">Centerline Wireframe</button>
+                            <!-- Row 2: Selection Tools · Editing Tools · Undo -->
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;padding-top:6px;border-top:1px solid #e2e8f0;">
+                                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                                    <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                                        <span style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.05em;margin-right:2px;">SELECT</span>
+                                        <button class="btn btn-sm active" id="tool-inspect">Inspect</button>
+                                        <button class="btn btn-sm" id="tool-multi" title="Click items or click &amp; drag a box (L→R Window, R→L Crossing) to select multiple columns, beams &amp; slabs. Alt+Drag orbits; Right-Drag pans. Also works with Ctrl+Drag in Inspect mode.">Multi-Select</button>
+                                        <button class="btn btn-sm" id="tool-sel-node" title="Highlight &amp; click any node directly (even inside extruded columns/beams) to inspect or apply JOINT LOAD">Select Node</button>
+                                        <button class="btn btn-sm" id="btn-sel-duplicates" title="Find and select exact or overlapping duplicate columns, beams &amp; slab plates">Duplicates</button>
+                                    </div>
+                                    <span style="width:1px;height:20px;background:#cbd5e1;display:inline-block;"></span>
+                                    <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                                        <span style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.05em;margin-right:2px;">EDIT</span>
+                                        <button class="btn btn-sm" id="tool-delete" title="Click any column or beam (even inside through slabs) to remove it from 3D &amp; STAAD">Remove Member</button>
+                                        <button class="btn btn-sm" id="tool-delete-slab" title="Click any slab plate to remove it from 3D &amp; STAAD">Remove Slab</button>
+                                        <button class="btn btn-sm" id="tool-pick-beam" title="Click 2 nodes — OR click a column/node first, then click anywhere on a beam to snap orthogonally and auto-split the beam at a T-junction">Pick 2 Nodes</button>
+                                        <button class="btn btn-sm" id="tool-ortho-beam" title="Step 1: Click start node (e.g. column node). Step 2: Click ANY beam to snap orthogonally (90°) and auto-split the beam at a T-junction.">Ortho Beam</button>
+                                        <button class="btn btn-sm" id="tool-pick-nodes" title="Click 4 nodes in 3D to add a slab plate between them">Pick 4 Nodes</button>
+                                        <button class="btn btn-sm" id="tool-measure" title="Click 2 nodes in 3D to measure exact 3D &amp; ΔX/ΔY/ΔZ distance">Measure</button>
+                                    </div>
+                                </div>
+                                <button class="btn btn-sm" id="btn-3d-undo-remove" title="Nothing to undo (Ctrl+Z)" disabled style="min-width:68px;">Undo</button>
                             </div>
                         </div>
                         <div class="viewer-stage" id="three-container">
@@ -2233,34 +2284,46 @@
                                 <button class="btn btn-sm" id="btn-sel-all-slabs" style="padding:3px 7px;font-size:11px;">All Slabs</button>
                                 <button class="btn btn-sm" id="btn-sel-clear" style="padding:3px 7px;font-size:11px;" disabled>Clear</button>
                             </div>
-                            <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin:6px 0 4px;">Change Orientation (STAAD BETA Angle)</div>
-                            <div class="btn-group mb-1">
-                                <button class="btn btn-sm beta-quick" data-beta="0" disabled style="padding:3px 7px;font-size:11px;">0°</button>
-                                <button class="btn btn-sm beta-quick" data-beta="90" disabled style="padding:3px 7px;font-size:11px;">90°</button>
-                                <button class="btn btn-sm beta-quick" data-beta="180" disabled style="padding:3px 7px;font-size:11px;">180°</button>
-                                <button class="btn btn-sm beta-quick" data-beta="270" disabled style="padding:3px 7px;font-size:11px;">270°</button>
-                            </div>
-                            <div style="display:flex;gap:5px;margin-bottom:6px;">
-                                <input type="number" id="input-custom-beta" step="1" placeholder="Angle °" style="width:82px;padding:3px 6px;font-size:12px;" disabled>
-                                <button class="btn btn-sm btn-primary" id="btn-apply-custom-beta" disabled style="flex:1;">Apply BETA</button>
-                            </div>
-                            <label class="checkbox-row" style="font-size:11.5px;margin-bottom:5px;">
-                                <input type="checkbox" id="opt-delete-col-stack">
-                                <span>Remove full column stack (all stories)</span>
-                            </label>
                             <div class="btn-group mb-1" style="width:100%;">
-                                <button class="btn btn-sm" id="btn-reset-sel-beta" disabled style="flex:1;">Reset Angle</button>
-                                <button class="btn btn-sm btn-danger" id="btn-remove-selected" disabled style="flex:1;">Remove (<span id="btn-remove-sel-cnt">0</span>)</button>
+                                <button class="btn btn-sm btn-danger" id="btn-remove-selected" disabled style="flex:1;" title="Delete selected item(s) (Del key)">Remove (<span id="btn-remove-sel-cnt">0</span>)</button>
+                                <button class="btn btn-sm btn-success" id="btn-apply-load-from-sel" disabled style="flex:1;">+ Apply Load...</button>
                             </div>
-                            <button class="btn btn-sm btn-success" id="btn-apply-load-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Apply Load (DL / LL / WL) to Selected...</button>
-                            <button class="btn btn-sm btn-primary" id="btn-add-zone-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Add Beams / Slab Between Selected Cols</button>
-                            <button class="btn btn-sm" id="btn-flip-sec-dir" disabled style="width:100%;margin-bottom:5px;">⇄ Flip Sec. Beam X ↔ Z (+ Slab)</button>
-                            <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;margin-bottom:5px;">+ Add Sec. Beam Between Beams...</button>
-                            <button class="btn btn-sm" id="btn-split-beam-nodes" disabled style="width:100%;margin-bottom:5px;" title="Insert node(s) along selected beam(s) so secondary beams can be connected">⊕ Split / Add Node(s) in Beam...</button>
-                            <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;margin-bottom:5px;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
-                            <button class="btn btn-sm" id="btn-copy-paste-level" disabled style="width:100%;margin-bottom:6px;" title="Copy &amp; paste selected beams/slabs to another level by distance or base/destination node">⧉ Copy / Paste to Level...</button>
-                            <div style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px;margin-bottom:6px;">
-                                <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Shift Selected Cols / Beams (<span id="ent-shift-unit">m</span>)</div>
+                            <button class="btn btn-sm" id="btn-copy-paste-level" disabled style="width:100%;margin-bottom:5px;" title="Copy &amp; paste selected beams/slabs to another level by distance or base/destination node">⧉ Copy / Paste to Level...</button>
+
+                            <div id="sel-ctx-beta" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px;margin-bottom:6px;">
+                                <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:4px;">Orientation (BETA Angle)</div>
+                                <div class="btn-group mb-1">
+                                    <button class="btn btn-sm beta-quick" data-beta="0" disabled style="padding:3px 7px;font-size:11px;">0°</button>
+                                    <button class="btn btn-sm beta-quick" data-beta="90" disabled style="padding:3px 7px;font-size:11px;">90°</button>
+                                    <button class="btn btn-sm beta-quick" data-beta="180" disabled style="padding:3px 7px;font-size:11px;">180°</button>
+                                    <button class="btn btn-sm beta-quick" data-beta="270" disabled style="padding:3px 7px;font-size:11px;">270°</button>
+                                    <button class="btn btn-sm" id="btn-reset-sel-beta" disabled style="padding:3px 7px;font-size:11px;">Reset</button>
+                                </div>
+                                <div style="display:flex;gap:5px;">
+                                    <input type="number" id="input-custom-beta" step="1" placeholder="Angle °" style="width:82px;padding:3px 6px;font-size:12px;" disabled>
+                                    <button class="btn btn-sm btn-primary" id="btn-apply-custom-beta" disabled style="flex:1;">Apply BETA</button>
+                                </div>
+                            </div>
+
+                            <div id="sel-ctx-col" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px;margin-bottom:4px;">
+                                <div style="font-size:11px;font-weight:700;color:#1e40af;margin-bottom:4px;">Column Tools</div>
+                                <label class="checkbox-row" style="font-size:11.5px;margin-bottom:5px;">
+                                    <input type="checkbox" id="opt-delete-col-stack">
+                                    <span>Remove full column stack (all stories)</span>
+                                </label>
+                                <button class="btn btn-sm btn-primary" id="btn-add-zone-from-sel" disabled style="width:100%;margin-bottom:5px;">+ Add Beams / Slab Between Selected Cols</button>
+                                <button class="btn btn-sm" id="btn-merge-cols" disabled style="width:100%;margin-bottom:5px;" title="Merge 2 or more collinear touching vertical columns (with no beam/slab at the split node) into one continuous column">↕ Merge Selected Columns</button>
+                            </div>
+
+                            <div id="sel-ctx-beam" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px;margin-bottom:4px;">
+                                <div style="font-size:11px;font-weight:700;color:#b45309;margin-bottom:4px;">Beam Tools</div>
+                                <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;margin-bottom:5px;">+ Add Sec. Beam Between Beams...</button>
+                                <button class="btn btn-sm" id="btn-split-beam-nodes" disabled style="width:100%;margin-bottom:5px;" title="Insert node(s) along selected beam(s) so secondary beams can be connected">⊕ Split / Add Node(s) in Beam...</button>
+                                <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;margin-bottom:5px;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
+                            </div>
+
+                            <div id="sel-ctx-shift" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px;margin-bottom:6px;">
+                                <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:4px;">Shift Selected (<span id="ent-shift-unit">m</span>)</div>
                                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:4px;">
                                     <input type="number" id="input-ent-dx" step="0.1" value="0" placeholder="ΔX" title="Shift along X" style="width:100%;padding:3px 5px;font-size:12px;" disabled>
                                     <input type="number" id="input-ent-dy" step="0.1" value="0" placeholder="ΔY" title="Shift along Y (elevation)" style="width:100%;padding:3px 5px;font-size:12px;" disabled>
@@ -2268,8 +2331,11 @@
                                 </div>
                                 <button class="btn btn-sm btn-primary" id="btn-shift-entities" disabled style="width:100%;padding:3px 6px;font-size:11.5px;">Move Selected (ΔX, ΔY, ΔZ)</button>
                             </div>
-                            <div style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px;">
-                                <div style="font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Move / Shift Secondary Beam (<span id="sec-shift-unit">m</span>)</div>
+
+                            <div id="sel-ctx-sec-beam" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:4px;">
+                                <div style="font-size:11px;font-weight:700;color:#047857;margin-bottom:4px;">Secondary Beam Tools</div>
+                                <button class="btn btn-sm" id="btn-flip-sec-dir" disabled style="width:100%;margin-bottom:5px;">⇄ Flip Sec. Beam X ↔ Z (+ Slab)</button>
+                                <div style="font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Move / Shift Secondary Beam (<span id="sec-shift-unit">m</span>)</div>
                                 <div style="display:flex;gap:5px;margin-bottom:4px;">
                                     <input type="number" id="input-shift-dx" step="0.1" value="0.5" placeholder="ΔX" style="width:74px;padding:3px 6px;font-size:12px;" disabled>
                                     <button class="btn btn-sm" id="btn-shift-sec-x-neg" disabled style="padding:3px 6px;font-size:11px;" title="Shift in -X direction">-X</button>
@@ -2297,7 +2363,7 @@
                             <button class="btn btn-sm" id="btn-clear-measure" style="width:100%;" disabled>Clear Measurement</button>
                         </div>
 
-                        <div>
+                        <div id="panel-beam-tools" style="display:none;">
                             <h4>Beam Tools (2 Nodes)</h4>
                             <div id="picked-beam-nodes-summary" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:5px;">Use <strong>Pick 2 Nodes (Beam)</strong> or enter Node IDs manually.</div>
                             <div class="btn-group mb-1" style="width:100%;">
@@ -2310,7 +2376,7 @@
                             <button class="btn btn-sm mt-1" id="btn-3d-clear-custom-beams" style="width:100%;" disabled>Remove All Custom Beams</button>
                         </div>
 
-                        <div>
+                        <div id="panel-slab-tools" style="display:none;">
                             <h4>Slab Tools (4 NODES)</h4>
                             <div id="picked-nodes-summary" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:5px;">Use <strong>Pick 4 Nodes</strong> or enter Node IDs manually.</div>
                             <div class="btn-group mb-1" style="width:100%;">

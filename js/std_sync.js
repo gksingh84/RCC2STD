@@ -336,11 +336,35 @@
     StdSync.computeDiff = function (project, currentModel, currentStdText, parsed) {
         var toM = (project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
         var curMemByKey = Object.create(null);
+        var curMemList = [];
         var curPlByKey = Object.create(null);
 
         (currentModel.members || []).forEach(function (m) {
-            if (m && m.geomKey) curMemByKey[m.geomKey] = m;
+            if (m && m.geomKey) {
+                curMemByKey[m.geomKey] = m;
+                var n1 = currentModel.nodeById && currentModel.nodeById[m.n1];
+                var n2 = currentModel.nodeById && currentModel.nodeById[m.n2];
+                if (n1 && n2) {
+                    curMemList.push({
+                        m: m,
+                        ax: n1.x * toM, ay: n1.y * toM, az: n1.z * toM,
+                        bx: n2.x * toM, by: n2.y * toM, bz: n2.z * toM
+                    });
+                }
+            }
         });
+        function findCurMemberSpatial(na, nb) {
+            var tolM = 0.015;
+            for (var i = 0; i < curMemList.length; i++) {
+                var e = curMemList[i];
+                var dDirect = Math.abs(e.ax - na.xM) <= tolM && Math.abs(e.ay - na.yM) <= tolM && Math.abs(e.az - na.zM) <= tolM &&
+                              Math.abs(e.bx - nb.xM) <= tolM && Math.abs(e.by - nb.yM) <= tolM && Math.abs(e.bz - nb.zM) <= tolM;
+                var dRev = Math.abs(e.ax - nb.xM) <= tolM && Math.abs(e.ay - nb.yM) <= tolM && Math.abs(e.az - nb.zM) <= tolM &&
+                           Math.abs(e.bx - na.xM) <= tolM && Math.abs(e.by - na.yM) <= tolM && Math.abs(e.bz - na.zM) <= tolM;
+                if (dDirect || dRev) return e.m;
+            }
+            return null;
+        }
         (currentModel.plates || []).forEach(function (p) {
             if (p && p.geomKey) curPlByKey[p.geomKey] = p;
         });
@@ -348,6 +372,7 @@
         var seenStdMemKeys = Object.create(null);
         var seenStdPlKeys = Object.create(null);
         var sizeChanges = [];
+        var idChanges = [];
         var addedMembers = [];
         var deletedMembers = [];
         var addedPlates = [];
@@ -360,13 +385,17 @@
             var na = parsed.nodes[sm.n1], nb = parsed.nodes[sm.n2];
             if (!na || !nb) return;
             var gk = memberKeyM(na, nb);
-            seenStdMemKeys[gk] = true;
             var isVert = Math.abs(na.xM - nb.xM) < 0.005 && Math.abs(na.zM - nb.zM) < 0.005 && Math.abs(na.yM - nb.yM) > 0.005;
             var prop = parsed.memberProps[sm.id];
             var beta = (parsed.memberBeta[sm.id] !== undefined) ? parsed.memberBeta[sm.id] : 0;
 
-            var cur = curMemByKey[gk];
+            var cur = curMemByKey[gk] || findCurMemberSpatial(na, nb);
+            if (cur && cur.geomKey) gk = cur.geomKey;
+            seenStdMemKeys[gk] = true;
             if (cur) {
+                if (Number(sm.id) > 0 && Number(cur.id) !== Number(sm.id)) {
+                    idChanges.push({ geomKey: gk, oldId: cur.id, newId: Number(sm.id), label: (cur.kind === 'column' ? 'Column' : 'Beam') + ' #' + cur.id + ' → STD#' + sm.id });
+                }
                 var isCol = (cur.kind === 'column');
                 var oldBeta = Number(cur.beta) || 0;
                 var betaChanged = (parsed.memberBeta[sm.id] !== undefined) && Math.abs(beta - oldBeta) > 0.1;
@@ -525,6 +554,7 @@
 
         return {
             sizeChanges: sizeChanges,
+            idChanges: idChanges,
             addedMembers: addedMembers,
             deletedMembers: deletedMembers,
             addedPlates: addedPlates,
@@ -549,8 +579,19 @@
         if (!Array.isArray(project.options.excludedMemberItems)) project.options.excludedMemberItems = [];
         if (!Array.isArray(project.options.customPlates)) project.options.customPlates = [];
         if (!Array.isArray(project.options.excludedPlateItems)) project.options.excludedPlateItems = [];
+        if (!Array.isArray(project.options.memberIdOverrides)) project.options.memberIdOverrides = [];
 
-        var counts = { sizes: 0, addMem: 0, delMem: 0, addPl: 0, delPl: 0, loads: 0 };
+        var counts = { sizes: 0, ids: 0, addMem: 0, delMem: 0, addPl: 0, delPl: 0, loads: 0 };
+
+        // Preserve exact STAAD member IDs for all matched members
+        if ((diff.idChanges || []).length > 0 && (sel.syncIds !== false)) {
+            diff.idChanges.forEach(function (ic) {
+                var exId = project.options.memberIdOverrides.find(function (x) { return x && x.key === ic.geomKey; });
+                if (exId) exId.id = ic.newId;
+                else project.options.memberIdOverrides.push({ key: ic.geomKey, id: ic.newId });
+                counts.ids++;
+            });
+        }
 
         if (sel.sizes) {
             (diff.sizeChanges || []).forEach(function (ch) {
@@ -579,8 +620,19 @@
 
         if (sel.addMem) {
             (diff.addedMembers || []).forEach(function (am) {
+                var dupCustom = project.options.customNodeBeams.some(function (cb) {
+                    if (!cb || !cb.n1M || !cb.n2M || !am.n1M || !am.n2M) return false;
+                    var tol = 0.015;
+                    var d1 = Math.abs(cb.n1M.x - am.n1M.x) <= tol && Math.abs(cb.n1M.y - am.n1M.y) <= tol && Math.abs(cb.n1M.z - am.n1M.z) <= tol &&
+                             Math.abs(cb.n2M.x - am.n2M.x) <= tol && Math.abs(cb.n2M.y - am.n2M.y) <= tol && Math.abs(cb.n2M.z - am.n2M.z) <= tol;
+                    var d2 = Math.abs(cb.n1M.x - am.n2M.x) <= tol && Math.abs(cb.n1M.y - am.n2M.y) <= tol && Math.abs(cb.n1M.z - am.n2M.z) <= tol &&
+                             Math.abs(cb.n2M.x - am.n1M.x) <= tol && Math.abs(cb.n2M.y - am.n1M.y) <= tol && Math.abs(cb.n2M.z - am.n1M.z) <= tol;
+                    return d1 || d2;
+                });
+                if (dupCustom) return;
                 project.options.customNodeBeams.push({
                     id: InputManager.uid('stdm'),
+                    preferredId: (am.stdId && isFinite(Number(am.stdId))) ? Number(am.stdId) : null,
                     label: am.label,
                     kind: am.kind,
                     levelId: 'std_sync',

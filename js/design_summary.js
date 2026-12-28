@@ -1567,6 +1567,12 @@
             var totalLenMm = 0;
             var minSEnd = Infinity, minSMid = Infinity, maxLegs = 2;
             var repStirDia = stirDia;
+            var groupSteelKg = 0;
+            function addBeamBbs(o) {
+                if (!o.cutLengthMm || o.cutLengthMm <= 0 || !o.dia || !o.qty || o.qty <= 0) return;
+                groupSteelKg += weightKg(o.dia, o.cutLengthMm, o.qty);
+                addBbs(o);
+            }
 
             comp.forEach(function (it) {
                 var r = it.r, L_mm = it.L_mm, dims = it.dims;
@@ -1619,27 +1625,27 @@
                 var curBotLen = (settings.curtailmentMode === 'is13920') ? Math.round(0.70 * L_mm) : L_mm;
                 if (topCommon && L_mm > 0) {
                     (topCommon.layers || []).forEach(function (ly, li) {
-                        addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-C' + (topCommon.layers.length > 1 ? '-L' + (li + 1) : ''), memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' continuous top', dia: ly.dia, qty: ly.count, cutLengthMm: L_mm, basis: isOv ? 'User override' : 'Chain envelope' });
+                        addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-C' + (topCommon.layers.length > 1 ? '-L' + (li + 1) : ''), memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' continuous top', dia: ly.dia, qty: ly.count, cutLengthMm: L_mm, basis: isOv ? 'User override' : 'Chain envelope' });
                     });
                 }
                 if (botCommon && L_mm > 0) {
                     (botCommon.layers || []).forEach(function (ly, li) {
-                        addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-BOT-C' + (botCommon.layers.length > 1 ? '-L' + (li + 1) : ''), memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' continuous bottom', dia: ly.dia, qty: ly.count, cutLengthMm: L_mm, basis: isOv ? 'User override' : 'Chain envelope' });
+                        addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-BOT-C' + (botCommon.layers.length > 1 ? '-L' + (li + 1) : ''), memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' continuous bottom', dia: ly.dia, qty: ly.count, cutLengthMm: L_mm, basis: isOv ? 'User override' : 'Chain envelope' });
                     });
                 }
                 if (topStartExtra && curTopLen > 0) {
                     (topStartExtra.layers || []).forEach(function (ly) {
-                        addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-EX-S', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra top @ start support', dia: ly.dia, qty: ly.count, cutLengthMm: curTopLen, basis: settings.curtailmentMode === 'is13920' ? '0.30L (verify Ld)' : 'Full L (conservative)' });
+                        addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-EX-S', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra top @ start support', dia: ly.dia, qty: ly.count, cutLengthMm: curTopLen, basis: settings.curtailmentMode === 'is13920' ? '0.30L (verify Ld)' : 'Full L (conservative)' });
                     });
                 }
                 if (topEndExtra && curTopLen > 0) {
                     (topEndExtra.layers || []).forEach(function (ly) {
-                        addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-EX-E', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra top @ end support', dia: ly.dia, qty: ly.count, cutLengthMm: curTopLen, basis: settings.curtailmentMode === 'is13920' ? '0.30L (verify Ld)' : 'Full L (conservative)' });
+                        addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-TOP-EX-E', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra top @ end support', dia: ly.dia, qty: ly.count, cutLengthMm: curTopLen, basis: settings.curtailmentMode === 'is13920' ? '0.30L (verify Ld)' : 'Full L (conservative)' });
                     });
                 }
                 if (botMidExtra && curBotLen > 0) {
                     (botMidExtra.layers || []).forEach(function (ly) {
-                        addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-BOT-EX-M', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra bottom @ midspan', dia: ly.dia, qty: ly.count, cutLengthMm: curBotLen, basis: settings.curtailmentMode === 'is13920' ? '0.70L (verify Ld)' : 'Full L (conservative)' });
+                        addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-BOT-EX-M', memberId: r.memberId, description: ly.count + 'Y' + ly.dia + ' extra bottom @ midspan', dia: ly.dia, qty: ly.count, cutLengthMm: curBotLen, basis: settings.curtailmentMode === 'is13920' ? '0.70L (verify Ld)' : 'Full L (conservative)' });
                     });
                 }
                 // Stirrups BBS
@@ -1654,8 +1660,8 @@
                     } else {
                         midN = Math.ceil(L_mm / sMid) + 1;
                     }
-                    if (endN > 0) addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-STIR-END', memberId: r.memberId, description: staadLegs + 'L-' + mStirDia + ' mm stirrups — end zone (2d)', dia: mStirDia, qty: endN, cutLengthMm: stirCut, basis: 'IS 13920 @ ' + sEnd + ' mm c/c' });
-                    if (midN > 0) addBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-STIR-MID', memberId: r.memberId, description: staadLegs + 'L-' + mStirDia + ' mm stirrups — midspan', dia: mStirDia, qty: midN, cutLengthMm: stirCut, basis: (settings.ductileMode ? 'IS 13920' : 'IS 456') + ' @ ' + sMid + ' mm c/c' });
+                    if (endN > 0) addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-STIR-END', memberId: r.memberId, description: staadLegs + 'L-' + mStirDia + ' mm stirrups — end zone (2d)', dia: mStirDia, qty: endN, cutLengthMm: stirCut, basis: 'IS 13920 @ ' + sEnd + ' mm c/c' });
+                    if (midN > 0) addBeamBbs({ type: 'Beam', groupMark: beamMark, barMark: beamMark + '-STIR-MID', memberId: r.memberId, description: staadLegs + 'L-' + mStirDia + ' mm stirrups — midspan', dia: mStirDia, qty: midN, cutLengthMm: stirCut, basis: (settings.ductileMode ? 'IS 13920' : 'IS 456') + ' @ ' + sMid + ' mm c/c' });
                 }
             });
 
@@ -1737,6 +1743,7 @@
                 sEnd: minSEnd,
                 sMid: minSMid,
                 stirrupLabel: stirLabel,
+                steelQtyKg: round(groupSteelKg, 2),
                 flags: flags,
                 isOverride: isOv,
                 status: status,

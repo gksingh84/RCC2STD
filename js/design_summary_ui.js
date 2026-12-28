@@ -323,12 +323,19 @@
         if (tab === 'beams') {
             html = '<table class="ds-table"><thead><tr>' +
                 '<th>Mark</th><th>Members</th><th>Level</th><th>Dir</th><th>Size (mm)</th><th>L (mm)</th>' +
-                '<th>Req Top C.</th><th>Top Cont. ✎</th><th>Req Top S.</th><th>Top Extra S ✎</th><th>Top Extra E ✎</th>' +
-                '<th>Req Bot C.</th><th>Bot Cont. ✎</th><th>Req Bot Mid</th><th>Bot Extra Mid ✎</th>' +
+                '<th>Req Top C.</th><th>Top Cont. ✎</th><th>Prov. Top C.</th>' +
+                '<th>Req Top S.</th><th>Top Extra S ✎</th><th>Top Extra E ✎</th><th>Prov. Top S.</th>' +
+                '<th>Req Bot C.</th><th>Bot Cont. ✎</th><th>Prov. Bot C.</th>' +
+                '<th>Req Bot Mid</th><th>Bot Extra Mid ✎</th><th>Prov. Bot Mid</th>' +
                 '<th>Stirrups (End/Mid mm) ✎</th><th>Status</th><th>Reset</th></tr></thead><tbody>';
             slice.forEach(function (r) {
                 var ov = _ui.overrides.beams[r.groupId] || {};
                 var rc = r.statusClass === 'err' ? 'ds-row-err' : (r.statusClass === 'warn' ? 'ds-row-warn' : (r.isOverride ? 'ds-row-override' : ''));
+                function provCell(prov, req) {
+                    if (prov === null || prov === undefined) return '<td>—</td>';
+                    var fail = (req !== null && req !== undefined && Number(prov) + 1e-6 < Number(req));
+                    return '<td' + (fail ? ' style="color:#b91c1c;font-weight:700;"' : '') + '>' + prov + '</td>';
+                }
                 html += '<tr class="' + rc + '" data-bg="' + esc(r.groupId) + '">' +
                     '<td><strong>' + esc(r.beamMark) + '</strong></td>' +
                     '<td class="left" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;" title="' + esc(r.memberIds) + '">' + esc(r.memberIds) + '</td>' +
@@ -338,13 +345,17 @@
                     '<td class="right">' + esc(r.totalLengthMm) + '</td>' +
                     '<td>' + (r.reqTopCommon !== null ? r.reqTopCommon : '—') + '</td>' +
                     '<td><input class="ds-inline-input' + (ov.commonTop ? ' ov' : '') + '" data-bov="commonTop" value="' + esc(ov.commonTop || r.commonTopBars) + '" title="Provided: ' + (r.provTopCommon || 0) + ' mm²"></td>' +
+                    provCell(r.provTopCommon, r.reqTopCommon) +
                     '<td>' + (r.reqTopSupport !== null ? r.reqTopSupport : '—') + '</td>' +
                     '<td><input class="ds-inline-input' + (ov.topStartExtra !== undefined ? ' ov' : '') + '" data-bov="topStartExtra" value="' + esc(ov.topStartExtra !== undefined ? ov.topStartExtra : r.topStartExtra) + '"></td>' +
                     '<td><input class="ds-inline-input' + (ov.topEndExtra !== undefined ? ' ov' : '') + '" data-bov="topEndExtra" value="' + esc(ov.topEndExtra !== undefined ? ov.topEndExtra : r.topEndExtra) + '"></td>' +
+                    provCell(r.provTopSupport, r.reqTopSupport) +
                     '<td>' + (r.reqBotCommon !== null ? r.reqBotCommon : '—') + '</td>' +
                     '<td><input class="ds-inline-input' + (ov.commonBottom ? ' ov' : '') + '" data-bov="commonBottom" value="' + esc(ov.commonBottom || r.commonBottomBars) + '" title="Provided: ' + (r.provBotCommon || 0) + ' mm²"></td>' +
+                    provCell(r.provBotCommon, r.reqBotCommon) +
                     '<td>' + (r.reqBotMid !== null ? r.reqBotMid : '—') + '</td>' +
                     '<td><input class="ds-inline-input' + (ov.bottomMidExtra !== undefined ? ' ov' : '') + '" data-bov="bottomMidExtra" value="' + esc(ov.bottomMidExtra !== undefined ? ov.bottomMidExtra : r.botMidExtra) + '"></td>' +
+                    provCell(r.provBotMid, r.reqBotMid) +
                     '<td style="white-space:nowrap;">' + esc(r.stirrupLegs + 'L-T' + r.stirrupDia + ' @ ') +
                     '<input class="ds-inline-input sm' + (ov.stirrupEndSp ? ' ov' : '') + '" data-bov="stirrupEndSp" value="' + esc(ov.stirrupEndSp || r.sEnd || '') + '" title="End zone spacing (mm)">/' +
                     '<input class="ds-inline-input sm' + (ov.stirrupMidSp ? ' ov' : '') + '" data-bov="stirrupMidSp" value="' + esc(ov.stirrupMidSp || r.sMid || '') + '" title="Midspan spacing (mm)"></td>' +
@@ -475,7 +486,7 @@
                 { key: 'direction', label: 'Dir' }, { key: 'sectionLabel', label: 'Size (mm)' }, { key: 'totalLengthMm', label: 'Length (mm)' },
                 { key: 'reqTopCommon', label: 'Req Top Cont (mm2)' }, { key: 'commonTopBars', label: 'Top Cont Bars' }, { key: 'provTopCommon', label: 'Prov Top Cont (mm2)' },
                 { key: 'reqTopSupport', label: 'Req Top Sup (mm2)' }, { key: 'topStartExtra', label: 'Top Extra Start' }, { key: 'topEndExtra', label: 'Top Extra End' },
-                { key: 'provTopSupport', label: 'Prov Top Sup (mm2)' }, { key: 'reqBotCommon', label: 'Req Bot Cont (mm2)' }, { key: 'commonBottomBars', label: 'Bot Cont Bars' },
+                { key: 'provTopSupport', label: 'Prov Top Sup (mm2)' }, { key: 'reqBotCommon', label: 'Req Bot Cont (mm2)' }, { key: 'commonBottomBars', label: 'Bot Cont Bars' }, { key: 'provBotCommon', label: 'Prov Bot Cont (mm2)' },
                 { key: 'reqBotMid', label: 'Req Bot Mid (mm2)' }, { key: 'botMidExtra', label: 'Bot Extra Mid' }, { key: 'provBotMid', label: 'Prov Bot Mid (mm2)' },
                 { key: 'stirrupLabel', label: 'Stirrups' }, { key: 'status', label: 'Status' }
             ],
@@ -702,6 +713,37 @@
         },
         getResult: function () {
             return _ui.lastResult;
+        },
+        reset: function () {
+            _ui.geomMode = 'active';
+            _ui.extGeom = null;
+            _ui.anlFiles = [];
+            _ui.activeSubtab = 'beams';
+            _ui.page = 1;
+            _ui.finalised = false;
+            _ui.overrides = { beams: Object.create(null), columns: Object.create(null) };
+            _ui.lastResult = null;
+            if ($('ds-geom-active')) $('ds-geom-active').checked = true;
+            if ($('ds-std-file-status')) $('ds-std-file-status').innerHTML = '';
+            if ($('btn-ds-view-3d')) $('btn-ds-view-3d').style.display = 'none';
+            if ($('ds-finalised-chk')) { $('ds-finalised-chk').checked = false; $('ds-finalised-chk').disabled = true; }
+            if ($('btn-ds-goto-dwg')) $('btn-ds-goto-dwg').disabled = true;
+            if ($('btn-ds-export-csv')) $('btn-ds-export-csv').disabled = true;
+            if ($('btn-ds-export-report')) $('btn-ds-export-report').disabled = true;
+            if ($('ds-search')) $('ds-search').value = '';
+            if ($('ds-filter-level')) $('ds-filter-level').value = '';
+            if ($('ds-filter-status')) $('ds-filter-status').value = '';
+            var badge = $('badge-design-summary');
+            if (badge) { badge.textContent = '—'; badge.className = 'nav-badge'; }
+            renderAnlFileList();
+            renderKpis(null);
+            populateLevelFilter(null);
+            updateSourceInfo();
+            var wrap = $('ds-table-wrap');
+            if (wrap) wrap.innerHTML = '<div class="ds-empty">Upload a STAAD.Pro <code>.ANL</code> / <code>.OUT</code> design output file above to generate Beam &amp; Column Design Summaries, BBS, and BOQ.</div>';
+            if ($('ds-pager')) $('ds-pager').style.display = 'none';
+            if ($('ds-row-meta')) $('ds-row-meta').textContent = '—';
+            if (_ctx && _ctx.onDesignUpdated) _ctx.onDesignUpdated(false, null);
         },
         getDesignMap: function () {
             var res = _ui.lastResult;

@@ -414,9 +414,14 @@
         });
         $('opt-beam-arrangement').value = p.options.beamArrangement || '';
         $('opt-beam-arrangement').classList.toggle('missing-field', !p.options.beamArrangement);
-        $('beam-arrangement-note').textContent = p.options.beamArrangementNote || '';
+        if ($('opt-auto-sec-tie')) $('opt-auto-sec-tie').value = (p.options.autoSecTieBreaker === 'Z') ? 'Z' : 'X';
+        $('beam-arrangement-note').textContent = (p.options.beamArrangement === 'sec_auto_is456')
+            ? 'IS 456 Annex D auto mode: Normal (<= 5 kN/m²) assumed if no Live Load entered; automatically revises to Heavy (> 5 kN/m²) once LL is entered in Tab 4.'
+            : (p.options.beamArrangementNote || '');
         $('opt-sec-count').value = p.options.secondaryCountPerBay !== undefined ? p.options.secondaryCountPerBay : 1;
+        $('opt-sec-count').disabled = (p.options.beamArrangement === 'sec_auto_is456');
         renderLevelSecCountTable();
+        renderAutoSecAuditTable();
         $('opt-split-main-at-sec').value = (p.options.splitMainAtSecondary === false) ? 'no' : 'yes';
         if ($('opt-gen-groups')) $('opt-gen-groups').checked = (p.options.generateGroups !== false);
         if ($('opt-release-sec-beams')) {
@@ -692,6 +697,7 @@
             wrap.innerHTML = '<div class="text-muted">Enter positive Building Length X, Width Z, and Grid Intervals to preview grid layout.</div>';
             return;
         }
+        if (wrap && typeof wrap._applyPlanZoom === 'function') setTimeout(wrap._applyPlanZoom, 0);
         var extraCols = (state.project.options && state.project.options.additionalColumns) || [];
         var addXGrids = grid.addXGrids || [];
         var addZGrids = grid.addZGrids || [];
@@ -1647,6 +1653,69 @@
         if (typeof renderLevelSecCountTable === 'function') renderLevelSecCountTable();
     }
 
+    function renderAutoSecAuditTable() {
+        var panel = $('auto-sec-panel');
+        var sumEl = $('auto-sec-audit-summary');
+        var wrap = $('auto-sec-audit-table-wrap');
+        if (!panel || !wrap) return;
+        var opt = (state.project && state.project.options) || {};
+        var isAuto = (opt.beamArrangement === 'sec_auto_is456');
+        panel.style.display = isAuto ? 'block' : 'none';
+        if (!isAuto) return;
+        ensureModelGenerated();
+        var res = state.lastResult;
+        var lpMap = (res && res.model && res.model.levelPlans) || {};
+        var grid = res && res.grid;
+        var rows = [];
+        var fallbackLevels = {};
+        var heavyCount = 0, beamsTotal = 0;
+
+        ((grid && grid.activeLevels) || []).forEach(function (lv) {
+            if (!lv || !lv.hasBeams || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above' || lv.category === 'founding') return;
+            var lp = lpMap[lv.id];
+            if (!lp || !Array.isArray(lp.bayPlans)) return;
+            lp.bayPlans.forEach(function (bp) {
+                var ev = (bp.sec && bp.sec.autoEval) || MemberGenerator.evaluateAutoSecondaryBay(bp.bay, lv, state.project, grid.unit);
+                if (!ev) return;
+                if (!ev.hasLoad) fallbackLevels[lv.name] = true;
+                if (ev.loadClass === 'heavy') heavyCount++;
+                beamsTotal += ev.secCount;
+                rows.push(ev);
+            });
+        });
+
+        var fbNames = Object.keys(fallbackLevels);
+        if (sumEl) {
+            sumEl.innerHTML = 'Evaluated <strong>' + rows.length + '</strong> bay(s) · <strong>' + beamsTotal + '</strong> auto secondary beam(s) · ' +
+                'Heavy bays (&gt;5 kN/m²): <strong>' + heavyCount + '</strong>' +
+                (fbNames.length ? (' · <span style="color:#b45309;font-weight:600;">No LL entered on ' + escHtml(fbNames.join(', ')) + ' — assuming Normal (≤ 5 kN/m²). Entering LL in Tab 4 revises automatically.</span>') : '');
+        }
+        if (!rows.length) {
+            wrap.innerHTML = '<div class="text-muted" style="padding:10px;font-size:11.5px;">No floor/roof bays available yet.</div>';
+            return;
+        }
+        var html = '<table class="data-table" style="font-size:11px;margin:0;"><thead><tr>' +
+            '<th>Level</th><th>Bay</th><th>lx × ly (m)</th><th>ly/lx</th><th>Init Class</th><th>Live Load</th><th>Load Class</th><th>Sec. Beams</th><th>Sub-panel</th><th>Notes</th></tr></thead><tbody>';
+        rows.slice(0, 120).forEach(function (ev) {
+            var bmTxt = ev.secCount === 0
+                ? '<span style="color:#15803d;font-weight:600;">0 (PASS)</span>'
+                : ('<strong>' + ev.secCount + '</strong> along ' + ev.dir + ' @ ' + ev.spacingM.toFixed(2) + ' m');
+            var subTxt = ev.secCount === 0 ? '—' : (ev.subShort.toFixed(2) + '×' + ev.subLong.toFixed(2) + ' (' + ev.subClass + ')');
+            var llTxt = ev.hasLoad ? (ev.llKnM2.toFixed(2) + ' kN/m²') : '<span style="color:#b45309;">—</span>';
+            var clsTag = ev.loadClass === 'heavy'
+                ? '<span style="background:#fee2e2;color:#991b1b;padding:1px 6px;border-radius:10px;font-weight:600;">Heavy</span>'
+                : '<span style="background:#dbeafe;color:#1e40af;padding:1px 6px;border-radius:10px;font-weight:600;">Normal</span>';
+            var warnTxt = ev.warnings.length ? ('<span style="color:#b45309;">' + escHtml(ev.warnings.join('; ')) + '</span>') : '<span style="color:#15803d;">OK</span>';
+            html += '<tr><td>' + escHtml(ev.levelName) + '</td><td>' + escHtml(ev.bayId) + '</td>' +
+                '<td>' + ev.lx.toFixed(2) + ' × ' + ev.ly.toFixed(2) + '</td><td>' + ev.ratio.toFixed(2) + '</td>' +
+                '<td>' + escHtml(ev.initClass) + '</td><td>' + llTxt + '</td><td>' + clsTag + '</td>' +
+                '<td>' + bmTxt + '</td><td>' + escHtml(subTxt) + '</td><td>' + warnTxt + '</td></tr>';
+        });
+        html += '</tbody></table>';
+        if (rows.length > 120) html += '<div class="text-muted" style="padding:4px 8px;font-size:10.5px;">Showing first 120 of ' + rows.length + ' bays.</div>';
+        wrap.innerHTML = html;
+    }
+
     function renderLevelSecCountTable() {
         var tbody = document.querySelector('#level-sec-count-table tbody');
         if (!tbody) return;
@@ -2507,6 +2576,8 @@
             customPlates: JSON.parse(JSON.stringify(Array.isArray(opts.customPlates) ? opts.customPlates : [])),
             customNodeBeams: JSON.parse(JSON.stringify(Array.isArray(opts.customNodeBeams) ? opts.customNodeBeams : [])),
             mergedBeamItems: JSON.parse(JSON.stringify(Array.isArray(opts.mergedBeamItems) ? opts.mergedBeamItems : [])),
+            mergedColumnItems: JSON.parse(JSON.stringify(Array.isArray(opts.mergedColumnItems) ? opts.mergedColumnItems : [])),
+            memberIdOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberIdOverrides) ? opts.memberIdOverrides : [])),
             memberBetaOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberBetaOverrides) ? opts.memberBetaOverrides : [])),
             memberSizeOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberSizeOverrides) ? opts.memberSizeOverrides : [])),
             memberKindOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberKindOverrides) ? opts.memberKindOverrides : [])),
@@ -2564,6 +2635,8 @@
         state.project.options.customPlates = snap.data.customPlates || [];
         state.project.options.customNodeBeams = snap.data.customNodeBeams || [];
         state.project.options.mergedBeamItems = snap.data.mergedBeamItems || [];
+        state.project.options.mergedColumnItems = snap.data.mergedColumnItems || [];
+        state.project.options.memberIdOverrides = snap.data.memberIdOverrides || [];
         state.project.options.memberBetaOverrides = snap.data.memberBetaOverrides;
         state.project.options.memberSizeOverrides = snap.data.memberSizeOverrides || [];
         state.project.options.memberKindOverrides = snap.data.memberKindOverrides || [];
@@ -2713,6 +2786,7 @@
         var sumEl = $('picked-beam-nodes-summary');
         var clrBtn = $('btn-clear-beam-nodes');
         if (clrBtn) clrBtn.disabled = (list.length === 0);
+        if ($('panel-beam-tools') && list.length > 0) $('panel-beam-tools').style.display = '';
         if (sumEl) {
             if (list.length === 0) {
                 sumEl.innerHTML = 'Use <strong>Pick 2 Nodes (Beam)</strong> or enter Node IDs manually.';
@@ -2827,6 +2901,13 @@
 
                         if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
                         push3DUndoSnapshot('Add custom beam "' + label + '"');
+                        // Un-exclude if a beam/column was previously deleted at this exact span
+                        if (Array.isArray(state.project.options.excludedMemberItems)) {
+                            var newMKey = MemberGenerator.memberGeomKey(n1, n2, state.project.lengthUnit);
+                            state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) {
+                                return !ex || ex.key !== newMKey;
+                            });
+                        }
                         state.project.options.customNodeBeams.push({
                             id: InputManager.uid('cb'),
                             label: label,
@@ -3314,10 +3395,13 @@
                         if (!removedFromCustom && !removedFromMerged && !state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
                             state.project.options.excludedMemberItems.push({
                                 key: mem.geomKey,
+                                reason: 'ortho_split',
                                 label: (mem.kind || 'beam') + ' ' + (mem.gridInfo || '') + ' (ortho split)'
                             });
                         }
                         [[aM, sM, 'S1'], [sM, bM, 'S2']].forEach(function (seg) {
+                            var segLenM = Math.hypot(seg[1].x - seg[0].x, seg[1].y - seg[0].y, seg[1].z - seg[0].z);
+                            if (segLenM < 0.01) return;
                             var sKey = MemberGenerator.memberGeomKey(
                                 { x: seg[0].x / toM, y: seg[0].y / toM, z: seg[0].z / toM },
                                 { x: seg[1].x / toM, y: seg[1].y / toM, z: seg[1].z / toM },
@@ -3339,7 +3423,18 @@
                         });
                     }
 
-                    // 3. Add the orthogonal connecting beam
+                    // 3. Add the orthogonal connecting beam (un-exclude its geomKey if a beam was previously deleted there!)
+                    var endM = existingNode
+                        ? { x: Geometry.round(existingNode.x * toM, 4), y: Geometry.round(existingNode.y * toM, 4), z: Geometry.round(existingNode.z * toM, 4) }
+                        : sM;
+                    var cbKey = MemberGenerator.memberGeomKey(
+                        { x: n1M.x / toM, y: n1M.y / toM, z: n1M.z / toM },
+                        { x: endM.x / toM, y: endM.y / toM, z: endM.z / toM },
+                        state.project.lengthUnit
+                    );
+                    state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) {
+                        return !ex || ex.key !== cbKey;
+                    });
                     cBeams.push({
                         id: InputManager.uid('cb'),
                         label: label,
@@ -3348,7 +3443,7 @@
                         depthMm: d,
                         beta: 0,
                         n1M: n1M,
-                        n2M: existingNode ? { x: Geometry.round(existingNode.x * toM, 4), y: Geometry.round(existingNode.y * toM, 4), z: Geometry.round(existingNode.z * toM, 4) } : sM
+                        n2M: endM
                     });
 
                     ensureModelGenerated();
@@ -3404,6 +3499,7 @@
         var sumEl = $('picked-nodes-summary');
         var clrBtn = $('btn-clear-picked-nodes');
         if (clrBtn) clrBtn.disabled = (list.length === 0);
+        if ($('panel-slab-tools') && list.length > 0) $('panel-slab-tools').style.display = '';
         if (sumEl) {
             if (list.length === 0) {
                 sumEl.innerHTML = 'Use <strong>Pick 4 Nodes</strong> or enter Node IDs manually.';
@@ -3693,11 +3789,35 @@
             return x.kind !== 'column' && (x.direction === 'X' || x.direction === 'Z');
         });
         var canAddSecBetween = (secBeamCnt > 0 || mainHorizItems.length >= 2);
+        // Show Beam, Column, Slab, and Secondary Beam tool groups ONLY when respective items are selected (prevents clutter/scrolling)
+        if ($('sel-ctx-beta')) $('sel-ctx-beta').style.display = (memCnt > 0) ? '' : 'none';
+        if ($('sel-ctx-col')) $('sel-ctx-col').style.display = (colCnt > 0) ? '' : 'none';
+        if ($('sel-ctx-beam')) $('sel-ctx-beam').style.display = (beamCnt > 0) ? '' : 'none';
+        if ($('sel-ctx-sec-beam')) $('sel-ctx-sec-beam').style.display = (secBeamCnt > 0) ? '' : 'none';
+        if ($('sel-ctx-shift')) $('sel-ctx-shift').style.display = (memCnt > 0 || plateCnt > 0) ? '' : 'none';
+        if ($('btn-merge-cols')) $('btn-merge-cols').style.display = (colCnt >= 2) ? '' : 'none';
+        if ($('btn-merge-beams')) $('btn-merge-beams').style.display = (beamCnt >= 2) ? '' : 'none';
+        if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').style.display = (colCnt >= 2) ? '' : 'none';
+        if ($('btn-add-sec-between')) $('btn-add-sec-between').style.display = canAddSecBetween ? '' : 'none';
+
+        var curToolMode = (ThreePreview.initialized && ThreePreview.state && ThreePreview.state.interactionMode) || 'inspect';
+        var hasBeamNodesPicked = Boolean(ThreePreview.initialized && ThreePreview.getBeamNodes && ThreePreview.getBeamNodes().length > 0);
+        var hasSlabNodesPicked = Boolean(ThreePreview.initialized && ThreePreview.getPickedNodes && ThreePreview.getPickedNodes().length > 0);
+        var hasCustomBeams = Boolean(state.project.options && Array.isArray(state.project.options.customNodeBeams) && state.project.options.customNodeBeams.length > 0);
+        var hasCustomPlates = Boolean(state.project.options && Array.isArray(state.project.options.customPlates) && state.project.options.customPlates.length > 0);
+        if ($('panel-beam-tools')) {
+            $('panel-beam-tools').style.display = (curToolMode === 'pick_beam' || curToolMode === 'ortho_beam' || hasBeamNodesPicked || colCnt > 0 || beamCnt > 0 || hasCustomBeams) ? '' : 'none';
+        }
+        if ($('panel-slab-tools')) {
+            $('panel-slab-tools').style.display = (curToolMode === 'pick_nodes' || hasSlabNodesPicked || plateCnt > 0 || hasCustomPlates) ? '' : 'none';
+        }
+
         if ($('btn-apply-load-from-sel')) $('btn-apply-load-from-sel').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').disabled = (beamCnt === 0);
         if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (beamCnt < 2);
+        if ($('btn-merge-cols')) $('btn-merge-cols').disabled = (colCnt < 2);
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (memCnt === 0 && plateCnt === 0);
         if ($('btn-add-sec-between')) {
             $('btn-add-sec-between').disabled = !canAddSecBetween;
@@ -5688,6 +5808,7 @@
                 { label: 'Reset to Blank', cls: 'btn btn-danger', onClick: function () {
                     state.project = InputManager.createBlankProject();
                     clear3DUndoStack();
+                    if (window.DesignSummaryUI && window.DesignSummaryUI.reset) window.DesignSummaryUI.reset();
                     renderAllFromProject();
                     showToast('Project reset to blank.', 'info');
                 } }
@@ -5738,6 +5859,7 @@
         $('btn-start-blank').onclick = function () {
             state.project = InputManager.createBlankProject();
             clear3DUndoStack();
+            if (window.DesignSummaryUI && window.DesignSummaryUI.reset) window.DesignSummaryUI.reset();
             renderAllFromProject();
             showToast('Created blank project.', 'info');
         };
@@ -7203,6 +7325,10 @@
                     bindDeleteCustomLoadButtons(sumBox);
                 }
             }
+            // When Auto IS 456 secondary beam criteria is active, Live Load changes immediately revise beam layout!
+            if (state.project && state.project.options && state.project.options.beamArrangement === 'sec_auto_is456') {
+                renderAutoSecAuditTable();
+            }
         }
 
         function syncLiveLoadApplyControls() {
@@ -7423,20 +7549,36 @@
             renderOverridesTables();
         };
 
-        // Tab 6: Modelling Options
+        // Tab 6: Modelling Options (warn before overwriting user settings via scope preset!)
         $('opt-scope-preset').onchange = function (e) {
             var v = e.target.value;
             var opt = state.project.options;
-            opt.scopePreset = v;
-            if (v === 'complete') {
-                opt.genColumns = true; opt.genMainBeams = true; opt.genSecBeams = true; opt.genSupports = true;
-                state.project.slabs.mode = 'plates';
-            } else if (v === 'frame_only') {
-                opt.genColumns = true; opt.genMainBeams = true; opt.genSecBeams = true; opt.genSupports = true;
-                state.project.slabs.mode = 'disabled';
+            var prevPreset = opt.scopePreset || 'custom';
+            function applyPresetNow() {
+                opt.scopePreset = v;
+                if (v === 'complete') {
+                    opt.genColumns = true; opt.genMainBeams = true; opt.genSecBeams = true; opt.genSupports = true;
+                    state.project.slabs.mode = 'plates';
+                } else if (v === 'frame_only') {
+                    opt.genColumns = true; opt.genMainBeams = true; opt.genSecBeams = true; opt.genSupports = true;
+                    state.project.slabs.mode = 'disabled';
+                }
+                $('opt-level-filter-wrap').style.display = (v === 'selected_levels') ? 'block' : 'none';
+                renderAllFromProject();
             }
-            $('opt-level-filter-wrap').style.display = (v === 'selected_levels') ? 'block' : 'none';
-            renderAllFromProject();
+            if (v === 'complete' || v === 'frame_only') {
+                var targetLabel = (v === 'complete') ? 'Complete Building (Slabs = Plate Mesh, all members ON)' : 'Frame Only (Slabs = Disabled, all members ON)';
+                showModal(
+                    'Change Modelling Scope Preset?',
+                    '<p style="margin:0;font-size:12.5px;">Switching to <strong>' + escHtml(targetLabel) + '</strong> will update your current component toggles and slab modelling mode. Continue?</p>',
+                    [
+                        { label: 'Keep Current Settings', cls: 'btn', onClick: function () { e.target.value = prevPreset; } },
+                        { label: 'Apply Preset', cls: 'btn btn-primary', onClick: applyPresetNow }
+                    ]
+                );
+                return;
+            }
+            applyPresetNow();
         };
         $('opt-gen-columns').onchange = function (e) { state.project.options.genColumns = e.target.checked; ensureModelGenerated(); };
         $('opt-gen-main-beams').onchange = function (e) { state.project.options.genMainBeams = e.target.checked; ensureModelGenerated(); };
@@ -7477,9 +7619,21 @@
         $('opt-beam-arrangement').onchange = function (e) {
             state.project.options.beamArrangement = e.target.value;
             e.target.classList.toggle('missing-field', !e.target.value);
+            if ($('opt-sec-count')) $('opt-sec-count').disabled = (e.target.value === 'sec_auto_is456');
+            $('beam-arrangement-note').textContent = (e.target.value === 'sec_auto_is456')
+                ? 'IS 456 Annex D auto mode: Normal (<= 5 kN/m²) assumed if no Live Load entered; automatically revises to Heavy (> 5 kN/m²) once LL is entered in Tab 4.'
+                : (state.project.options.beamArrangementNote || '');
             ensureModelGenerated();
+            renderAutoSecAuditTable();
             renderSampleBanner();
         };
+        if ($('opt-auto-sec-tie')) {
+            $('opt-auto-sec-tie').onchange = function (e) {
+                state.project.options.autoSecTieBreaker = (e.target.value === 'Z') ? 'Z' : 'X';
+                ensureModelGenerated();
+                renderAutoSecAuditTable();
+            };
+        }
         $('opt-sec-count').oninput = function (e) {
             state.project.options.secondaryCountPerBay = Math.max(0, parseInt(e.target.value, 10) || 0);
             renderLevelSecCountTable();
@@ -7545,7 +7699,7 @@
         $('cam-side').onclick = function () { ThreePreview.setView('side'); };
         $('cam-fit').onclick = function () { ThreePreview.setView('fit'); };
         function setViewerToolActive(activeId, mode) {
-            ['tool-inspect', 'tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].forEach(function (id) {
+            ['tool-inspect', 'tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-ortho-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].forEach(function (id) {
                 var el = $(id);
                 if (!el) return;
                 el.classList.remove('active', 'multi-active', 'danger-active');
@@ -7558,6 +7712,9 @@
             }
             ThreePreview.setInteractionMode(mode);
             if ($('measure-panel')) $('measure-panel').style.display = (mode === 'measure') ? '' : 'none';
+            if ($('panel-beam-tools') || $('panel-slab-tools')) {
+                updateMultiSelectUI(ThreePreview.initialized ? ThreePreview.getSelectedItems() : []);
+            }
             if ($('selection-panel')) {
                 var curCnt = (ThreePreview.initialized && ThreePreview.getSelectedItems) ? ThreePreview.getSelectedItems().length : 0;
                 $('selection-panel').style.display = (curCnt > 0 || mode === 'multi') ? '' : 'none';
@@ -7585,8 +7742,15 @@
         };
         $('tool-pick-beam').onclick = function () {
             setViewerToolActive('tool-pick-beam', 'pick_beam');
-            $('viewer-selection-info').textContent = 'PICK 2 NODES MODE: Click 2 nodes in 3D to add a beam or column between them.';
+            $('viewer-selection-info').textContent = 'PICK 2 NODES MODE: Click 2 nodes — OR click a start node, then click any beam to snap orthogonally (90°).';
         };
+        if ($('tool-ortho-beam')) {
+            $('tool-ortho-beam').onclick = function () {
+                if (ThreePreview.initialized && ThreePreview.clearBeamNodes) ThreePreview.clearBeamNodes();
+                setViewerToolActive('tool-ortho-beam', 'ortho_beam');
+                $('viewer-selection-info').textContent = 'ORTHO BEAM MODE — Step 1: Click start node (e.g. column node). Step 2: Click ANY beam to snap orthogonally (90°) and auto-split T-junction.';
+            };
+        }
         $('tool-pick-nodes').onclick = function () {
             setViewerToolActive('tool-pick-nodes', 'pick_nodes');
             $('viewer-selection-info').textContent = 'PICK 4 NODES MODE: Click 4 corner nodes in 3D to add a slab plate between them.';
@@ -8529,6 +8693,146 @@
             showToast(msg, 'success');
         }
 
+        // Merge collinear touching vertical columns (retaining smallest column ID; protects beam/slab nodes)
+        function mergeSelectedColumns() {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) return;
+            var sel = ThreePreview.initialized ? ThreePreview.getSelectedMembers() : [];
+            var cols = sel.filter(function (x) { return x && x.kind === 'column' && x.geomKey; });
+            if (cols.length < 2) {
+                showToast('Select 2 or more collinear touching vertical columns to merge.', 'warning');
+                return;
+            }
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var tol = isMM ? 5.0 : 0.005;
+            var toM = isMM ? 0.001 : 1.0;
+            var dec = isMM ? 1 : 4;
+
+            var selKeySet = Object.create(null);
+            cols.forEach(function (c) { selKeySet[c.geomKey] = true; });
+            var blockedNodes = Object.create(null);
+            (model.members || []).forEach(function (m) {
+                if (!m || selKeySet[m.geomKey]) return;
+                blockedNodes[m.n1] = true;
+                blockedNodes[m.n2] = true;
+            });
+            (model.plates || []).forEach(function (p) {
+                if (!p || !Array.isArray(p.nodes)) return;
+                p.nodes.forEach(function (nid) { blockedNodes[nid] = true; });
+            });
+
+            var groups = [];
+            cols.forEach(function (it) {
+                var a = model.nodeById[it.n1], b = model.nodeById[it.n2];
+                if (!a || !b) return;
+                if (Math.abs(a.x - b.x) > tol || Math.abs(a.z - b.z) > tol) return;
+                var xm = Geometry.round((a.x + b.x) * 0.5, dec);
+                var zm = Geometry.round((a.z + b.z) * 0.5, dec);
+                var yMin = Math.min(a.y, b.y), yMax = Math.max(a.y, b.y);
+                var nMinId = (a.y <= b.y) ? a.id : b.id;
+                var nMaxId = (a.y <= b.y) ? b.id : a.id;
+                var grp = groups.find(function (g) { return Math.abs(g.x - xm) <= tol && Math.abs(g.z - zm) <= tol; });
+                var seg = { item: it, a: a, b: b, yMin: yMin, yMax: yMax, nMinId: nMinId, nMaxId: nMaxId };
+                if (grp) grp.segs.push(seg);
+                else groups.push({ x: xm, z: zm, segs: [seg] });
+            });
+
+            var chains = [];
+            var skippedNodes = [];
+            groups.forEach(function (g) {
+                g.segs.sort(function (p, q) { return p.yMin - q.yMin; });
+                var cur = [g.segs[0]];
+                for (var i = 1; i < g.segs.length; i++) {
+                    var prev = cur[cur.length - 1], seg = g.segs[i];
+                    var touching = Math.abs(seg.yMin - prev.yMax) <= tol;
+                    var isBlocked = touching && (blockedNodes[prev.nMaxId] || blockedNodes[seg.nMinId]);
+                    if (isBlocked) {
+                        if (skippedNodes.indexOf(prev.nMaxId) === -1) skippedNodes.push(prev.nMaxId);
+                        if (cur.length >= 2) chains.push({ x: g.x, z: g.z, segs: cur });
+                        cur = [seg];
+                    } else if (touching) {
+                        cur.push(seg);
+                    } else {
+                        if (cur.length >= 2) chains.push({ x: g.x, z: g.z, segs: cur });
+                        cur = [seg];
+                    }
+                }
+                if (cur.length >= 2) chains.push({ x: g.x, z: g.z, segs: cur });
+            });
+
+            if (chains.length === 0) {
+                showToast(skippedNodes.length > 0
+                    ? ('Cannot merge columns across node(s) ' + skippedNodes.map(function (id) { return 'N' + id; }).join(', ') + ' — a beam or slab connects there.')
+                    : 'No collinear touching vertical column segments found in selection.', 'warning');
+                return;
+            }
+
+            if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+            if (!Array.isArray(state.project.options.mergedColumnItems)) state.project.options.mergedColumnItems = [];
+            push3DUndoSnapshot('Merge ' + chains.length + ' column chain(s)');
+
+            var mergedCount = 0;
+            chains.forEach(function (ch) {
+                var first = ch.segs[0], last = ch.segs[ch.segs.length - 1];
+                var refMem = (model.members || []).find(function (m) { return m.geomKey === first.item.geomKey; }) || first.item;
+                var minSegId = Infinity;
+                var segKeySet = Object.create(null);
+                ch.segs.forEach(function (s) {
+                    var sid = Number(s.item && s.item.id);
+                    if (isFinite(sid) && sid > 0 && sid < minSegId) minSegId = sid;
+                    segKeySet[s.item.geomKey] = true;
+                    if (!state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === s.item.geomKey; })) {
+                        state.project.options.excludedMemberItems.push({
+                            key: s.item.geomKey,
+                            reason: 'merged',
+                            label: 'column ' + (s.item.gridInfo || '') + ' (merged)'
+                        });
+                    }
+                });
+                state.project.options.mergedColumnItems = state.project.options.mergedColumnItems.filter(function (mc) {
+                    if (!mc || !mc.n1M || !mc.n2M) return true;
+                    var mk = MemberGenerator.memberGeomKey(
+                        { x: mc.n1M.x / toM, y: mc.n1M.y / toM, z: mc.n1M.z / toM },
+                        { x: mc.n2M.x / toM, y: mc.n2M.y / toM, z: mc.n2M.z / toM },
+                        state.project.lengthUnit
+                    );
+                    return !segKeySet[mk];
+                });
+                var n1M = { x: Geometry.round(ch.x * toM, 4), y: Geometry.round(first.yMin * toM, 4), z: Geometry.round(ch.z * toM, 4) };
+                var n2M = { x: Geometry.round(ch.x * toM, 4), y: Geometry.round(last.yMax * toM, 4), z: Geometry.round(ch.z * toM, 4) };
+                var mergedKey = MemberGenerator.memberGeomKey(
+                    { x: n1M.x / toM, y: n1M.y / toM, z: n1M.z / toM },
+                    { x: n2M.x / toM, y: n2M.y / toM, z: n2M.z / toM },
+                    state.project.lengthUnit
+                );
+                state.project.options.excludedMemberItems = state.project.options.excludedMemberItems.filter(function (ex) {
+                    return !ex || ex.key !== mergedKey;
+                });
+                state.project.options.mergedColumnItems.push({
+                    id: InputManager.uid('mrgc'),
+                    preferredId: isFinite(minSegId) ? minSegId : null,
+                    levelId: refMem.levelId || '',
+                    levelName: 'Merged Col (' + n1M.y.toFixed(2) + ' → ' + n2M.y.toFixed(2) + ' m)',
+                    gridInfo: refMem.gridInfo || 'Merged Column',
+                    shape: refMem.shape || 'rectangular',
+                    diaMm: Number(refMem.diaMm) || 0,
+                    dimXMm: Number(refMem.dimXMm) || 0,
+                    dimZMm: Number(refMem.dimZMm) || 0,
+                    beta: Number(refMem.beta) || 0,
+                    n1M: n1M,
+                    n2M: n2M
+                });
+                mergedCount++;
+            });
+
+            ensureModelGenerated();
+            renderOverviewStats();
+            renderRemovedMembersList();
+            renderEntityInspector(null);
+            if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
+            showToast('Merged ' + mergedCount + ' continuous column(s) and cleaned orphan split node(s).' + (skippedNodes.length > 0 ? ' (Skipped ' + skippedNodes.length + ' beam/slab joint(s).)' : '') + ' (Ctrl+Z to undo)', 'success');
+        }
+
         // Feature #4: Shift multi-selected Columns & Beams along X, Y, Z (and move/stretch connected slab plates!)
         function shiftSelectedEntities() {
             var model = state.lastResult && state.lastResult.model;
@@ -9207,6 +9511,56 @@
 
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').onclick = openSplitBeamNodesModal;
         if ($('btn-merge-beams')) $('btn-merge-beams').onclick = function () { mergeSelectedMainBeams(); };
+        if ($('btn-merge-cols')) $('btn-merge-cols').onclick = function () { mergeSelectedColumns(); };
+
+        // Find Beam / Column / Slab / Node by numeric ID in 3D Model Preview
+        function runFindEntityById() {
+            var kindEl = $('find-ent-kind'), idEl = $('find-ent-id');
+            if (!kindEl || !idEl || !ThreePreview.initialized || !ThreePreview.findAndFocusEntity) return;
+            var raw = String(idEl.value || '').trim();
+            if (!raw) { showToast('Enter an element ID number to find.', 'warning'); return; }
+            var res = ThreePreview.findAndFocusEntity(kindEl.value, raw);
+            if (res.ok) {
+                showToast('Found & selected ' + res.entity.type + ' #' + res.entity.id + (res.entity.grid ? (' (' + res.entity.grid + ')') : ''), 'success');
+            } else {
+                showToast(res.message, 'warning');
+            }
+        }
+        if ($('btn-find-ent')) $('btn-find-ent').onclick = runFindEntityById;
+        if ($('find-ent-id')) $('find-ent-id').addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); runFindEntityById(); }
+        });
+
+        // Plan Grid Schematic Preview (X–Z Plane) Zoom In / Out / Fit / Ctrl+Wheel
+        (function initPlanGridZoom() {
+            var wrap = $('grid-plan-svg');
+            if (!wrap) return;
+            var zoom = 1.0;
+            function applyZoom() {
+                var svg = wrap.querySelector('svg');
+                var lbl = $('plan-zoom-label');
+                if (lbl) lbl.textContent = Math.round(zoom * 100) + '%';
+                if (!svg) return;
+                svg.style.width = Math.round(zoom * 100) + '%';
+                svg.style.maxWidth = 'none';
+                svg.style.height = 'auto';
+                svg.style.display = 'block';
+                svg.style.margin = (zoom <= 1.0) ? '0 auto' : '0';
+            }
+            wrap._applyPlanZoom = applyZoom;
+            function setZoom(next) {
+                zoom = Math.max(0.5, Math.min(4.0, Math.round(next * 100) / 100));
+                applyZoom();
+            }
+            if ($('btn-plan-zoom-in')) $('btn-plan-zoom-in').onclick = function () { setZoom(zoom + 0.25); };
+            if ($('btn-plan-zoom-out')) $('btn-plan-zoom-out').onclick = function () { setZoom(zoom - 0.25); };
+            if ($('btn-plan-zoom-reset')) $('btn-plan-zoom-reset').onclick = function () { setZoom(1.0); };
+            wrap.addEventListener('wheel', function (e) {
+                if (!e.ctrlKey && !e.metaKey) return;
+                e.preventDefault();
+                setZoom(zoom + (e.deltaY < 0 ? 0.15 : -0.15));
+            }, { passive: false });
+        })();
         if ($('btn-shift-entities')) $('btn-shift-entities').onclick = shiftSelectedEntities;
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').onclick = openCopyPasteLevelModal;
         $('btn-shift-sec-x').onclick = function () {
@@ -9668,7 +10022,7 @@
                     var hadMeasure = Boolean(ThreePreview.hasMeasure && ThreePreview.hasMeasure());
                     var curMode = (ThreePreview.state && ThreePreview.state.interactionMode) || 'inspect';
                     var nonInspectActive = (curMode !== 'inspect') ||
-                        ['tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].some(function (id) {
+                        ['tool-multi', 'tool-sel-node', 'tool-delete', 'tool-delete-slab', 'tool-pick-beam', 'tool-ortho-beam', 'tool-pick-nodes', 'tool-measure', 'btn-sel-duplicates'].some(function (id) {
                             var btn = $(id);
                             return Boolean(btn && (btn.classList.contains('active') || btn.classList.contains('multi-active') || btn.classList.contains('danger-active')));
                         });
@@ -9683,6 +10037,50 @@
                         }
                         if (hadSel) renderEntityInspector(null);
                     }
+                }
+                return;
+            }
+
+            // Keyboard Delete key: warn before deleting selected member(s)/slab(s) in 3D preview
+            if ((e.key === 'Delete' || e.key === 'Del') && state.currentTab === 'preview-3d' && !modalOpen && ThreePreview.initialized) {
+                var aeDel = document.activeElement;
+                if (aeDel) {
+                    var tagDel = (aeDel.tagName || '').toUpperCase();
+                    if (tagDel === 'INPUT' || tagDel === 'TEXTAREA' || tagDel === 'SELECT' || aeDel.isContentEditable) return;
+                }
+                var selDel = ThreePreview.getSelectedItems ? ThreePreview.getSelectedItems() : [];
+                if (selDel.length > 0) {
+                    e.preventDefault();
+                    var dCols = selDel.filter(function (x) { return x.type === 'Member' && x.kind === 'column'; }).length;
+                    var dBeams = selDel.filter(function (x) { return x.type === 'Member' && x.kind !== 'column'; }).length;
+                    var dSlabs = selDel.filter(function (x) { return x.type === 'Plate'; }).length;
+                    var dParts = [];
+                    if (dCols > 0) dParts.push(dCols + ' column(s)');
+                    if (dBeams > 0) dParts.push(dBeams + ' beam(s)');
+                    if (dSlabs > 0) dParts.push(dSlabs + ' slab(s)');
+                    var stackChk = Boolean(dCols > 0 && $('opt-delete-col-stack') && $('opt-delete-col-stack').checked);
+                    var previewIds = selDel.slice(0, 12).map(function (x) { return '#' + x.id; }).join(', ') + (selDel.length > 12 ? (' +' + (selDel.length - 12) + ' more') : '');
+                    showModal(
+                        'Confirm Delete Selected Item(s)',
+                        '<div style="font-size:12.5px;line-height:1.55;">' +
+                            '<div class="alert alert-warning mb-2"><div>⚠️</div><div>Are you sure you want to delete <strong>' + escHtml(dParts.join(', ')) + '</strong> (' + escHtml(previewIds) + ')?' +
+                            (stackChk ? '<br><strong>Note:</strong> "Remove full column stack" is checked — entire column stories will be deleted.' : '') +
+                            '</div></div>' +
+                            '<span class="text-muted" style="font-size:11.5px;">You can undo this anytime with <strong>Ctrl+Z</strong> or the Undo button.</span>' +
+                        '</div>',
+                        [
+                            { label: 'Cancel', cls: 'btn' },
+                            {
+                                label: 'Yes, Delete',
+                                cls: 'btn btn-danger',
+                                onClick: function () {
+                                    if ($('btn-remove-selected') && !$('btn-remove-selected').disabled) {
+                                        $('btn-remove-selected').click();
+                                    }
+                                }
+                            }
+                        ]
+                    );
                 }
                 return;
             }
@@ -11004,6 +11402,7 @@
                 onClick: function () {
                     push3DUndoSnapshot('Sync from updated .STD (' + fileName + ')');
                     var counts = StdSync.applyDiff(state.project, state.lastResult.model, diff, {
+                        syncIds: true,
                         sizes: Boolean($('sync-chk-sizes') && $('sync-chk-sizes').checked),
                         addMem: Boolean($('sync-chk-addm') && $('sync-chk-addm').checked),
                         delMem: Boolean($('sync-chk-delm') && $('sync-chk-delm').checked),
@@ -11022,7 +11421,7 @@
                     if (typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
                     if (typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
                     if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
-                    var msg = 'Synced from ' + fileName + ': ' + counts.sizes + ' size/BETA, +' + counts.addMem + '/−' + counts.delMem + ' members, +' + counts.addPl + '/−' + counts.delPl + ' slabs, ' + counts.loads + ' load(s). (Ctrl+Z to undo)';
+                    var msg = 'Synced from ' + fileName + ': ' + counts.ids + ' ID(s), ' + counts.sizes + ' size/BETA, +' + counts.addMem + '/−' + counts.delMem + ' members, +' + counts.addPl + '/−' + counts.delPl + ' slabs, ' + counts.loads + ' load(s). (Ctrl+Z to undo)';
                     if ($('std-sync-status')) $('std-sync-status').textContent = msg;
                     showToast(msg, 'success');
                 }

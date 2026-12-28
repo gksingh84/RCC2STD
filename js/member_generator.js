@@ -155,12 +155,13 @@
         };
     };
 
-    // Determine secondary beam plan for a given bay (honoring per-bay direction & custom stations/cross beams)
-    function getBaySecondaryPlan(bay, arrangement, secCount, decimals, overrideDir, bayOverride, lengthUnit) {
+    // Determine secondary beam plan for a given bay (honoring per-bay direction, auto IS 456 lx/ly criteria & custom stations/cross beams)
+    function getBaySecondaryPlan(bay, arrangement, secCount, decimals, overrideDir, bayOverride, lengthUnit, autoPlan) {
         var mToUnit = (lengthUnit === 'MILLIMETER') ? 1000.0 : 1.0;
-        var emptyPlan = { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false };
+        var emptyPlan = { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false, autoEval: autoPlan || null };
         var hasCustom = Boolean(bayOverride && typeof bayOverride === 'object');
-        var k = Math.max(0, parseInt(secCount, 10) || 0);
+        var isAuto = (arrangement === 'sec_auto_is456');
+        var k = (!hasCustom && isAuto && autoPlan) ? autoPlan.secCount : Math.max(0, parseInt(secCount, 10) || 0);
 
         if (!hasCustom && (k === 0 || (!overrideDir && (!arrangement || arrangement === 'main_only' || arrangement === 'all_main_no_sec')))) {
             return emptyPlan;
@@ -171,6 +172,8 @@
             dir = bayOverride.dir;
         } else if (overrideDir === 'X' || overrideDir === 'Z') {
             dir = overrideDir;
+        } else if (isAuto && autoPlan && (autoPlan.dir === 'X' || autoPlan.dir === 'Z')) {
+            dir = autoPlan.dir;
         } else if (arrangement === 'sec_along_x') dir = 'X';
         else if (arrangement === 'sec_along_z') dir = 'Z';
         else if (arrangement === 'sec_larger_span_auto') {
@@ -254,11 +257,147 @@
             crossBeams: crossBeams,
             crossSplitX: uniqueSorted(crossSplitX, decimals),
             crossSplitZ: uniqueSorted(crossSplitZ, decimals),
-            isCustom: hasCustom
+            isCustom: hasCustom,
+            autoEval: autoPlan || null
         };
     }
 
     MemberGenerator.getBaySecondaryPlan = getBaySecondaryPlan;
+
+    // Resolve Live Load (kN/m²) acting on a specific (level, bay) from Tab 4 Loadings
+    // Returns { llKnM2, hasLoad, source } — if no load entered, returns hasLoad: false, llKnM2: 0 (caller assumes Normal <= 5 kN/m²)
+    MemberGenerator.resolveBayLiveLoad = function (project, level, bay, lengthUnit) {
+        var toM = (lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        var liveObj = project && project.loadings && project.loadings.live;
+        var lc = liveObj && liveObj.calc;
+        if (!lc || !level || level.category === 'plinth' || level.category === 'founding' || isTieCategory(level.category)) {
+            return { llKnM2: 0, hasLoad: false, source: 'Default (Normal)' };
+        }
+        var lr = (typeof LoadingGenerator !== 'undefined' && LoadingGenerator.computeLiveLoads)
+            ? LoadingGenerator.computeLiveLoads(lc)
+            : { floorTotal: Number(lc.floorLoad) || 0, roofTotal: Number(lc.roofLoad) || 0, ahuLoad: Number(lc.ahuLoad) || 0, machineRoomLoad: Number(lc.machineRoomLoad) || 0, toiletLoad: Number(lc.toiletLoad) || 0, floorExtras: [], roofExtras: [] };
+        var isRoof = (level.category === 'roof');
+        var baseLL = isRoof ? (Number(lr.roofTotal) || 0) : (Number(lr.floorTotal) || 0);
+        var maxLL = baseLL;
+        var src = (baseLL > 0) ? (isRoof ? 'Roof LL' : 'Floor LL') : '';
+
+        // Check special area live load zones overlapping this bay
+        var bx1 = Math.min(bay.x1, bay.x2) * toM, bx2 = Math.max(bay.x1, bay.x2) * toM;
+        var bz1 = Math.min(bay.z1, bay.z2) * toM, bz2 = Math.max(bay.z1, bay.z2) * toM;
+        (Array.isArray(lc.zones) ? lc.zones : []).forEach(function (zn) {
+            if (!zn) return;
+            if (zn.levelId && zn.levelId !== level.id) return;
+            var zx1 = Number(zn.x1) * toM, zx2 = Number(zn.x2) * toM;
+            var zz1 = Number(zn.z1) * toM, zz2 = Number(zn.z2) * toM;
+            if (![zx1, zx2, zz1, zz2].every(isFinite) || zx2 <= zx1 || zz2 <= zz1) return;
+            // Require meaningful overlap with bay interior
+            var ovX = Math.min(bx2, zx2) - Math.max(bx1, zx1);
+            var ovZ = Math.min(bz2, zz2) - Math.max(bz1, zz1);
+            if (ovX <= 0.05 || ovZ <= 0.05) return;
+            var zKn = (zn.areaType === 'ahu') ? (Number(lr.ahuLoad) || 0)
+                : (zn.areaType === 'machine') ? (Number(lr.machineRoomLoad) || 0)
+                : (zn.areaType === 'toilet') ? (Number(lr.toiletLoad) || 0)
+                : (typeof zn.areaType === 'string' && zn.areaType.indexOf('extra:') === 0)
+                    ? (((lr.floorExtras || []).concat(lr.roofExtras || []).find(function (x) { return x && x.id === zn.areaType.slice(6); }) || {}).loadKnM2 || 0)
+                    : (Number(zn.loadKnM2) || 0);
+            if (zKn > maxLL) {
+                maxLL = zKn;
+                src = zn.label || (zn.areaType ? String(zn.areaType).toUpperCase() : 'Zone LL');
+            }
+        });
+
+        if (maxLL > 0) return { llKnM2: maxLL, hasLoad: true, source: src };
+        return { llKnM2: 0, hasLoad: false, source: 'Default Normal (no LL entered)' };
+    };
+
+    // IS 456:2000 Annex D + User Secondary Beam Criteria based on lx, ly, and Live Load (Normal <= 5 vs Heavy > 5 kN/m²)
+    MemberGenerator.evaluateAutoSecondaryBay = function (bay, level, project, lengthUnit) {
+        var toM = (lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+        var opt = (project && project.options) || {};
+        var dxM = Math.abs(bay.dx) * toM;
+        var dzM = Math.abs(bay.dz) * toM;
+        var lx = Math.min(dxM, dzM);
+        var ly = Math.max(dxM, dzM);
+        var ratio = (lx > 1e-6) ? (ly / lx) : 1;
+
+        var llInfo = MemberGenerator.resolveBayLiveLoad(project, level, bay, lengthUnit);
+        var loadClass = (llInfo.hasLoad && llInfo.llKnM2 > 5.0) ? 'heavy' : 'normal';
+
+        function classifySlab(s, l) {
+            return ((l / Math.max(s, 1e-6)) > 2.0 + 1e-6) ? 'One-Way' : 'Two-Way';
+        }
+        function passesRule(s, l, cls) {
+            var isOneWay = ((l / Math.max(s, 1e-6)) > 2.0 + 1e-6);
+            if (cls === 'heavy') {
+                return isOneWay ? (s <= 3.0 + 1e-6) : (s <= 3.0 + 1e-6 || (s <= 4.5 + 1e-6 && l <= 5.5 + 1e-6));
+            }
+            return isOneWay ? (s <= 4.0 + 1e-6) : (s <= 4.0 + 1e-6 || (s <= 6.0 + 1e-6 && l <= 7.0 + 1e-6));
+        }
+
+        var initClass = classifySlab(lx, ly);
+        var initPass = passesRule(lx, ly, loadClass);
+        var N = 1;
+        if (!initPass) {
+            for (var nTry = 2; nTry <= 20; nTry++) {
+                var subS = Math.min(lx, ly / nTry);
+                var subL = Math.max(lx, ly / nTry);
+                if (passesRule(subS, subL, loadClass)) { N = nTry; break; }
+                N = nTry;
+            }
+        }
+        var secCount = N - 1;
+        var spacingM = ly / N;
+        var subShort = Math.min(lx, spacingM);
+        var subLong = Math.max(lx, spacingM);
+        var subClass = classifySlab(subShort, subLong);
+        var tie = (opt.autoSecTieBreaker === 'Z') ? 'Z' : 'X';
+        var dir = null;
+        if (secCount > 0) {
+            // Span secondary beams along shorter side (lx), dividing longer side (ly)
+            if (Math.abs(dxM - dzM) < 0.005) dir = tie;
+            else dir = (dxM < dzM) ? 'X' : 'Z';
+        }
+
+        // Advisory warnings (no silent failures)
+        var warnings = [];
+        if (!llInfo.hasLoad) warnings.push('No LL entered → Normal assumed');
+        if (secCount > 0 && lx > 7.0) warnings.push('Sec. beam span ' + lx.toFixed(2) + ' m > 7.0 m (check depth/col)');
+        var slabThkMm = (level && level.slabThicknessMm > 0)
+            ? Number(level.slabThicknessMm)
+            : ((level && level.category === 'roof')
+                ? (Number(project && project.slabs && project.slabs.roofThickness) || 125)
+                : (Number(project && project.slabs && project.slabs.floorThickness) || 150));
+        if (level && level.hasSlab && slabThkMm > 25) {
+            var effDM = (slabThkMm - 25) / 1000.0;
+            var spanD = subShort / effDM;
+            if (spanD > 32) {
+                warnings.push('Check slab thk (' + Math.round(slabThkMm) + ' mm): s/d=' + spanD.toFixed(1));
+            }
+        }
+
+        return {
+            bayId: bay.id,
+            levelId: level ? level.id : '',
+            levelName: level ? level.name : '',
+            lx: Geometry.round(lx, 3),
+            ly: Geometry.round(ly, 3),
+            ratio: Geometry.round(ratio, 2),
+            initClass: initClass,
+            initPass: initPass,
+            llKnM2: Geometry.round(llInfo.llKnM2, 2),
+            hasLoad: llInfo.hasLoad,
+            loadSource: llInfo.source,
+            loadClass: loadClass,
+            N: N,
+            secCount: secCount,
+            spacingM: Geometry.round(spacingM, 3),
+            dir: dir,
+            subShort: Geometry.round(subShort, 3),
+            subLong: Geometry.round(subLong, 3),
+            subClass: subClass,
+            warnings: warnings
+        };
+    };
 
     function isTieCategory(cat) {
         return cat === 'tie_below' || cat === 'tie_above';
@@ -393,7 +532,10 @@
             var bayOv = baySecOvs[bKey] || null;
             var allowSecHere = (!isTieLv && !(level.category === 'plinth' && !opt.includePlinthSecondaryBeams)) || Boolean(bayOv);
             var lvSecCnt = MemberGenerator.resolveSecCountForLevel(level, opt);
-            var sec = (allowSecHere && (doSec || bayOv)) ? getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCnt, dec, ovDir, bayOv, grid.unit) : { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false };
+            var autoEval = (opt.beamArrangement === 'sec_auto_is456' && allowSecHere && !bayOv)
+                ? MemberGenerator.evaluateAutoSecondaryBay(bay, level, project, grid.unit)
+                : null;
+            var sec = (allowSecHere && (doSec || bayOv)) ? getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCnt, dec, ovDir, bayOv, grid.unit, autoEval) : { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false, autoEval: autoEval };
 
             // Register secondary beam endpoints on adjacent gridlines (T-junction splits)
             if (opt.splitMainAtSecondary !== false) {
@@ -1112,45 +1254,105 @@
                 return true;
             }
 
+            // Precompute column existence matrix at this level for fast intersection & span rules
+            var colGrid = [];
+            for (var cgx = 0; cgx < grid.xCoords.length; cgx++) {
+                colGrid[cgx] = [];
+                for (var cgz = 0; cgz < grid.zCoords.length; cgz++) {
+                    colGrid[cgx][cgz] = (cgx >= ixMin && cgx <= ixMax && cgz >= izMin && cgz <= izMax)
+                        ? hasMainColAtLv(grid.xLabels[cgx], grid.zLabels[cgz], grid.xCoords[cgx], grid.zCoords[cgz])
+                        : false;
+                }
+            }
+
+            // Does a perpendicular Z-running main beam genuinely cross grid intersection (ix, iz)?
+            function hasCrossZMainBeam(ix, iz) {
+                if (isTieLv && ix !== ixMin && ix !== ixMax) return false;
+                var hasBelow = false, hasAbove = false;
+                for (var zB = izMin; zB < iz; zB++) { if (colGrid[ix][zB]) { hasBelow = true; break; } }
+                for (var zA = iz + 1; zA <= izMax; zA++) { if (colGrid[ix][zA]) { hasAbove = true; break; } }
+                return hasBelow && hasAbove;
+            }
+            // Does a perpendicular X-running main beam genuinely cross grid intersection (ix, iz)?
+            function hasCrossXMainBeam(ix, iz) {
+                if (isTieLv && iz !== izMin && iz !== izMax) return false;
+                var hasLeft = false, hasRight = false;
+                for (var xL = ixMin; xL < ix; xL++) { if (colGrid[xL][iz]) { hasLeft = true; break; } }
+                for (var xR = ix + 1; xR <= ixMax; xR++) { if (colGrid[xR][iz]) { hasRight = true; break; } }
+                return hasLeft && hasRight;
+            }
+
+            // Compute main beam spans along a gridline:
+            // - Adjacent remaining columns connect directly (1 bay).
+            // - When columns are 2+ bays apart (deleted interior column(s)), each remaining column's
+            //   beam STOPS at the first intersection with a crossing perpendicular main beam,
+            //   leaving any unsupported middle bay(s) open (no beam).
+            function computeMainBeamSpans(minIdx, maxIdx, hasColFn, hasCrossFn, keepPerimFn) {
+                var colIdxs = [];
+                for (var k = minIdx; k <= maxIdx; k++) {
+                    if (hasColFn(k)) colIdxs.push(k);
+                }
+                var segMap = Object.create(null);
+                var segs = [];
+                function addSeg(a, b) {
+                    if (a >= b) return;
+                    var key = a + '-' + b;
+                    if (segMap[key]) return;
+                    segMap[key] = true;
+                    segs.push({ i1: a, i2: b });
+                }
+                for (var ci = 0; ci < colIdxs.length - 1; ci++) {
+                    var c1 = colIdxs[ci], c2 = colIdxs[ci + 1];
+                    if (c2 === c1 + 1) {
+                        addSeg(c1, c2);
+                    } else {
+                        var firstL = -1, firstR = -1;
+                        for (var ll = c1 + 1; ll < c2; ll++) {
+                            if (hasCrossFn(ll)) { firstL = ll; break; }
+                        }
+                        for (var rr = c2 - 1; rr > c1; rr--) {
+                            if (hasCrossFn(rr)) { firstR = rr; break; }
+                        }
+                        if (firstL === -1) {
+                            addSeg(c1, c2);
+                        } else {
+                            addSeg(c1, firstL);
+                            if (firstR !== -1 && firstR !== c1) addSeg(firstR, c2);
+                        }
+                    }
+                }
+                if (typeof keepPerimFn === 'function') {
+                    for (var pk = minIdx; pk < maxIdx; pk++) {
+                        if (keepPerimFn(pk)) addSeg(pk, pk + 1);
+                    }
+                }
+                segs.sort(function (u, v) { return u.i1 - v.i1 || u.i2 - v.i2; });
+                return segs;
+            }
+
             // 1. Main Beams along X-direction (on each Z gridline)
-            //    On Tie Beam levels: ONLY building periphery lines (iz === izMin || iz === izMax), column-to-column!
+            //    On Tie Beam levels: ONLY building periphery lines (iz === izMin || iz === izMax).
+            //    On ALL levels (Plinth, Tie, Floor, Roof): stops at first crossing main beam when interior columns are deleted.
             if (opt.genMainBeams) {
                 for (var iz = izMin; iz <= izMax; iz++) {
                     if (isTieLv && iz !== izMin && iz !== izMax) continue;
                     var z = grid.zCoords[iz];
                     var zLabel = grid.zLabels[iz];
                     var bpMainX = resolveBeamProps(project, lv, false, 'X', zLabel);
-                    if (isTieLv || isPlinthLv) {
-                        var tieXs = [];
-                        for (var tix = ixMin; tix <= ixMax; tix++) {
-                            if (hasMainColAtLv(grid.xLabels[tix], zLabel, grid.xCoords[tix], z)) tieXs.push({ x: grid.xCoords[tix], lbl: grid.xLabels[tix] });
-                        }
-                        for (var ti = 0; ti < tieXs.length - 1; ti++) {
-                            var tx1 = tieXs[ti], tx2 = tieXs[ti + 1];
-                            if (isBeamExcluded(excludedBeams, lv.name, zLabel, tx1.lbl, tx2.lbl)) continue;
-                            var cStX = [tx1.x, tx2.x];
-                            plan.zLineSplits[iz].forEach(function (sv) {
-                                if (sv > tx1.x + 1e-6 && sv < tx2.x - 1e-6) cStX.push(sv);
-                            });
-                            cStX = uniqueSorted(cStX, dec);
-                            for (var tsx = 0; tsx < cStX.length - 1; tsx++) {
-                                var ta = nodeRegistry.getOrCreate(cStX[tsx], lv.elevation, z, { kind: (tsx === 0 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
-                                var tb = nodeRegistry.getOrCreate(cStX[tsx + 1], lv.elevation, z, { kind: (tsx + 1 === cStX.length - 1 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
-                                addMember(ta, tb, {
-                                    kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'X',
-                                    gridInfo: zLabel + ':' + tx1.lbl + '-' + tx2.lbl,
-                                    widthMm: bpMainX.widthMm, depthMm: bpMainX.depthMm, beta: 0,
-                                    source: (isTieLv ? 'Periphery Tie Beam X on ' : 'Plinth Beam X on ') + zLabel + ' (' + lv.name + ')'
-                                });
-                            }
-                        }
-                        continue;
-                    }
-                    for (var ix = ixMin; ix < ixMax; ix++) {
-                        var x1 = grid.xCoords[ix];
-                        var x2 = grid.xCoords[ix + 1];
-                        if (isMainBeamInsideOpening(lv, 'X', z, x1, x2)) continue;
-                        if (isBeamExcluded(excludedBeams, lv.name, zLabel, grid.xLabels[ix], grid.xLabels[ix + 1])) continue;
+                    var xSpans = computeMainBeamSpans(
+                        ixMin, ixMax,
+                        function (k) { return colGrid[k][iz]; },
+                        function (k) { return hasCrossZMainBeam(k, iz); },
+                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'X', z, grid.xCoords[k], grid.xCoords[k + 1]); }
+                    );
+                    for (var xsi = 0; xsi < xSpans.length; xsi++) {
+                        var spX = xSpans[xsi];
+                        var x1 = grid.xCoords[spX.i1];
+                        var x2 = grid.xCoords[spX.i2];
+                        var xLbl1 = grid.xLabels[spX.i1];
+                        var xLbl2 = grid.xLabels[spX.i2];
+                        if (!isTieLv && !isPlinthLv && isMainBeamInsideOpening(lv, 'X', z, x1, x2)) continue;
+                        if (isBeamExcluded(excludedBeams, lv.name, zLabel, xLbl1, xLbl2)) continue;
 
                         var stationsX = [x1, x2];
                         plan.zLineSplits[iz].forEach(function (sv) {
@@ -1172,54 +1374,38 @@
                                 levelId: lv.id,
                                 levelName: lv.name,
                                 direction: 'X',
-                                gridInfo: zLabel + ':' + grid.xLabels[ix] + '-' + grid.xLabels[ix + 1],
+                                gridInfo: zLabel + ':' + xLbl1 + '-' + xLbl2,
                                 widthMm: bpMainX.widthMm,
                                 depthMm: bpMainX.depthMm,
                                 beta: 0,
-                                source: 'Main Beam X on ' + zLabel + ' (' + lv.name + ')'
+                                source: (isTieLv ? 'Periphery Tie Beam X on ' : (isPlinthLv ? 'Plinth Beam X on ' : 'Main Beam X on ')) + zLabel + ' (' + lv.name + ')'
                             });
                         }
                     }
                 }
 
                 // 2. Main Beams along Z-direction (on each X gridline)
-                //    On Tie Beam levels: ONLY building periphery lines (ix === ixMin || ix === ixMax), column-to-column!
+                //    On Tie Beam levels: ONLY building periphery lines (ix === ixMin || ix === ixMax).
+                //    On ALL levels (Plinth, Tie, Floor, Roof): stops at first crossing main beam when interior columns are deleted.
                 for (var ix2 = ixMin; ix2 <= ixMax; ix2++) {
                     if (isTieLv && ix2 !== ixMin && ix2 !== ixMax) continue;
                     var x = grid.xCoords[ix2];
                     var xLabel = grid.xLabels[ix2];
                     var bpMainZ = resolveBeamProps(project, lv, false, 'Z', xLabel);
-                    if (isTieLv || isPlinthLv) {
-                        var tieZs = [];
-                        for (var tiz = izMin; tiz <= izMax; tiz++) {
-                            if (hasMainColAtLv(xLabel, grid.zLabels[tiz], x, grid.zCoords[tiz])) tieZs.push({ z: grid.zCoords[tiz], lbl: grid.zLabels[tiz] });
-                        }
-                        for (var tj = 0; tj < tieZs.length - 1; tj++) {
-                            var tz1 = tieZs[tj], tz2 = tieZs[tj + 1];
-                            if (isBeamExcluded(excludedBeams, lv.name, xLabel, tz1.lbl, tz2.lbl)) continue;
-                            var cStZ = [tz1.z, tz2.z];
-                            plan.xLineSplits[ix2].forEach(function (sv) {
-                                if (sv > tz1.z + 1e-6 && sv < tz2.z - 1e-6) cStZ.push(sv);
-                            });
-                            cStZ = uniqueSorted(cStZ, dec);
-                            for (var tsz = 0; tsz < cStZ.length - 1; tsz++) {
-                                var taz = nodeRegistry.getOrCreate(x, lv.elevation, cStZ[tsz], { kind: (tsz === 0 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
-                                var tbz = nodeRegistry.getOrCreate(x, lv.elevation, cStZ[tsz + 1], { kind: (tsz + 1 === cStZ.length - 1 ? 'primary' : 'secondary'), levelId: lv.id, levelName: lv.name });
-                                addMember(taz, tbz, {
-                                    kind: 'main_beam', levelId: lv.id, levelName: lv.name, direction: 'Z',
-                                    gridInfo: xLabel + ':' + tz1.lbl + '-' + tz2.lbl,
-                                    widthMm: bpMainZ.widthMm, depthMm: bpMainZ.depthMm, beta: 0,
-                                    source: (isTieLv ? 'Periphery Tie Beam Z on ' : 'Plinth Beam Z on ') + xLabel + ' (' + lv.name + ')'
-                                });
-                            }
-                        }
-                        continue;
-                    }
-                    for (var iz2 = izMin; iz2 < izMax; iz2++) {
-                        var z1 = grid.zCoords[iz2];
-                        var z2 = grid.zCoords[iz2 + 1];
-                        if (isMainBeamInsideOpening(lv, 'Z', x, z1, z2)) continue;
-                        if (isBeamExcluded(excludedBeams, lv.name, xLabel, grid.zLabels[iz2], grid.zLabels[iz2 + 1])) continue;
+                    var zSpans = computeMainBeamSpans(
+                        izMin, izMax,
+                        function (k) { return colGrid[ix2][k]; },
+                        function (k) { return hasCrossXMainBeam(ix2, k); },
+                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'Z', x, grid.zCoords[k], grid.zCoords[k + 1]); }
+                    );
+                    for (var zsi = 0; zsi < zSpans.length; zsi++) {
+                        var spZ = zSpans[zsi];
+                        var z1 = grid.zCoords[spZ.i1];
+                        var z2 = grid.zCoords[spZ.i2];
+                        var zLbl1 = grid.zLabels[spZ.i1];
+                        var zLbl2 = grid.zLabels[spZ.i2];
+                        if (!isTieLv && !isPlinthLv && isMainBeamInsideOpening(lv, 'Z', x, z1, z2)) continue;
+                        if (isBeamExcluded(excludedBeams, lv.name, xLabel, zLbl1, zLbl2)) continue;
 
                         var stationsZ = [z1, z2];
                         plan.xLineSplits[ix2].forEach(function (sv) {
@@ -1241,11 +1427,11 @@
                                 levelId: lv.id,
                                 levelName: lv.name,
                                 direction: 'Z',
-                                gridInfo: xLabel + ':' + grid.zLabels[iz2] + '-' + grid.zLabels[iz2 + 1],
+                                gridInfo: xLabel + ':' + zLbl1 + '-' + zLbl2,
                                 widthMm: bpMainZ.widthMm,
                                 depthMm: bpMainZ.depthMm,
                                 beta: 0,
-                                source: 'Main Beam Z on ' + xLabel + ' (' + lv.name + ')'
+                                source: (isTieLv ? 'Periphery Tie Beam Z on ' : (isPlinthLv ? 'Plinth Beam Z on ' : 'Main Beam Z on ')) + xLabel + ' (' + lv.name + ')'
                             });
                         }
                     }
@@ -1481,6 +1667,40 @@
             }
         }
 
+        // 4a-0b. Merged Columns (created by merging collinear touching vertical columns without intermediate beams)
+        var mergedCols = opt.mergedColumnItems || [];
+        if (mergedCols.length > 0) {
+            var mcMToU = (grid.unit === 'MILLIMETER') ? 1000.0 : 1.0;
+            for (var mci = 0; mci < mergedCols.length; mci++) {
+                var mc = mergedCols[mci];
+                if (!mc || !mc.n1M || !mc.n2M) continue;
+                var cx1 = Number(mc.n1M.x) * mcMToU, cy1 = Number(mc.n1M.y) * mcMToU, cz1 = Number(mc.n1M.z) * mcMToU;
+                var cx2 = Number(mc.n2M.x) * mcMToU, cy2 = Number(mc.n2M.y) * mcMToU, cz2 = Number(mc.n2M.z) * mcMToU;
+                if (![cx1, cy1, cz1, cx2, cy2, cz2].every(isFinite)) continue;
+                var botY = Math.min(cy1, cy2), topY = Math.max(cy1, cy2);
+                var mcBot = nodeRegistry.getOrCreate(cx1, botY, cz1, { kind: 'primary', levelId: mc.levelId || '', levelName: mc.levelName || '' });
+                var mcTop = nodeRegistry.getOrCreate(cx2, topY, cz2, { kind: 'primary', levelId: mc.levelId || '', levelName: mc.levelName || '' });
+                if (mcBot.id === mcTop.id) continue;
+                addMember(mcBot, mcTop, {
+                    kind: 'column',
+                    levelId: mc.levelId || '',
+                    levelName: mc.levelName || '',
+                    direction: 'Y',
+                    gridInfo: mc.gridInfo || 'Merged Column',
+                    shape: mc.shape || 'rectangular',
+                    diaMm: Number(mc.diaMm) || 0,
+                    dimXMm: Number(mc.dimXMm) || 0,
+                    dimZMm: Number(mc.dimZMm) || 0,
+                    widthMm: Number(mc.dimZMm) || 0,
+                    depthMm: Number(mc.dimXMm) || 0,
+                    beta: Number(mc.beta) || 0,
+                    source: 'Merged Column: ' + (mc.gridInfo || 'Continuous'),
+                    fromMerge: true,
+                    preferredId: (mc.preferredId && isFinite(Number(mc.preferredId)) && Number(mc.preferredId) > 0) ? Number(mc.preferredId) : null
+                });
+            }
+        }
+
         // 4a. Custom 2-node beams added directly in 3D Model Preview (unit-independent coordinates in meters)
         var customBeams = opt.customNodeBeams || [];
         if (customBeams.length > 0) {
@@ -1522,7 +1742,8 @@
                     direction: cbDir,
                     gridInfo: cbLabel,
                     beta: Number(cb.beta) || 0,
-                    source: 'Custom 2-Node ' + (cbKind === 'column' ? 'Column' : 'Beam') + ': ' + cbLabel
+                    source: 'Custom 2-Node ' + (cbKind === 'column' ? 'Column' : 'Beam') + ': ' + cbLabel,
+                    preferredId: (cb.preferredId && isFinite(Number(cb.preferredId)) && Number(cb.preferredId) > 0) ? Number(cb.preferredId) : null
                 };
                 if (cbKind === 'column') {
                     cbData.shape = (cb.shape === 'circular') ? 'circular' : 'rectangular';

@@ -464,6 +464,33 @@
         }
     }
 
+    function findNearestScreenNode(event, maxPx) {
+        if (!ThreePreview.renderer || !ThreePreview.camera || !ThreePreview.pickables) return null;
+        var rect = ThreePreview.renderer.domElement.getBoundingClientRect();
+        var mx = event.clientX - rect.left;
+        var my = event.clientY - rect.top;
+        var best = null, bestD = (maxPx || 14);
+        var v = new THREE.Vector3();
+        for (var i = 0; i < ThreePreview.pickables.length; i++) {
+            var obj = ThreePreview.pickables[i];
+            if (!obj.visible || !obj.parent || !obj.parent.visible) continue;
+            var ent = obj.userData && obj.userData.entity;
+            if (!ent || ent.type !== 'Node') continue;
+            v.copy(obj.position);
+            if (!isPointInClip(v, 0.05)) continue;
+            v.project(ThreePreview.camera);
+            if (v.z < -1 || v.z > 1) continue;
+            var sx = (v.x * 0.5 + 0.5) * rect.width;
+            var sy = (-v.y * 0.5 + 0.5) * rect.height;
+            var d = Math.hypot(sx - mx, sy - my);
+            if (d <= bestD) {
+                bestD = d;
+                best = { object: obj, point: obj.position.clone(), distance: d };
+            }
+        }
+        return best;
+    }
+
     function raycastPick(event, filterType) {
         if (!ThreePreview.renderer || !ThreePreview.camera || ThreePreview.pickables.length === 0) return null;
         var rect = ThreePreview.renderer.domElement.getBoundingClientRect();
@@ -475,17 +502,23 @@
         raycaster.params.Line = { threshold: 0.45 };
         raycaster.setFromCamera(mouse, ThreePreview.camera);
         var hits = raycaster.intersectObjects(ThreePreview.pickables, false);
-        return hits.find(function (h) {
+        var found = hits.find(function (h) {
             if (!h.object.visible || !h.object.parent.visible) return false;
             var ent = h.object.userData && h.object.userData.entity;
             if (!ent) return false;
             if (!isPointInClip(h.point, 0.05)) return false;
+            if (filterType === 'Beam') return ent.type === 'Member' && ent.kind !== 'column';
             if (filterType === true || filterType === 'Member') return ent.type === 'Member';
             if (filterType === 'MemberOrPlate') return ent.type === 'Member' || ent.type === 'Plate';
             if (filterType === 'Plate') return ent.type === 'Plate';
             if (filterType === 'Node') return ent.type === 'Node';
             return true;
         }) || null;
+        // Screen-space tolerance fallback for compact node spheres (keeps dots visually small yet effortless to click)
+        if (!found && filterType === 'Node') {
+            found = findNearestScreenNode(event, 15);
+        }
+        return found;
     }
 
     // Compute orthogonal snap point on a target beam from Node 1 (in XZ plane, clamped to segment)
@@ -536,18 +569,21 @@
         if (!ThreePreview.groups.beam_pick) return;
         disposeGroup(ThreePreview.groups.beam_pick);
         if (!snap || !ThreePreview.lastModel || !ThreePreview.lastModel.project) return;
+        ThreePreview.groups.beam_pick.visible = true;
         var toM = (ThreePreview.lastModel.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
         var p1 = new THREE.Vector3(snap.node1.x * toM, snap.node1.y * toM, snap.node1.z * toM);
         var p2 = new THREE.Vector3(snap.snapM.x, snap.snapM.y, snap.snapM.z);
         var lineGeom = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-        var lineMat = new THREE.LineDashedMaterial({ color: 0x027502, dashSize: 0.35, gapSize: 0.18, linewidth: 2 });
+        var lineMat = new THREE.LineDashedMaterial({ color: 0x027502, dashSize: 0.35, gapSize: 0.18, linewidth: 2, depthTest: false, transparent: true });
         var ln = new THREE.Line(lineGeom, lineMat);
         ln.computeLineDistances();
+        ln.renderOrder = 50;
         ThreePreview.groups.beam_pick.add(ln);
-        var dotGeom = new THREE.SphereGeometry(0.18, 12, 12);
-        var dotMat = new THREE.MeshBasicMaterial({ color: 0x027502 });
+        var dotGeom = new THREE.SphereGeometry(0.11, 12, 12);
+        var dotMat = new THREE.MeshBasicMaterial({ color: 0x027502, depthTest: false, transparent: true });
         var dot = new THREE.Mesh(dotGeom, dotMat);
         dot.position.copy(p2);
+        dot.renderOrder = 51;
         ThreePreview.groups.beam_pick.add(dot);
     }
 
@@ -556,21 +592,22 @@
         var isDelete = (mode === 'delete');
         var isDeleteSlab = (mode === 'delete_slab');
         var isPickNodes = (mode === 'pick_nodes');
-        var isPickBeam = (mode === 'pick_beam');
+        var isPickBeam = (mode === 'pick_beam' || mode === 'ortho_beam');
+        var isOrthoBeam = (mode === 'ortho_beam');
         var isMeasure = (mode === 'measure');
         var isSelNode = (mode === 'select_node');
         var isInspect = (mode === 'inspect');
         var isMulti = (mode === 'multi');
         var hasOneBeamNode = isPickBeam && ThreePreview.beamNodes && ThreePreview.beamNodes.length === 1;
-        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isMeasure || isSelNode) ? 'Node' : (isPickBeam ? (hasOneBeamNode ? false : 'Node') : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member'))));
+        var filter = isDeleteSlab ? 'Plate' : ((isPickNodes || isMeasure || isSelNode) ? 'Node' : (isPickBeam ? (hasOneBeamNode ? (isOrthoBeam ? 'Beam' : false) : 'Node') : (isInspect ? false : (isMulti ? 'MemberOrPlate' : 'Member'))));
         var hit = raycastPick(event, filter);
-        // When picking the 2nd point on a beam, prefer exact Node if right under cursor, else snap orthogonally to Beam
-        if (hasOneBeamNode && hit && hit.object && hit.object.userData && hit.object.userData.entity) {
+        // When picking the 2nd point on a beam, prefer exact Node if right under cursor (in pick_beam), else snap orthogonally to Beam
+        if (hasOneBeamNode && !isOrthoBeam && hit && hit.object && hit.object.userData && hit.object.userData.entity) {
             var hEnt = hit.object.userData.entity;
             if (hEnt.type === 'Plate' || (hEnt.type === 'Member' && hEnt.kind === 'column')) {
                 var nodeHitOnly = raycastPick(event, 'Node');
-                var beamHitOnly = raycastPick(event, 'Member');
-                hit = nodeHitOnly || (beamHitOnly && beamHitOnly.object.userData.entity.kind !== 'column' ? beamHitOnly : null);
+                var beamHitOnly = raycastPick(event, 'Beam');
+                hit = nodeHitOnly || beamHitOnly;
             }
         }
         var hitObj = hit ? hit.object : null;
@@ -645,13 +682,14 @@
                 var measured = ThreePreview.measureNodeIds && ThreePreview.measureNodeIds[ent.id];
                 var nSelected = ThreePreview.selectedNodeIds && ThreePreview.selectedNodeIds[ent.id];
                 var isSelNodeMode = (ThreePreview.state.interactionMode === 'select_node');
-                var isNodeMode = isSelNodeMode || (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
-                var scale = isNodeMode ? ((picked || bPicked || measured || nSelected) ? 3.2 : 2.4) : ((measured || bPicked || nSelected) ? 2.4 : 1.0);
+                var isNodeMode = isSelNodeMode || (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'ortho_beam' || ThreePreview.state.interactionMode === 'measure');
+                var anyNodeHi = Boolean(picked || bPicked || measured || nSelected);
+                var scale = isNodeMode ? (anyNodeHi ? 1.6 : 1.2) : (anyNodeHi ? 1.55 : 1.0);
                 obj.scale.set(scale, scale, scale);
                 if (obj.material) {
-                    obj.material.depthTest = !isNodeMode;
+                    obj.material.depthTest = !(isNodeMode || anyNodeHi);
                 }
-                obj.renderOrder = isNodeMode ? 12 : 0;
+                obj.renderOrder = anyNodeHi ? 20 : (isNodeMode ? 12 : 0);
             }
         });
         ThreePreview.render();
@@ -982,7 +1020,8 @@
         var isDeleteMode = (mode === 'delete');
         var isDeleteSlabMode = (mode === 'delete_slab');
         var isPickNodesMode = (mode === 'pick_nodes');
-        var isPickBeamMode = (mode === 'pick_beam');
+        var isPickBeamMode = (mode === 'pick_beam' || mode === 'ortho_beam');
+        var isOrthoBeamOnly = (mode === 'ortho_beam');
         var isMeasureMode = (mode === 'measure');
         var isSelNodeMode = (mode === 'select_node');
         var isMultiMode = (mode === 'multi') || Boolean(event && (event.ctrlKey || event.metaKey || event.shiftKey) && !isDeleteSlabMode && !isPickNodesMode && !isPickBeamMode && !isMeasureMode && !isSelNodeMode);
@@ -1021,6 +1060,26 @@
 
         if (isPickBeamMode) {
             clearHoverHighlight();
+            // In Ortho Beam mode after Node 1 is picked, prioritize snapping directly onto a target beam (ignores columns & slabs)!
+            if (isOrthoBeamOnly && ThreePreview.beamNodes && ThreePreview.beamNodes.length === 1 && ThreePreview.onPickBeamOrthoCallback) {
+                var obHit = raycastPick(event, 'Beam');
+                var obEnt = obHit && obHit.object && obHit.object.userData && obHit.object.userData.entity;
+                if (obEnt) {
+                    var oSnap = computeOrthoBeamSnap(ThreePreview.beamNodes[0], obEnt);
+                    if (oSnap) {
+                        if (oSnap.endSnapNode) {
+                            toggleBeamNode({
+                                type: 'Node',
+                                id: oSnap.endSnapNode.id,
+                                coords: oSnap.endSnapNode.x + ', ' + oSnap.endSnapNode.y + ', ' + oSnap.endSnapNode.z
+                            });
+                        } else {
+                            ThreePreview.onPickBeamOrthoCallback(ThreePreview.beamNodes[0], oSnap);
+                        }
+                        return;
+                    }
+                }
+            }
             var bHit = raycastPick(event, 'Node');
             if (bHit && bHit.object.userData && bHit.object.userData.entity) {
                 toggleBeamNode(bHit.object.userData.entity);
@@ -1028,9 +1087,9 @@
             }
             // If Node 1 is already picked, allow clicking anywhere on a beam to snap orthogonally!
             if (ThreePreview.beamNodes && ThreePreview.beamNodes.length === 1 && ThreePreview.onPickBeamOrthoCallback) {
-                var bmHit = raycastPick(event, 'Member');
+                var bmHit = raycastPick(event, 'Beam');
                 var bmEnt = bmHit && bmHit.object && bmHit.object.userData && bmHit.object.userData.entity;
-                if (bmEnt && bmEnt.kind !== 'column') {
+                if (bmEnt) {
                     var snap = computeOrthoBeamSnap(ThreePreview.beamNodes[0], bmEnt);
                     if (snap) {
                         if (snap.endSnapNode) {
@@ -1564,9 +1623,9 @@
             ThreePreview.pickables.push(sMesh);
         });
 
-        // 6. Clickable Node spheres (subtle dots)
-        var nodeR = Math.max(0.11, span * 0.0045);
-        var nodeGeom = new THREE.SphereGeometry(nodeR, 8, 8);
+        // 6. Clickable Node spheres (compact dots so they never overlap adjacent members)
+        var nodeR = Math.max(0.05, Math.min(0.095, span * 0.0024));
+        var nodeGeom = new THREE.SphereGeometry(nodeR, 10, 10);
         var nodeMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
         model.nodes.forEach(function (n) {
             if (n.kind === 'mesh') return; // skip dense slab interior dots for crispness
@@ -1589,9 +1648,9 @@
             } else if (ThreePreview.pickedNodeIds && ThreePreview.pickedNodeIds[n.id]) {
                 dot.material.color.setHex(COLORS.highlight);
             }
-            if (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'measure') {
+            if (ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'measure' || ThreePreview.state.interactionMode === 'select_node' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'ortho_beam') {
                 var isHi = (ThreePreview.pickedNodeIds && ThreePreview.pickedNodeIds[n.id]) || (ThreePreview.measureNodeIds && ThreePreview.measureNodeIds[n.id]);
-                var sc = isHi ? 2.7 : 2.1;
+                var sc = isHi ? 1.55 : 1.2;
                 dot.scale.set(sc, sc, sc);
             }
             ThreePreview.groups.nodes.add(dot);
@@ -1863,12 +1922,12 @@
     };
 
     ThreePreview.setInteractionMode = function (mode) {
-        var allowed = ['inspect', 'multi', 'select_node', 'delete', 'delete_slab', 'pick_nodes', 'pick_beam', 'measure'];
+        var allowed = ['inspect', 'multi', 'select_node', 'delete', 'delete_slab', 'pick_nodes', 'pick_beam', 'ortho_beam', 'measure'];
         ThreePreview.state.interactionMode = allowed.indexOf(mode) !== -1 ? mode : 'inspect';
         clearHoverHighlight();
         if (ThreePreview.container) {
             ThreePreview.container.classList.toggle('delete-mode', ThreePreview.state.interactionMode === 'delete' || ThreePreview.state.interactionMode === 'delete_slab');
-            ThreePreview.container.classList.toggle('multi-mode', ThreePreview.state.interactionMode === 'multi' || ThreePreview.state.interactionMode === 'select_node' || ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'measure');
+            ThreePreview.container.classList.toggle('multi-mode', ThreePreview.state.interactionMode === 'multi' || ThreePreview.state.interactionMode === 'select_node' || ThreePreview.state.interactionMode === 'pick_nodes' || ThreePreview.state.interactionMode === 'pick_beam' || ThreePreview.state.interactionMode === 'ortho_beam' || ThreePreview.state.interactionMode === 'measure');
         }
         refreshAllSelectionColors();
     };
@@ -2035,6 +2094,76 @@
             ThreePreview.orbit.radius = r * 1.05;
         }
         updateCamera();
+    };
+
+    ThreePreview.findAndFocusEntity = function (kind, rawId) {
+        var id = parseInt(rawId, 10);
+        if (!isFinite(id) || id <= 0) return { ok: false, message: 'Enter a valid numeric ID.' };
+        if (!ThreePreview.pickables || !ThreePreview.lastModel || !ThreePreview.lastModel.result) {
+            return { ok: false, message: 'Generate the 3D model first.' };
+        }
+        var targetType = (kind === 'node') ? 'Node' : ((kind === 'slab' || kind === 'plate') ? 'Plate' : 'Member');
+        var found = null;
+        for (var i = 0; i < ThreePreview.pickables.length; i++) {
+            var obj = ThreePreview.pickables[i];
+            var ent = obj && obj.userData && obj.userData.entity;
+            if (!ent) continue;
+            if (Number(ent.id) !== id) continue;
+            if (targetType === 'Node' && (ent.type === 'Node' || ent.type === 'Support Node')) { found = obj; break; }
+            if (targetType === 'Plate' && ent.type === 'Plate') { found = obj; break; }
+            if (targetType === 'Member' && ent.type === 'Member') {
+                if (kind === 'column' && ent.kind !== 'column') continue;
+                if (kind === 'beam' && ent.kind === 'column') continue;
+                found = obj; break;
+            }
+        }
+        if (!found) {
+            return { ok: false, message: kind.toUpperCase() + ' #' + id + ' not found in current 3D model.' };
+        }
+        var e = found.userData.entity;
+        // Center camera target smoothly onto found object
+        var box = new THREE.Box3().setFromObject(found);
+        var center = new THREE.Vector3();
+        box.getCenter(center);
+        ThreePreview.orbit.target = { x: center.x, y: center.y, z: center.z };
+        if (ThreePreview.bounds && ThreePreview.bounds.span) {
+            ThreePreview.orbit.radius = Math.min(ThreePreview.orbit.radius, Math.max(8, ThreePreview.bounds.span * 0.65));
+        }
+        updateCamera();
+
+        // Clear prior selection and highlight the found item in bright green (#027502)
+        ThreePreview.selectedKeys = {};
+        ThreePreview.selectedMap = {};
+        ThreePreview.selectedNodeIds = {};
+        ThreePreview.selectedHighlight = null;
+
+        if (e.type === 'Node' || e.type === 'Support Node') {
+            ThreePreview.selectedNodeIds[e.id] = true;
+            if (ThreePreview.groups && ThreePreview.groups.nodes) ThreePreview.groups.nodes.visible = true;
+        } else if (e.geomKey && (e.type === 'Member' || e.type === 'Plate')) {
+            ThreePreview.selectedKeys[e.geomKey] = true;
+            ThreePreview.selectedMap[e.geomKey] = e;
+            // Ensure the target member/plate layer is visible so the highlight actually shows
+            if (e.type === 'Plate' && ThreePreview.state.visibility) ThreePreview.state.visibility.slabs = true;
+            if (e.type === 'Member' && ThreePreview.state.visibility) {
+                if (e.kind === 'column') ThreePreview.state.visibility.columns = true;
+                else if (e.kind === 'secondary_beam') ThreePreview.state.visibility.sec_beams = true;
+                else if (e.kind === 'additional_beam') ThreePreview.state.visibility.add_beams = true;
+                else ThreePreview.state.visibility.main_beams = true;
+            }
+        }
+        ThreePreview.selectedHighlight = { obj: found };
+        if (found.material && found.material.color) {
+            found.material.color.setHex(COLORS.highlight);
+        }
+        if (e.type === 'Plate' && found.material) {
+            found.material.opacity = 0.78;
+        }
+        ThreePreview.applyVisibility();
+        refreshAllSelectionColors();
+        notifyMultiSelect();
+        if (ThreePreview.onSelectCallback) ThreePreview.onSelectCallback(e);
+        return { ok: true, entity: e };
     };
 
     ThreePreview.captureSnapshot = function () {

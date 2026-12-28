@@ -100,6 +100,7 @@
                 supportType: 'FIXED', // Default: FIXED supports
                 supportReleases: [],
                 beamArrangement: 'sec_along_x', // Default: Main + Secondary Beams Along X
+                autoSecTieBreaker: 'X', // Tie-breaker when lx === ly under sec_auto_is456 ('X' | 'Z')
                 beamArrangementNote: '',
                 secondaryCountPerBay: 1,
                 splitMainAtSecondary: true,
@@ -120,6 +121,8 @@
                 customPlates: [],
                 customNodeBeams: [],
                 mergedBeamItems: [],
+            mergedColumnItems: [],
+            memberIdOverrides: [],
                 memberBetaOverrides: [],
                 memberSizeOverrides: [],
                 memberKindOverrides: [],
@@ -425,6 +428,7 @@
         merged.options = Object.assign({}, base.options, raw.options || {});
         if (!merged.options.supportType) merged.options.supportType = 'FIXED';
         if (!merged.options.beamArrangement) merged.options.beamArrangement = 'sec_along_x';
+        if (merged.options.autoSecTieBreaker !== 'X' && merged.options.autoSecTieBreaker !== 'Z') merged.options.autoSecTieBreaker = 'X';
         // Upgrade legacy snapshots that defaulted startPlateId=1 without plateNumberingMode
         if (!raw.options || !raw.options.plateNumberingMode) {
             merged.options.plateNumberingMode = 'auto_after_member';
@@ -443,6 +447,12 @@
         }
         if (!Array.isArray(merged.options.mergedBeamItems)) {
             merged.options.mergedBeamItems = [];
+        }
+        if (!Array.isArray(merged.options.mergedColumnItems)) {
+            merged.options.mergedColumnItems = [];
+        }
+        if (!Array.isArray(merged.options.memberIdOverrides)) {
+            merged.options.memberIdOverrides = [];
         }
         if (!merged.options.levelSecCountOverrides || typeof merged.options.levelSecCountOverrides !== 'object') {
             merged.options.levelSecCountOverrides = {};
