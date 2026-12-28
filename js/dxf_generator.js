@@ -160,13 +160,15 @@
             var dMm = Number(m.depthMm) || (m.kind === 'secondary_beam' ? 400 : 500);
             var bMark = (dMap && dMap.beamMarkByMemberId && dMap.beamMarkByMemberId[m.id]) || '';
             var bDetail = (bMark && dMap && dMap.beamDetailsByMark && dMap.beamDetailsByMark[bMark]) || null;
+            var offSM = m.offsetStartM || null;
+            var offEM = m.offsetEndM || null;
             var item = {
                 id: m.id,
                 kind: m.kind,
-                x1: a.x * toM * mToDraw,
-                z1: a.z * toM * mToDraw,
-                x2: b.x * toM * mToDraw,
-                z2: b.z * toM * mToDraw,
+                x1: (a.x * toM + (offSM ? offSM.x : 0)) * mToDraw,
+                z1: (a.z * toM + (offSM ? offSM.z : 0)) * mToDraw,
+                x2: (b.x * toM + (offEM ? offEM.x : 0)) * mToDraw,
+                z2: (b.z * toM + (offEM ? offEM.z : 0)) * mToDraw,
                 widthMm: wMm,
                 depthMm: dMm,
                 wDraw: wMm * mmToDraw,

@@ -370,23 +370,45 @@
         return 'floor';
     };
 
-    // Format standard floor label using its actual TOC elevation: e.g. "FLOOR @ +3.500 m" or "FLOOR @ +3500 mm"
-    Geometry.formatFloorTocLabel = function (elev, lengthUnit) {
+    // Format standard level description based on Category & Elevation:
+    // e.g. "Floor @ +5.100 m", "Plinth @ -0.500 m", "Tie @ +2.600 m", "Roof @ +22.300 m"
+    Geometry.formatLevelLabel = function (category, elev, lengthUnit) {
+        var catMap = {
+            founding: 'Founding',
+            plinth: 'Plinth',
+            tie_below: 'Tie',
+            tie_above: 'Tie',
+            floor: 'Floor',
+            roof: 'Roof',
+            additional: 'Level'
+        };
+        var prefix = catMap[String(category || 'floor').toLowerCase()] || 'Floor';
         if (elev === null || elev === undefined || elev === '' || !isFinite(Number(elev))) {
-            return 'FLOOR @ TOC';
+            return prefix + ' @ TOC';
         }
         var n = Number(elev);
         var isMM = (lengthUnit === 'MILLIMETER');
         var numTxt = isMM ? String(Math.round(n)) : n.toFixed(3);
         var sign = n > 0 ? '+' : '';
-        return 'FLOOR @ ' + sign + numTxt + ' ' + Geometry.unitShort(lengthUnit || 'METER');
+        return prefix + ' @ ' + sign + numTxt + ' ' + Geometry.unitShort(lengthUnit || 'METER');
     };
 
-    // True if a level name is blank or matches an auto-generated floor label ("Floor Beam", "Floor Beam 2", "FLOOR @ ...")
-    Geometry.isAutoFloorLabel = function (name) {
+    // Format standard floor label using its actual TOC elevation (kept for backward compatibility)
+    Geometry.formatFloorTocLabel = function (elev, lengthUnit) {
+        return Geometry.formatLevelLabel('floor', elev, lengthUnit);
+    };
+
+    // True if a level name is blank or matches any auto-generated category/elevation label
+    // (preserves custom user-entered names like "Mumty Roof", "Stair-1 Roof", "Mezzanine")
+    Geometry.isAutoLevelLabel = function (name) {
         var s = String(name || '').trim();
         if (!s) return true;
-        return /^FLOOR\s+BEAM(\s+\d+)?$/i.test(s) || /^FLOOR\s*@\s*(TOC|[+-]?\d+(\.\d+)?(\s*(m|mm))?)(\s+Copy)?$/i.test(s);
+        return /^(FOUNDING\s+LEVEL|PLINTH\s+BEAM|TIE\s+BEAM(\s+(BELOW|ABOVE|PLINTH))?|FLOOR\s+BEAM|ROOF\s+BEAM|ADDITIONAL\s+LEVEL)(\s+\d+)?(\s+Copy)?$/i.test(s) ||
+               /^(FOUNDING|PLINTH|TIE|FLOOR|ROOF|LEVEL)\s*@\s*(TOC|[+-]?\d+(\.\d+)?(\s*(m|mm))?)(\s+Copy)?$/i.test(s);
+    };
+
+    Geometry.isAutoFloorLabel = function (name) {
+        return Geometry.isAutoLevelLabel(name);
     };
 
     // Parse optional grid range string (e.g. "X1-X4", "Z1 to Z3", "2-5") into { minIdx, maxIdx } (0-indexed inclusive).

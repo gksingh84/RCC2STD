@@ -99,7 +99,7 @@
                 includeJobInfo: true,
                 supportType: 'FIXED', // Default: FIXED supports
                 supportReleases: [],
-                beamArrangement: 'sec_along_x', // Default: Main + Secondary Beams Along X
+                beamArrangement: 'sec_auto_is456', // Default: Auto (IS 456 lx / ly Criteria)
                 autoSecTieBreaker: 'X', // Tie-breaker when lx === ly under sec_auto_is456 ('X' | 'Z')
                 beamArrangementNote: '',
                 secondaryCountPerBay: 1,
@@ -124,6 +124,7 @@
             mergedColumnItems: [],
             memberIdOverrides: [],
                 memberBetaOverrides: [],
+            memberOffsets: [],
                 memberSizeOverrides: [],
                 memberKindOverrides: [],
                 plateThicknessOverrides: [],
@@ -209,8 +210,8 @@
         // Default M25 concrete reference values (IS 456)
         p.materials = InputManager.getMaterialPreset('M25', p.lengthUnit, p.forceUnit);
 
-        p.options.beamArrangement = 'sec_along_x';
-        p.options.beamArrangementNote = 'Default: Main + Secondary Beams Along X-Direction (1 secondary beam per bay).';
+        p.options.beamArrangement = 'sec_auto_is456';
+        p.options.beamArrangementNote = 'Default: Auto (IS 456 lx / ly Criteria — Normal if no LL, Heavy if LL > 5 kN/m²).';
         p.options.supportType = 'FIXED';
         p.unconfirmedNotes = [
             'Tie Beam Below Ground elevation is Not Specified — no beams will be generated there.',
@@ -427,7 +428,7 @@
         };
         merged.options = Object.assign({}, base.options, raw.options || {});
         if (!merged.options.supportType) merged.options.supportType = 'FIXED';
-        if (!merged.options.beamArrangement) merged.options.beamArrangement = 'sec_along_x';
+        if (!merged.options.beamArrangement) merged.options.beamArrangement = 'sec_auto_is456';
         if (merged.options.autoSecTieBreaker !== 'X' && merged.options.autoSecTieBreaker !== 'Z') merged.options.autoSecTieBreaker = 'X';
         // Upgrade legacy snapshots that defaulted startPlateId=1 without plateNumberingMode
         if (!raw.options || !raw.options.plateNumberingMode) {
@@ -471,6 +472,9 @@
         }
         if (!Array.isArray(merged.options.memberBetaOverrides)) {
             merged.options.memberBetaOverrides = [];
+        }
+        if (!Array.isArray(merged.options.memberOffsets)) {
+            merged.options.memberOffsets = [];
         }
         if (!Array.isArray(merged.options.memberSizeOverrides)) {
             merged.options.memberSizeOverrides = [];

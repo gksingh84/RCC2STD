@@ -195,6 +195,7 @@
 
     var _openToolsPopupAt = null;
     var _applyToolsPopupFilter = null;
+    var _openChangeBeamNodesModal = null;
     function switchTab(tabId) {
         if (tabId === 'levels' || tabId === 'properties' || tabId === 'options') {
             var targetSub = tabId;
@@ -427,7 +428,9 @@
         if ($('opt-auto-sec-tie')) $('opt-auto-sec-tie').value = (p.options.autoSecTieBreaker === 'Z') ? 'Z' : 'X';
         $('beam-arrangement-note').textContent = (p.options.beamArrangement === 'sec_auto_is456')
             ? 'IS 456 Annex D auto mode: Normal (<= 5 kN/m²) assumed if no Live Load entered; automatically revises to Heavy (> 5 kN/m²) once LL is entered in Tab 4.'
-            : (p.options.beamArrangementNote || '');
+            : ((p.options.beamArrangement === 'sec_along_x' || p.options.beamArrangement === 'sec_along_z' || p.options.beamArrangement === 'sec_larger_span_auto')
+                ? 'Fixed mode: places secondary beams in EVERY bay regardless of lx/ly size. Select "Auto (IS 456 lx / ly Criteria)" above to apply the spacing & count rules automatically.'
+                : (p.options.beamArrangementNote || ''));
         $('opt-sec-count').value = p.options.secondaryCountPerBay !== undefined ? p.options.secondaryCountPerBay : 1;
         $('opt-sec-count').disabled = (p.options.beamArrangement === 'sec_auto_is456');
         renderLevelSecCountTable();
@@ -528,7 +531,7 @@
                     onClick: function () {
                         var p = state.project;
                         p.column.orientation = '0';
-                        p.options.beamArrangement = 'sec_larger_span_auto';
+                        p.options.beamArrangement = 'sec_auto_is456';
                         p.options.secondaryCountPerBay = 1;
                         p.options.supportType = 'FIXED';
                         p.slabs.mode = 'plates';
@@ -1495,6 +1498,297 @@
         if (closeX) closeX.addEventListener('click', restoreW, { once: true });
     }
 
+    // Interactive SVG Picker for Zig-Zag / Arbitrary Floor & Roof Shapes (Polygon of Grid Points OR Toggle Bays)
+    function openLevelShapePickerModal(lv, onApply) {
+        if (!lv) return;
+        var grid = Geometry.buildGrid(state.project);
+        var uShort = Geometry.unitShort(state.project.lengthUnit);
+        var xList = grid.xCoords.map(function (c, i) { return { coord: c, label: grid.xLabels[i], idx: i }; });
+        var zList = grid.zCoords.map(function (c, i) { return { coord: c, label: grid.zLabels[i], idx: i }; });
+        if (xList.length < 2 || zList.length < 2 || !Array.isArray(grid.bays) || grid.bays.length === 0) {
+            showToast('Define at least 2 X and 2 Z gridlines first.', 'warning');
+            return;
+        }
+
+        var mode = (lv.shapeMode === 'bays') ? 'bays' : 'polygon';
+        var polyLabels = Array.isArray(lv.rangePolygon) ? lv.rangePolygon.slice() : [];
+        var selectedBayKeys = Object.create(null);
+        if (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays)) {
+            lv.rangeBays.forEach(function (tk) { selectedBayKeys[String(tk).trim()] = true; });
+        }
+
+        var minX = xList[0].coord, maxX = xList[xList.length - 1].coord;
+        var minZ = zList[0].coord, maxZ = zList[zList.length - 1].coord;
+        var spanX = Math.max(maxX - minX, 1e-3);
+        var spanZ = Math.max(maxZ - minZ, 1e-3);
+        var W = 680, H = 390, padL = 64, padR = 38, padT = 48, padB = 34;
+        var sc = Math.min((W - padL - padR) / spanX, (H - padT - padB) / spanZ);
+        var ox = padL + ((W - padL - padR) - spanX * sc) * 0.5;
+        var oy = padT + ((H - padT - padB) - spanZ * sc) * 0.5;
+        function px(x) { return ox + (x - minX) * sc; }
+        function py(z) { return oy + (z - minZ) * sc; }
+
+        var modalBox = $('app-modal-box');
+        var prevMaxW = modalBox ? modalBox.style.maxWidth : '';
+        if (modalBox) modalBox.style.maxWidth = '760px';
+        function restoreW() { if (modalBox) modalBox.style.maxWidth = prevMaxW; }
+
+        function resolvePolyPts() {
+            var pts = [];
+            polyLabels.forEach(function (lbl) {
+                var hits = Geometry.resolveGridLocations(lbl, grid);
+                if (hits && hits.length > 0) pts.push({ x: hits[0].x, z: hits[0].z, label: lbl });
+            });
+            return pts;
+        }
+
+        function computeIncludedBayMap() {
+            var inc = Object.create(null);
+            if (mode === 'polygon') {
+                var pts = resolvePolyPts();
+                if (pts.length >= 3 && MemberGenerator.pointInPolygonXZ) {
+                    var tol = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
+                    grid.bays.forEach(function (b) {
+                        var cx = (b.x1 + b.x2) * 0.5, cz = (b.z1 + b.z2) * 0.5;
+                        if (MemberGenerator.pointInPolygonXZ(cx, cz, pts, tol)) {
+                            inc[b.ix + ',' + b.iz] = true;
+                        }
+                    });
+                }
+            } else {
+                grid.bays.forEach(function (b) {
+                    var lk = grid.xLabels[b.ix] + '|' + grid.zLabels[b.iz];
+                    if (selectedBayKeys[lk] || selectedBayKeys[b.ix + ',' + b.iz]) {
+                        inc[b.ix + ',' + b.iz] = true;
+                    }
+                });
+            }
+            return inc;
+        }
+
+        function buildSvg() {
+            var inc = computeIncludedBayMap();
+            var pts = (mode === 'polygon') ? resolvePolyPts() : [];
+            var s = ['<svg id="lvshape-svg" width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;user-select:none;font-family:monospace;">'];
+
+            // Grid bays (green shaded when included; clickable in Toggle Bays mode)
+            grid.bays.forEach(function (b) {
+                var isInc = Boolean(inc[b.ix + ',' + b.iz]);
+                var bx = px(b.x1), by = py(b.z1), bw = px(b.x2) - bx, bh = py(b.z2) - by;
+                var lk = grid.xLabels[b.ix] + '|' + grid.zLabels[b.iz];
+                var fill = isInc ? 'rgba(16,185,129,0.28)' : 'rgba(255,255,255,0.65)';
+                var stroke = isInc ? '#059669' : '#cbd5e1';
+                var cursor = (mode === 'bays') ? 'cursor:pointer;' : '';
+                s.push('<rect class="lvshape-bay" data-bay-lbl="' + escHtml(lk) + '" data-bay-idx="' + b.ix + ',' + b.iz + '" x="' + bx + '" y="' + by + '" width="' + bw + '" height="' + bh + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (isInc ? '1.6' : '0.8') + '" style="' + cursor + '"><title>' + escHtml(grid.xLabels[b.ix] + '-' + grid.xLabels[b.ix + 1] + ' × ' + grid.zLabels[b.iz] + '-' + grid.zLabels[b.iz + 1]) + (isInc ? ' (INCLUDED)' : ' (excluded)') + '</title></rect>');
+                if (isInc) {
+                    s.push('<text x="' + (bx + bw * 0.5) + '" y="' + (by + bh * 0.5 + 3) + '" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#065f46" pointer-events="none">✓</text>');
+                }
+            });
+
+            // Grid lines + labels
+            xList.forEach(function (xo) {
+                var xPx = px(xo.coord);
+                s.push('<line x1="' + xPx + '" y1="' + py(minZ) + '" x2="' + xPx + '" y2="' + py(maxZ) + '" stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="4 3" pointer-events="none"/>');
+                s.push('<circle cx="' + xPx + '" cy="' + (oy - 22) + '" r="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.2"/>');
+                s.push('<text x="' + xPx + '" y="' + (oy - 18) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1e3a8a">' + escHtml(xo.label) + '</text>');
+            });
+            zList.forEach(function (zo) {
+                var yPx = py(zo.coord);
+                s.push('<line x1="' + px(minX) + '" y1="' + yPx + '" x2="' + px(maxX) + '" y2="' + yPx + '" stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="4 3" pointer-events="none"/>');
+                s.push('<circle cx="' + (ox - 28) + '" cy="' + yPx + '" r="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.2"/>');
+                s.push('<text x="' + (ox - 28) + '" y="' + (yPx + 4) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1e3a8a">' + escHtml(zo.label) + '</text>');
+            });
+
+            // Polygon outline in Polygon mode
+            if (mode === 'polygon' && pts.length >= 2) {
+                var pStr = pts.map(function (p) { return px(p.x).toFixed(1) + ',' + py(p.z).toFixed(1); }).join(' ');
+                if (pts.length >= 3) {
+                    s.push('<polygon points="' + pStr + '" fill="rgba(16,185,129,0.08)" stroke="#047857" stroke-width="2.6" pointer-events="none"/>');
+                } else {
+                    s.push('<polyline points="' + pStr + '" fill="none" stroke="#047857" stroke-width="2.4" stroke-dasharray="6 3" pointer-events="none"/>');
+                }
+            }
+
+            // Clickable grid intersection vertices (in Polygon mode)
+            if (mode === 'polygon') {
+                xList.forEach(function (xo) {
+                    zList.forEach(function (zo) {
+                        var key = xo.label + '-' + zo.label;
+                        var pIdx = polyLabels.indexOf(key);
+                        var isSel = (pIdx !== -1);
+                        var cx = px(xo.coord), cy = py(zo.coord);
+                        s.push('<circle class="lvshape-pt" data-lbl="' + escHtml(key) + '" cx="' + cx + '" cy="' + cy + '" r="' + (isSel ? 9 : 6) + '" fill="' + (isSel ? '#059669' : '#ffffff') + '" stroke="' + (isSel ? '#064e3b' : '#1d4ed8') + '" stroke-width="2" style="cursor:pointer;"><title>' + escHtml(key) + ' (' + Geometry.fmtNum(xo.coord, 2) + ', ' + Geometry.fmtNum(zo.coord, 2) + ' ' + uShort + ')</title></circle>');
+                        if (isSel) {
+                            s.push('<text x="' + cx + '" y="' + (cy + 3.5) + '" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#ffffff" pointer-events="none">' + (pIdx + 1) + '</text>');
+                        }
+                    });
+                });
+            }
+            s.push('</svg>');
+            return s.join('');
+        }
+
+        function summaryHtml() {
+            var inc = computeIncludedBayMap();
+            var incCnt = Object.keys(inc).length;
+            var totCnt = grid.bays.length;
+            if (mode === 'polygon') {
+                if (polyLabels.length === 0) {
+                    return '<span style="color:#64748b;">Click grid points in sequence around your zig-zag / L / T / U floor perimeter (e.g. <b>X1-Z1 → X4-Z1 → X4-Z2 → X6-Z2 → X6-Z4 → X1-Z4</b>).</span>';
+                }
+                return '<strong>Polygon (' + polyLabels.length + ' pts):</strong> <code>' + escHtml(polyLabels.join(' → ')) + '</code>' +
+                    (polyLabels.length >= 3
+                        ? (' — <span style="color:#065f46;font-weight:700;">' + incCnt + ' of ' + totCnt + ' bays included</span>')
+                        : ' — <span style="color:#b45309;">Click at least 3 grid points to close the shape.</span>');
+            }
+            return '<strong>Toggle Bays Mode:</strong> <span style="color:#065f46;font-weight:700;">' + incCnt + ' of ' + totCnt + ' bays included</span> — click any bay rectangle to turn it ON/OFF.';
+        }
+
+        function refresh() {
+            var mPoly = $('btn-lvs-mode-poly'), mBays = $('btn-lvs-mode-bays'), undoBtn = $('btn-lvs-undo');
+            if (mPoly) mPoly.classList.toggle('btn-primary', mode === 'polygon');
+            if (mBays) mBays.classList.toggle('btn-primary', mode === 'bays');
+            if (undoBtn) { undoBtn.style.display = (mode === 'polygon') ? '' : 'none'; undoBtn.disabled = (polyLabels.length === 0); }
+            var svgWrap = $('lvshape-svg-wrap');
+            if (svgWrap) {
+                svgWrap.innerHTML = buildSvg();
+                if (mode === 'polygon') {
+                    svgWrap.querySelectorAll('.lvshape-pt').forEach(function (dot) {
+                        dot.onclick = function () {
+                            var lbl = dot.getAttribute('data-lbl');
+                            var idx = polyLabels.indexOf(lbl);
+                            if (idx !== -1) polyLabels.splice(idx, 1);
+                            else polyLabels.push(lbl);
+                            refresh();
+                        };
+                    });
+                } else {
+                    svgWrap.querySelectorAll('.lvshape-bay').forEach(function (rect) {
+                        rect.onclick = function () {
+                            var lk = rect.getAttribute('data-bay-lbl');
+                            var ik = rect.getAttribute('data-bay-idx');
+                            if (selectedBayKeys[lk] || selectedBayKeys[ik]) {
+                                delete selectedBayKeys[lk];
+                                delete selectedBayKeys[ik];
+                            } else {
+                                selectedBayKeys[lk] = true;
+                            }
+                            refresh();
+                        };
+                    });
+                }
+            }
+            var sumEl = $('lvshape-summary');
+            if (sumEl) sumEl.innerHTML = summaryHtml();
+        }
+
+        var body =
+            '<div style="font-size:12px;color:#334155;display:flex;flex-direction:column;gap:8px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+                    '<div class="btn-group">' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-mode-poly">Pick Grid Points (Polygon)</button>' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-mode-bays">Toggle Bays (Panels)</button>' +
+                    '</div>' +
+                    '<div class="btn-group">' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-undo">Undo Point</button>' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-all">Select All</button>' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-clear">Clear</button>' +
+                    '</div>' +
+                '</div>' +
+                '<div id="lvshape-svg-wrap"></div>' +
+                '<div id="lvshape-summary" style="padding:7px 10px;border:1px solid #e2e8f0;background:#fff;border-radius:6px;line-height:1.45;"></div>' +
+                '<div style="font-size:11px;color:#64748b;">Tip: Beams, slabs, and (for <em>Other Roof</em> above Main Roof) columns strictly follow this zig-zag boundary. Empty notches/courtyards get zero beams or slabs.</div>' +
+            '</div>';
+
+        showModal('Pick Floor / Roof Shape — ' + (lv.name || 'Level'), body, [
+            { label: 'Cancel', cls: 'btn', onClick: restoreW },
+            {
+                label: 'Reset to Full Grid',
+                cls: 'btn',
+                onClick: function () {
+                    restoreW();
+                    if (typeof onApply === 'function') onApply(null);
+                }
+            },
+            {
+                label: 'Apply Shape',
+                cls: 'btn btn-success',
+                onClick: function () {
+                    restoreW();
+                    var inc = computeIncludedBayMap();
+                    var incKeys = Object.keys(inc);
+                    if (incKeys.length === 0) {
+                        showToast(mode === 'polygon' ? 'Pick at least 3 grid points enclosing at least 1 bay.' : 'Select at least 1 bay.', 'warning');
+                        return;
+                    }
+                    // Compute bounding X/Z range labels for summary display
+                    var ixMin = Infinity, ixMax = -Infinity, izMin = Infinity, izMax = -Infinity;
+                    incKeys.forEach(function (k) {
+                        var p = k.split(',');
+                        var ix = parseInt(p[0], 10), iz = parseInt(p[1], 10);
+                        if (ix < ixMin) ixMin = ix; if (ix + 1 > ixMax) ixMax = ix + 1;
+                        if (iz < izMin) izMin = iz; if (iz + 1 > izMax) izMax = iz + 1;
+                    });
+                    var xRngStr = grid.xLabels[ixMin] + '-' + grid.xLabels[ixMax];
+                    var zRngStr = grid.zLabels[izMin] + '-' + grid.zLabels[izMax];
+                    if (typeof onApply === 'function') {
+                        onApply({
+                            shapeMode: mode,
+                            rangePolygon: (mode === 'polygon') ? polyLabels.slice() : [],
+                            rangeBays: (mode === 'bays') ? incKeys.map(function (k) {
+                                var p = k.split(',');
+                                return grid.xLabels[parseInt(p[0], 10)] + '|' + grid.zLabels[parseInt(p[1], 10)];
+                            }) : [],
+                            bayCount: incKeys.length,
+                            xRange: xRngStr,
+                            zRange: zRngStr
+                        });
+                    }
+                }
+            }
+        ]);
+        refresh();
+        if ($('btn-lvs-mode-poly')) $('btn-lvs-mode-poly').onclick = function () {
+            if (mode === 'polygon') return;
+            mode = 'polygon';
+            refresh();
+        };
+        if ($('btn-lvs-mode-bays')) $('btn-lvs-mode-bays').onclick = function () {
+            if (mode === 'bays') return;
+            // Carry over current polygon bays so switching modes feels seamless
+            var inc = computeIncludedBayMap();
+            selectedBayKeys = Object.create(null);
+            Object.keys(inc).forEach(function (k) {
+                var p = k.split(',');
+                selectedBayKeys[grid.xLabels[parseInt(p[0], 10)] + '|' + grid.zLabels[parseInt(p[1], 10)]] = true;
+            });
+            mode = 'bays';
+            refresh();
+        };
+        if ($('btn-lvs-undo')) $('btn-lvs-undo').onclick = function () { polyLabels.pop(); refresh(); };
+        if ($('btn-lvs-all')) $('btn-lvs-all').onclick = function () {
+            if (mode === 'polygon') {
+                polyLabels = [
+                    grid.xLabels[0] + '-' + grid.zLabels[0],
+                    grid.xLabels[xList.length - 1] + '-' + grid.zLabels[0],
+                    grid.xLabels[xList.length - 1] + '-' + grid.zLabels[zList.length - 1],
+                    grid.xLabels[0] + '-' + grid.zLabels[zList.length - 1]
+                ];
+            } else {
+                selectedBayKeys = Object.create(null);
+                grid.bays.forEach(function (b) { selectedBayKeys[grid.xLabels[b.ix] + '|' + grid.zLabels[b.iz]] = true; });
+            }
+            refresh();
+        };
+        if ($('btn-lvs-clear')) $('btn-lvs-clear').onclick = function () {
+            if (mode === 'polygon') polyLabels = [];
+            else selectedBayKeys = Object.create(null);
+            refresh();
+        };
+        var closeX = $('modal-close-x');
+        if (closeX) closeX.addEventListener('click', restoreW, { once: true });
+    }
+
     function renderColHeightsTable() {
         var tbody = document.querySelector('#col-heights-table tbody');
         if (!tbody) return;
@@ -1575,6 +1869,15 @@
                 '<td>' + (lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
                     ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
                     : '<input type="text" data-act="zRange" data-idx="' + idx + '" value="' + escHtml(lv.zRange || '') + '" placeholder="All (e.g. Z1-Z3)" title="Optional Z grid range for partial floor. Blank = full grid." style="font-size:11.5px;">') + '</td>' +
+                '<td style="white-space:nowrap;">' + (lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
+                    ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
+                    : (function () {
+                        var hasShape = Boolean((lv.shapeMode === 'polygon' && Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3) ||
+                                               (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0));
+                        var lbl = hasShape ? ('Zig-Zag (' + (lv.shapeMode === 'polygon' ? (lv.rangePolygon.length + ' pts') : (lv.rangeBays.length + ' bays')) + ')') : 'Pick Shape...';
+                        return '<button type="button" class="btn btn-sm ' + (hasShape ? 'btn-success' : '') + '" data-act="pickShape" data-idx="' + idx + '" style="padding:2px 7px;font-size:11px;" title="Pick zig-zag or arbitrary floor/roof shape using grid points or bay toggles">' + escHtml(lbl) + '</button>' +
+                               (hasShape ? ' <button type="button" class="btn btn-sm" data-act="clearShape" data-idx="' + idx + '" style="padding:1px 5px;font-size:10.5px;" title="Clear custom shape (revert to rectangular / full grid)">✕</button>' : '');
+                    })()) + '</td>' +
                 '<td style="white-space:nowrap;">' +
                     '<button class="btn btn-sm" data-act="dup" data-idx="' + idx + '" title="Duplicate level" style="margin-right:3px;padding:2px 6px;">⧉</button>' +
                     '<button class="btn btn-sm btn-danger" data-act="del" data-idx="' + idx + '" title="Delete level" style="padding:2px 7px;">✕</button>' +
@@ -1585,6 +1888,49 @@
         tbody.querySelectorAll('input,select,button').forEach(function (el) {
             var idx = parseInt(el.getAttribute('data-idx'), 10);
             var act = el.getAttribute('data-act');
+            if (act === 'pickShape') {
+                el.onclick = function () {
+                    var lvTarget = state.project.levels[idx];
+                    openLevelShapePickerModal(lvTarget, function (res) {
+                        if (!res) {
+                            lvTarget.shapeMode = null;
+                            lvTarget.rangePolygon = [];
+                            lvTarget.rangeBays = [];
+                            lvTarget.xRange = '';
+                            lvTarget.zRange = '';
+                            showToast('Reset "' + lvTarget.name + '" to full rectangular grid.', 'info');
+                        } else {
+                            lvTarget.shapeMode = res.shapeMode;
+                            lvTarget.rangePolygon = res.rangePolygon;
+                            lvTarget.rangeBays = res.rangeBays;
+                            lvTarget.xRange = res.xRange;
+                            lvTarget.zRange = res.zRange;
+                            showToast('Applied ' + (res.shapeMode === 'polygon' ? 'polygon' : 'custom bay') + ' shape (' + res.bayCount + ' bays) to "' + lvTarget.name + '".', 'success');
+                        }
+                        renderLevelsTable();
+                        renderElevationSvg();
+                        ensureModelGenerated();
+                        renderOverviewStats();
+                    });
+                };
+                return;
+            }
+            if (act === 'clearShape') {
+                el.onclick = function () {
+                    var lvTarget = state.project.levels[idx];
+                    lvTarget.shapeMode = null;
+                    lvTarget.rangePolygon = [];
+                    lvTarget.rangeBays = [];
+                    lvTarget.xRange = '';
+                    lvTarget.zRange = '';
+                    renderLevelsTable();
+                    renderElevationSvg();
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    showToast('Cleared custom shape for "' + lvTarget.name + '".', 'info');
+                };
+                return;
+            }
             if (act === 'del') {
                 el.onclick = function () {
                     state.project.levels.splice(idx, 1);
@@ -1599,8 +1945,8 @@
                     var src = state.project.levels[idx];
                     var copy = JSON.parse(JSON.stringify(src));
                     copy.id = InputManager.uid('lv');
-                    copy.name = (copy.category === 'floor' && Geometry.isAutoFloorLabel(src.name))
-                        ? 'FLOOR @ TOC'
+                    copy.name = Geometry.isAutoLevelLabel(src.name)
+                        ? Geometry.formatLevelLabel(copy.category, null, state.project.lengthUnit)
                         : ((src.name || 'Level') + ' Copy');
                     copy.mandatory = false;
                     copy.elevation = null; // Prompt user explicitly for the new elevation
@@ -1619,7 +1965,14 @@
                 if (act === 'enabled' || act === 'hasBeams') lv[act] = el.checked;
                 else if (act === 'hasSlab') lv.hasSlab = (lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above') ? false : el.checked;
                 else if (act === 'slabThicknessMm') lv.slabThicknessMm = (el.value === '' ? null : Number(el.value));
-                else if (act === 'xRange' || act === 'zRange') lv[act] = el.value.trim();
+                else if (act === 'xRange' || act === 'zRange') {
+                    lv[act] = el.value.trim();
+                    if (lv.shapeMode) {
+                        lv.shapeMode = null;
+                        lv.rangePolygon = [];
+                        lv.rangeBays = [];
+                    }
+                }
                 else if (act === 'roofType') {
                     var rVal = el.getAttribute('data-val') || 'main';
                     lv.roofType = rVal;
@@ -1637,6 +1990,12 @@
                         lv.hasSlab = false;
                         lv.xRange = '';
                         lv.zRange = '';
+                        lv.shapeMode = null;
+                        lv.rangePolygon = [];
+                        lv.rangeBays = [];
+                    }
+                    if (Geometry.isAutoLevelLabel(lv.name)) {
+                        lv.name = Geometry.formatLevelLabel(lv.category, lv.elevation, state.project.lengthUnit);
                     }
                     renderLevelsTable();
                     ensureModelGenerated();
@@ -1647,8 +2006,8 @@
                 else if (act === 'elevation') {
                     lv.elevation = el.value === '' ? null : Number(el.value);
                     if (el.value !== '' && !lv.enabled && !lv.mandatory) lv.enabled = true;
-                    if (lv.category === 'floor' && Geometry.isAutoFloorLabel(lv.name)) {
-                        lv.name = Geometry.formatFloorTocLabel(lv.elevation, state.project.lengthUnit);
+                    if (Geometry.isAutoLevelLabel(lv.name)) {
+                        lv.name = Geometry.formatLevelLabel(lv.category, lv.elevation, state.project.lengthUnit);
                         var nameInp = tbody.querySelector('input[data-act="name"][data-idx="' + idx + '"]');
                         if (nameInp) nameInp.value = lv.name;
                     }
@@ -1807,9 +2166,10 @@
             var x1 = isOtherRoof ? 210 : 120;
             var x2 = isOtherRoof ? 330 : 420;
             var rTag = lv.category === 'roof' ? (isOtherRoof ? ' [Other Roof]' : ' [Main Roof]') : '';
+            var shpTag = (lv.shapeMode === 'polygon' && Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3) || (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0) ? ' [Zig-Zag]' : '';
             svg.push('<line x1="' + x1 + '" y1="' + yPx + '" x2="' + x2 + '" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
             svg.push('<text x="112" y="' + (yPx + 4) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#0f172a">' + lv.elevation + ' ' + u + '</text>');
-            svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + rTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
+            svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + rTag + shpTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
         });
         svg.push('</svg>');
         wrap.innerHTML = svg.join('');
@@ -2596,6 +2956,7 @@
             mergedColumnItems: JSON.parse(JSON.stringify(Array.isArray(opts.mergedColumnItems) ? opts.mergedColumnItems : [])),
             memberIdOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberIdOverrides) ? opts.memberIdOverrides : [])),
             memberBetaOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberBetaOverrides) ? opts.memberBetaOverrides : [])),
+            memberOffsets: JSON.parse(JSON.stringify(Array.isArray(opts.memberOffsets) ? opts.memberOffsets : [])),
             memberSizeOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberSizeOverrides) ? opts.memberSizeOverrides : [])),
             memberKindOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.memberKindOverrides) ? opts.memberKindOverrides : [])),
             plateThicknessOverrides: JSON.parse(JSON.stringify(Array.isArray(opts.plateThicknessOverrides) ? opts.plateThicknessOverrides : [])),
@@ -2655,6 +3016,7 @@
         state.project.options.mergedColumnItems = snap.data.mergedColumnItems || [];
         state.project.options.memberIdOverrides = snap.data.memberIdOverrides || [];
         state.project.options.memberBetaOverrides = snap.data.memberBetaOverrides;
+        state.project.options.memberOffsets = snap.data.memberOffsets || [];
         state.project.options.memberSizeOverrides = snap.data.memberSizeOverrides || [];
         state.project.options.memberKindOverrides = snap.data.memberKindOverrides || [];
         state.project.options.plateThicknessOverrides = snap.data.plateThicknessOverrides || [];
@@ -4207,6 +4569,8 @@
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').disabled = (beamCnt === 0);
+        if ($('btn-change-beam-nodes')) $('btn-change-beam-nodes').disabled = (beamCnt !== 1);
+        if ($('btn-offset-beams-face')) $('btn-offset-beams-face').disabled = (beamCnt === 0);
         if ($('btn-merge-beams')) $('btn-merge-beams').disabled = (beamCnt < 2);
         if ($('btn-merge-cols')) $('btn-merge-cols').disabled = (colCnt < 2);
         if ($('btn-copy-paste-level')) $('btn-copy-paste-level').disabled = (memCnt === 0 && plateCnt === 0);
@@ -5016,13 +5380,20 @@
 
         var titleLbl = (isCol ? 'Column' : (mem.kind === 'secondary_beam' ? 'Secondary Beam' : (mem.kind === 'additional_beam' ? 'Additional Beam' : 'Main Beam'))) + ' #' + mem.id;
         var btns = [
-            { label: 'Close', cls: 'btn' },
-            {
-                label: '+ Apply Load (DL / LL / WL)...',
-                cls: 'btn btn-success',
-                onClick: function () { openApplyLoadModal([entity]); }
-            }
+            { label: 'Close', cls: 'btn' }
         ];
+        if (!isCol) {
+            btns.push({
+                label: '⇄ Change Start / End Nodes...',
+                cls: 'btn btn-primary',
+                onClick: function () { if (typeof _openChangeBeamNodesModal === 'function') _openChangeBeamNodesModal(entity); }
+            });
+        }
+        btns.push({
+            label: '+ Apply Load (DL / LL / WL)...',
+            cls: 'btn btn-success',
+            onClick: function () { openApplyLoadModal([entity]); }
+        });
 
         var kindEditRowHtml = !isCol
             ? ('<tr><th>Change Beam Kind</th><td><div style="display:flex;gap:6px;align-items:center;">' +
@@ -5044,12 +5415,26 @@
             return '<strong>N' + nd.id + '</strong>' + gTxt + ' — (' + xM + ', ' + yM + ', ' + zM + ' m)' + mmTxt;
         }
 
+        var offRowHtml = '';
+        if (mem.offsetStartM || mem.offsetEndM) {
+            var sO = mem.offsetStartM || { x: 0, y: 0, z: 0 }, eO = mem.offsetEndM || { x: 0, y: 0, z: 0 };
+            offRowHtml = '<tr><th>Column-Face Offset</th><td><strong>' + escHtml(mem.offsetMode || 'custom') + '</strong> · Start: <code>(' +
+                Math.round(sO.x * 1000) + ', ' + Math.round(sO.y * 1000) + ', ' + Math.round(sO.z * 1000) + ') mm</code> · End: <code>(' +
+                Math.round(eO.x * 1000) + ', ' + Math.round(eO.y * 1000) + ', ' + Math.round(eO.z * 1000) + ') mm</code></td></tr>';
+        }
+
+        var relRowHtml = (mem.releaseStart || mem.releaseEnd)
+            ? ('<tr><th>Member Releases</th><td><strong>' + escHtml([mem.releaseStart ? ('START ' + mem.releaseStart) : '', mem.releaseEnd ? ('END ' + mem.releaseEnd) : ''].filter(Boolean).join(' | ')) + '</strong></td></tr>')
+            : '';
+
         showModal(
             titleLbl + ' — Details & Applied Loads',
             '<table class="data-table mb-2" style="font-size:12.5px;">' +
                 '<tr><th style="width:170px;">Member / Type</th><td><strong>#' + mem.id + '</strong> · ' + escHtml(mem.kind) + (mem.gridInfo ? (' · ' + escHtml(mem.gridInfo)) : '') + '</td></tr>' +
                 kindEditRowHtml +
                 '<tr><th>Dimensions</th><td><strong>' + escHtml(dimStr) + '</strong>' + (mem.shape === 'circular' ? '' : (' · BETA ' + (mem.beta || 0) + '°')) + '</td></tr>' +
+                offRowHtml +
+                relRowHtml +
                 '<tr><th>' + (isCol ? 'Column Height' : 'Beam Length') + '</th><td><strong>' + lenM.toFixed(3) + ' m</strong>' + (isMM ? (' (' + mem.length.toFixed(1) + ' mm)') : '') + '</td></tr>' +
                 '<tr><th>Start Node (N1)</th><td>' + fmtNodeDetail(na) + '</td></tr>' +
                 '<tr><th>End Node (N2)</th><td>' + fmtNodeDetail(nb) + '</td></tr>' +
@@ -5258,7 +5643,10 @@
                 break;
             }
         }
-        var plan = MemberGenerator.getBaySecondaryPlan(bayObj, arr, cnt, dec, ovDir, bayOv, state.project.lengthUnit);
+        var autoEval = (arr === 'sec_auto_is456' && !bayOv && typeof MemberGenerator.evaluateAutoSecondaryBay === 'function')
+            ? MemberGenerator.evaluateAutoSecondaryBay(bayObj, { id: '', name: '', category: 'floor', elevation: bInfo.elev, hasSlab: true }, state.project, state.project.lengthUnit)
+            : null;
+        var plan = MemberGenerator.getBaySecondaryPlan(bayObj, arr, cnt, dec, ovDir, bayOv, state.project.lengthUnit, autoEval);
         var dir = plan.dir || 'X';
         var stationsU = (dir === 'X') ? plan.zStations.slice() : plan.xStations.slice();
         var stationsM = stationsU.map(function (v) { return Geometry.round(v * toM, 4); });
@@ -5354,9 +5742,10 @@
                 '<div class="rz-group-header"><span>Parallel Beam Placement (along ' + st.dir + ')</span></div>' +
                 '<div class="rz-fields-row">' +
                     '<div class="field"><label>How Many Beams</label><input type="number" id="sb-par-count" min="1" max="10" value="1"></div>' +
-                    '<div class="field" style="flex:1;"><label>Exact ' + axis + ' Position (' + u + ', when count = 1)</label><input type="number" step="0.01" id="sb-par-pos" value="' + defMidPos + '"></div>' +
+                    '<div class="field" style="flex:1;"><label>Exact ' + axis + ' Position (' + u + ', when count = 1 &amp; custom)</label><input type="number" step="0.01" id="sb-par-pos" value="' + defMidPos + '" disabled></div>' +
                 '</div>' +
-                '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;">When count &gt; 1, beams are placed evenly between the two selected beams.</div>' +
+                '<label class="checkbox-row" style="font-size:11.5px;margin-top:6px;"><input type="checkbox" id="sb-par-equal" checked><span>Re-space all parallel secondary beams equally between the main grids</span></label>' +
+                '<div id="sb-par-preview" style="font-size:11px;color:#0f766e;font-weight:600;margin-top:4px;"></div>' +
             '</div>' +
             '<div class="rz-group-box mb-2" id="sb-cross-box" style="display:none;">' +
                 '<div class="rz-group-header"><span>Cross Beam Placement (runs along ' + spanAxis + ')</span></div>' +
@@ -5392,33 +5781,55 @@
 
                         if (mode === 'parallel') {
                             var cnt = Math.max(1, Math.min(10, parseInt($('sb-par-count').value, 10) || 1));
-                            var toInsertU = [];
-                            if (cnt === 1) {
-                                var pVal = Number($('sb-par-pos').value);
-                                if (!isFinite(pVal) || pVal <= cA + minGapU || pVal >= cB - minGapU) {
-                                    showToast('Position must lie strictly between ' + cA + ' and ' + cB + ' ' + u + '.', 'warning');
+                            var doEqualAll = Boolean($('sb-par-equal') && $('sb-par-equal').checked);
+                            var mainLoU = (st.dir === 'X') ? st.bay.z1 : st.bay.x1;
+                            var mainHiU = (st.dir === 'X') ? st.bay.z2 : st.bay.x2;
+                            var finalStationsM;
+                            var addedCnt = cnt;
+                            if (doEqualAll) {
+                                var totalPar = Math.min(12, st.stationsM.length + cnt);
+                                addedCnt = totalPar - st.stationsM.length;
+                                if (addedCnt <= 0) {
+                                    showToast('Maximum parallel secondary beams reached in this bay.', 'warning');
                                     return;
                                 }
-                                toInsertU.push(pVal);
-                            } else {
-                                for (var k = 1; k <= cnt; k++) {
-                                    toInsertU.push(Geometry.round(cA + ((cB - cA) * k) / (cnt + 1), st.dec));
+                                finalStationsM = [];
+                                for (var eq = 1; eq <= totalPar; eq++) {
+                                    var eqU = mainLoU + ((mainHiU - mainLoU) * eq) / (totalPar + 1);
+                                    finalStationsM.push(Geometry.round(eqU * st.toM, 4));
                                 }
+                                push3DUndoSnapshot('Add ' + addedCnt + ' parallel secondary beam(s) (equally spaced)');
+                            } else {
+                                var toInsertU = [];
+                                if (cnt === 1) {
+                                    var pVal = Number($('sb-par-pos').value);
+                                    if (!isFinite(pVal) || pVal <= cA + minGapU || pVal >= cB - minGapU) {
+                                        showToast('Position must lie strictly between ' + cA + ' and ' + cB + ' ' + u + '.', 'warning');
+                                        return;
+                                    }
+                                    toInsertU.push(pVal);
+                                } else {
+                                    for (var k = 1; k <= cnt; k++) {
+                                        toInsertU.push(Geometry.round(cA + ((cB - cA) * k) / (cnt + 1), st.dec));
+                                    }
+                                }
+                                // Prevent overlapping existing station
+                                var dup = toInsertU.some(function (nv) {
+                                    return st.stationsU.some(function (ev) { return Math.abs(ev - nv) < minGapU; });
+                                });
+                                if (dup) {
+                                    showToast('Too close to an existing secondary beam (min spacing ' + minGapU + ' ' + u + ').', 'warning');
+                                    return;
+                                }
+                                push3DUndoSnapshot('Add ' + toInsertU.length + ' parallel secondary beam(s)');
+                                finalStationsM = nextStationsM;
+                                toInsertU.forEach(function (nv) { finalStationsM.push(Geometry.round(nv * st.toM, 4)); });
+                                finalStationsM.sort(function (a, b) { return a - b; });
+                                addedCnt = toInsertU.length;
                             }
-                            // Prevent overlapping existing station
-                            var dup = toInsertU.some(function (nv) {
-                                return st.stationsU.some(function (ev) { return Math.abs(ev - nv) < minGapU; });
-                            });
-                            if (dup) {
-                                showToast('Too close to an existing secondary beam (min spacing ' + minGapU + ' ' + u + ').', 'warning');
-                                return;
-                            }
-                            push3DUndoSnapshot('Add ' + toInsertU.length + ' parallel secondary beam(s)');
-                            toInsertU.forEach(function (nv) { nextStationsM.push(Geometry.round(nv * st.toM, 4)); });
-                            nextStationsM.sort(function (a, b) { return a - b; });
                             state.project.options.baySecOverrides[bayKey] = {
                                 dir: st.dir,
-                                stationsM: nextStationsM,
+                                stationsM: finalStationsM,
                                 crossBeams: nextCrossM
                             };
                             ensureModelGenerated();
@@ -5426,7 +5837,7 @@
                             renderBaySecOverridesList();
                             renderEntityInspector(null);
                             if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
-                            showToast('Added ' + toInsertU.length + ' parallel secondary beam(s) along ' + st.dir + '. (Ctrl+Z to undo)', 'success');
+                            showToast('Added ' + addedCnt + ' parallel secondary beam(s) along ' + st.dir + (doEqualAll ? (' (' + finalStationsM.length + ' total, equally spaced)') : '') + '. (Ctrl+Z to undo)', 'success');
                         } else {
                             var cxU = Number($('sb-cross-pos').value);
                             if (!isFinite(cxU) || cxU <= spanLo + minGapU || cxU >= spanHi - minGapU) {
@@ -5469,14 +5880,38 @@
             if (!isNaN(a) && !isNaN(b) && a !== b && lines[a] && lines[b]) {
                 $('sb-par-pos').value = Geometry.round((lines[a].coordU + lines[b].coordU) / 2, st.dec);
             }
+            syncParPreview();
+        }
+        function syncParPreview() {
+            var eqCb = $('sb-par-equal'), posInp = $('sb-par-pos'), pv = $('sb-par-preview');
+            var cnt = Math.max(1, Math.min(10, parseInt($('sb-par-count').value, 10) || 1));
+            var eq = Boolean(eqCb && eqCb.checked);
+            if (posInp) posInp.disabled = (eq || cnt > 1);
+            if (!pv) return;
+            var mainLoU = (st.dir === 'X') ? st.bay.z1 : st.bay.x1;
+            var mainHiU = (st.dir === 'X') ? st.bay.z2 : st.bay.x2;
+            if (eq) {
+                var tot = Math.min(12, st.stationsM.length + cnt);
+                var coords = [];
+                for (var eqi = 1; eqi <= tot; eqi++) coords.push(Geometry.round(mainLoU + ((mainHiU - mainLoU) * eqi) / (tot + 1), st.dec));
+                var stepU = Geometry.round((mainHiU - mainLoU) / (tot + 1), st.dec);
+                pv.textContent = '→ ' + tot + ' total beam(s) equally spaced every ' + stepU + ' ' + u + ' at ' + axis + ' = ' + coords.join(', ') + ' ' + u;
+            } else {
+                pv.textContent = (cnt > 1)
+                    ? 'Beams will be spaced equally between the two selected boundary beams.'
+                    : 'Single beam inserted at the exact ' + axis + ' coordinate above.';
+            }
         }
         $('sb-add-mode').onchange = function () {
             var isCross = ($('sb-add-mode').value === 'cross');
             $('sb-par-box').style.display = isCross ? 'none' : 'block';
             $('sb-cross-box').style.display = isCross ? 'block' : 'none';
         };
+        if ($('sb-par-equal')) $('sb-par-equal').onchange = syncParPreview;
+        if ($('sb-par-count')) $('sb-par-count').oninput = syncParPreview;
         $('sb-from-idx').onchange = syncModalMid;
         $('sb-to-idx').onchange = syncModalMid;
+        syncParPreview();
     }
 
     function shiftSelectedSecondaryBeams(axis, deltaUnit, explicitItems) {
@@ -8041,7 +8476,9 @@
             if ($('opt-sec-count')) $('opt-sec-count').disabled = (e.target.value === 'sec_auto_is456');
             $('beam-arrangement-note').textContent = (e.target.value === 'sec_auto_is456')
                 ? 'IS 456 Annex D auto mode: Normal (<= 5 kN/m²) assumed if no Live Load entered; automatically revises to Heavy (> 5 kN/m²) once LL is entered in Tab 4.'
-                : (state.project.options.beamArrangementNote || '');
+                : ((e.target.value === 'sec_along_x' || e.target.value === 'sec_along_z' || e.target.value === 'sec_larger_span_auto')
+                    ? 'Fixed mode: places secondary beams in EVERY bay regardless of lx/ly size. Select "Auto (IS 456 lx / ly Criteria)" above to apply the spacing & count rules automatically.'
+                    : (state.project.options.beamArrangementNote || ''));
             ensureModelGenerated();
             renderAutoSecAuditTable();
             renderSampleBanner();
@@ -8747,6 +9184,14 @@
                                     dir: st.dir,
                                     stationsM: st.stationsM.slice(),
                                     crossBeams: nextCross
+                                };
+                            } else if (cnt >= 2) {
+                                // When placing 2+ beams, lay them out equally spaced from the main grids (replacing stale uneven stations)
+                                var eqStationsM = newCoordsU.map(function (cu) { return Geometry.round(cu * toM, 4); }).sort(function (a, b) { return a - b; });
+                                state.project.options.baySecOverrides[bayKey] = {
+                                    dir: dg.beamDir,
+                                    stationsM: eqStationsM,
+                                    crossBeams: (st && st.dir === dg.beamDir) ? st.crossBeamsM.slice() : []
                                 };
                             } else {
                                 var baseStationsM = (st && st.dir === dg.beamDir) ? st.stationsM.slice() : [];
@@ -10351,7 +10796,575 @@
             syncSpbMode();
         }
 
+        // Offset selected horizontal beam(s) flush to Inner or Outer face of their columns (STAAD MEMBER OFFSET + 3D + DXF)
+        function openOffsetBeamsToColFaceModal(beamItems) {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) return;
+            var selBeams = (beamItems || []).filter(function (x) { return x && x.type === 'Member' && x.kind !== 'column' && x.geomKey; });
+            if (selBeams.length === 0) {
+                showToast('Select one or more beams in 3D first.', 'warning');
+                return;
+            }
+            var toM = (state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+
+            // Compute building plan centroid from all columns (used to classify Inner vs Outer face)
+            var minCX = Infinity, maxCX = -Infinity, minCZ = Infinity, maxCZ = -Infinity;
+            (model.members || []).forEach(function (m) {
+                if (!m || m.kind !== 'column') return;
+                var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
+                if (!a || !b) return;
+                var xm = (a.x + b.x) * 0.5 * toM, zm = (a.z + b.z) * 0.5 * toM;
+                if (xm < minCX) minCX = xm; if (xm > maxCX) maxCX = xm;
+                if (zm < minCZ) minCZ = zm; if (zm > maxCZ) maxCZ = zm;
+            });
+            var bldgCx = isFinite(minCX) ? (minCX + maxCX) * 0.5 : 0;
+            var bldgCz = isFinite(minCZ) ? (minCZ + maxCZ) * 0.5 : 0;
+
+            // Find attached column at a given node ID (prefer column below, else above)
+            function colAtNode(nid) {
+                var nd = model.nodeById[nid];
+                if (!nd) return null;
+                var below = null, above = null;
+                (model.members || []).forEach(function (m) {
+                    if (!m || m.kind !== 'column') return;
+                    if (m.n1 !== nid && m.n2 !== nid) return;
+                    var other = model.nodeById[m.n1 === nid ? m.n2 : m.n1];
+                    if (other && other.y < nd.y - 1e-4) below = m;
+                    else if (!above) above = m;
+                });
+                return below || above;
+            }
+
+            // Half-width of column along unit transverse direction (tx, tz) in meters (handles rectangular, circular & BETA)
+            function colHalfWidthM(col, tx, tz) {
+                if (!col) return 0;
+                if (col.shape === 'circular') return Math.max(0, (Number(col.diaMm || col.dimXMm || 0)) / 2000);
+                var dx = (Number(col.dimXMm) || 0) / 2000;
+                var dz = (Number(col.dimZMm) || 0) / 2000;
+                if (dx <= 0 || dz <= 0) return 0;
+                var rad = ((Number(col.beta) || 0) * Math.PI) / 180;
+                var c = Math.cos(rad), s = Math.sin(rad);
+                var lx = tx * c - tz * s;
+                var lz = tx * s + tz * c;
+                var rx = Math.abs(lx) > 1e-6 ? dx / Math.abs(lx) : Infinity;
+                var rz = Math.abs(lz) > 1e-6 ? dz / Math.abs(lz) : Infinity;
+                return Math.min(rx, rz);
+            }
+
+            function computeRows() {
+                var mode = $('boff-mode') ? $('boff-mode').value : 'outer';
+                var customMm = Number($('boff-custom-mm') ? $('boff-custom-mm').value : 0);
+                return selBeams.map(function (it) {
+                    var mem = (model.members || []).find(function (m) { return m.geomKey === it.geomKey; });
+                    if (!mem) return null;
+                    var a = model.nodeById[mem.n1], b = model.nodeById[mem.n2];
+                    if (!a || !b) return null;
+                    var dir = (Math.abs(a.z - b.z) * toM < 0.005) ? 'X' : ((Math.abs(a.x - b.x) * toM < 0.005) ? 'Z' : '');
+                    if (!dir) return { mem: mem, skip: 'Inclined beam' };
+                    var tx = (dir === 'Z') ? 1 : 0;
+                    var tz = (dir === 'X') ? 1 : 0;
+                    var wHalfM = Math.max(0, (Number(mem.widthMm) || 0) / 2000);
+                    var c1 = colAtNode(mem.n1);
+                    var c2 = colAtNode(mem.n2);
+                    var h1 = colHalfWidthM(c1, tx, tz);
+                    var h2 = colHalfWidthM(c2, tx, tz);
+                    if (!c1 && c2) h1 = h2;
+                    if (!c2 && c1) h2 = h1;
+
+                    var sign = 0;
+                    var midX = ((a.x + b.x) * 0.5) * toM;
+                    var midZ = ((a.z + b.z) * 0.5) * toM;
+                    if (mode === 'outer') {
+                        sign = (dir === 'X') ? (midZ >= bldgCz ? 1 : -1) : (midX >= bldgCx ? 1 : -1);
+                    } else if (mode === 'inner') {
+                        sign = (dir === 'X') ? (midZ >= bldgCz ? -1 : 1) : (midX >= bldgCx ? -1 : 1);
+                    } else if (mode === 'pos') {
+                        sign = 1;
+                    } else if (mode === 'neg') {
+                        sign = -1;
+                    }
+
+                    var m1 = 0, m2 = 0;
+                    if (mode === 'reset') {
+                        m1 = 0; m2 = 0;
+                    } else if (mode === 'custom') {
+                        m1 = (isFinite(customMm) ? customMm : 0) / 1000;
+                        m2 = m1;
+                    } else {
+                        m1 = sign * Math.max(0, h1 - wHalfM);
+                        m2 = sign * Math.max(0, h2 - wHalfM);
+                    }
+
+                    var n1Ck = Geometry.coordKey(a.x * toM, a.y * toM, a.z * toM, 4);
+                    return {
+                        mem: mem,
+                        dir: dir,
+                        c1: c1,
+                        c2: c2,
+                        h1Mm: Math.round(h1 * 1000),
+                        h2Mm: Math.round(h2 * 1000),
+                        n1Key: n1Ck,
+                        startM: { x: Geometry.round(tx * m1, 4), y: 0, z: Geometry.round(tz * m1, 4) },
+                        endM: { x: Geometry.round(tx * m2, 4), y: 0, z: Geometry.round(tz * m2, 4) },
+                        mode: mode,
+                        axisLbl: dir === 'X' ? 'Z' : 'X',
+                        v1Mm: Math.round(m1 * 1000),
+                        v2Mm: Math.round(m2 * 1000)
+                    };
+                }).filter(Boolean);
+            }
+
+            var bodyHtml =
+                '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
+                    '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;color:#334155;line-height:1.45;">' +
+                        'Flushes <strong>' + selBeams.length + ' selected beam(s)</strong> to the inner or outer face of their attached columns (accounts for column shape, dimensions &amp; BETA angle). Writes exact STAAD.Pro <code>MEMBER OFFSET ... START/END GLOBAL</code> commands and updates both the <strong>3D Preview</strong> and <strong>AutoCAD DXF</strong>.' +
+                    '</div>' +
+                    '<div style="display:grid;grid-template-columns:1.4fr 1fr;gap:8px;">' +
+                        '<div class="field"><label>Offset Alignment</label>' +
+                            '<select id="boff-mode" style="width:100%;font-size:12px;">' +
+                                '<option value="outer" selected>Outer Face of Column (Auto — away from center)</option>' +
+                                '<option value="inner">Inner Face of Column (Auto — toward center)</option>' +
+                                '<option value="pos">Flush +Z (X-beams) / +X (Z-beams)</option>' +
+                                '<option value="neg">Flush -Z (X-beams) / -X (Z-beams)</option>' +
+                                '<option value="custom">Custom Lateral Offset (mm)</option>' +
+                                '<option value="reset">Reset to Centerline (0 mm)</option>' +
+                            '</select></div>' +
+                        '<div class="field" id="boff-custom-wrap" style="display:none;"><label>Lateral Offset (mm, ±)</label>' +
+                            '<input type="number" id="boff-custom-mm" step="10" value="150" style="width:100%;font-size:12px;"></div>' +
+                    '</div>' +
+                    '<div id="boff-preview" style="max-height:210px;overflow:auto;border:1px solid #bfdbfe;background:#eff6ff;border-radius:6px;padding:6px 8px;font-size:11.5px;color:#1e3a8a;"></div>' +
+                '</div>';
+
+            function refreshPreview() {
+                var mode = $('boff-mode') ? $('boff-mode').value : 'outer';
+                if ($('boff-custom-wrap')) $('boff-custom-wrap').style.display = (mode === 'custom') ? '' : 'none';
+                var pv = $('boff-preview');
+                if (!pv) return;
+                var rows = computeRows();
+                var rHtml = rows.map(function (r) {
+                    if (r.skip) return '<div style="color:#92400e;">#' + r.mem.id + ' — ' + escHtml(r.skip) + '</div>';
+                    var cTxt = r.c1 ? (r.c1.shape === 'circular' ? ('Ø' + (r.c1.diaMm || r.c1.dimXMm)) : (r.c1.dimXMm + '×' + r.c1.dimZMm + ' β' + (r.c1.beta || 0) + '°')) : 'no col';
+                    return '<tr>' +
+                        '<td><strong>#' + r.mem.id + '</strong></td>' +
+                        '<td>' + escHtml(r.mem.gridInfo || '—') + '</td>' +
+                        '<td>' + r.dir + '</td>' +
+                        '<td>' + (r.mem.widthMm || 0) + ' mm</td>' +
+                        '<td>' + escHtml(cTxt) + '</td>' +
+                        '<td><strong>Δ' + r.axisLbl + ' ' + (r.v1Mm >= 0 ? '+' : '') + r.v1Mm + '</strong></td>' +
+                        '<td><strong>Δ' + r.axisLbl + ' ' + (r.v2Mm >= 0 ? '+' : '') + r.v2Mm + '</strong></td>' +
+                    '</tr>';
+                }).join('');
+                pv.innerHTML = '<table class="data-table" style="font-size:11px;margin:0;background:#fff;">' +
+                    '<thead><tr><th>ID</th><th>Grid</th><th>Dir</th><th>Width</th><th>Col</th><th>Start</th><th>End</th></tr></thead>' +
+                    '<tbody>' + rHtml + '</tbody></table>';
+            }
+
+            showModal('Offset Selected Beam(s) to Column Face', bodyHtml, [
+                { label: 'Cancel', cls: 'btn' },
+                {
+                    label: 'Apply Offset',
+                    cls: 'btn btn-primary',
+                    onClick: function () {
+                        var rows = computeRows().filter(function (r) { return !r.skip; });
+                        if (rows.length === 0) {
+                            showToast('No axis-aligned horizontal beams selected.', 'warning');
+                            return;
+                        }
+                        if (!Array.isArray(state.project.options.memberOffsets)) state.project.options.memberOffsets = [];
+                        push3DUndoSnapshot('Offset ' + rows.length + ' beam(s) to column face');
+                        var ovList = state.project.options.memberOffsets;
+                        var applied = 0, cleared = 0;
+                        rows.forEach(function (r) {
+                            var idx = ovList.findIndex(function (ov) { return ov && ov.key === r.mem.geomKey; });
+                            var isZero = (r.mode === 'reset') || (Math.abs(r.v1Mm) === 0 && Math.abs(r.v2Mm) === 0);
+                            if (isZero) {
+                                if (idx !== -1) ovList.splice(idx, 1);
+                                cleared++;
+                            } else {
+                                var rec = {
+                                    key: r.mem.geomKey,
+                                    n1Key: r.n1Key,
+                                    mode: r.mode,
+                                    startM: r.startM,
+                                    endM: r.endM,
+                                    label: (r.mem.gridInfo || ('Beam #' + r.mem.id)) + ' (' + r.mode + ')'
+                                };
+                                if (idx !== -1) ovList[idx] = rec;
+                                else ovList.push(rec);
+                                applied++;
+                            }
+                        });
+                        ensureModelGenerated();
+                        renderOverviewStats();
+                        if (ThreePreview.initialized) {
+                            ThreePreview.updateModel(state.project, state.lastResult, true);
+                        }
+                        showToast(
+                            applied > 0
+                                ? ('Applied column-face offset to ' + applied + ' beam(s)' + (cleared ? ' (reset ' + cleared + ')' : '') + '. (Ctrl+Z to undo)')
+                                : ('Reset offset to centerline for ' + cleared + ' beam(s). (Ctrl+Z to undo)'),
+                            'success'
+                        );
+                    }
+                }
+            ]);
+            if ($('boff-mode')) $('boff-mode').addEventListener('change', refreshPreview);
+            if ($('boff-custom-mm')) $('boff-custom-mm').addEventListener('input', refreshPreview);
+            refreshPreview();
+        }
+
+        // Auto-merge collinear horizontal main beams freed when a connecting beam moves away
+        function autoMergeFreedMainBeamsAtCoords(candidateCoordsM) {
+            if (!Array.isArray(candidateCoordsM) || candidateCoordsM.length === 0) return 0;
+            var toM = (state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+            var mergedCount = 0;
+
+            for (var pass = 0; pass < 8; pass++) {
+                var model = state.lastResult && state.lastResult.model;
+                if (!model || !Array.isArray(model.nodes) || !Array.isArray(model.members)) break;
+
+                var mergedThisPass = false;
+                var plateNodes = Object.create(null);
+                (model.plates || []).forEach(function (pl) {
+                    if (pl && Array.isArray(pl.nodes)) pl.nodes.forEach(function (nid) { plateNodes[nid] = true; });
+                });
+
+                for (var ci = 0; ci < candidateCoordsM.length; ci++) {
+                    var pt = candidateCoordsM[ci];
+                    if (!pt) continue;
+                    var nd = model.nodes.find(function (n) {
+                        return Math.hypot(n.x * toM - pt.x, n.y * toM - pt.y, n.z * toM - pt.z) <= 0.01;
+                    });
+                    if (!nd || nd.isSupport) continue;
+
+                    var adj = model.members.filter(function (m) { return m && (m.n1 === nd.id || m.n2 === nd.id); });
+                    if (adj.length !== 2) continue;
+                    var m0 = adj[0], m1 = adj[1];
+                    if (m0.kind === 'column' || m1.kind === 'column') continue;
+                    if (m0.kind !== m1.kind) continue;
+                    if (Math.abs((Number(m0.widthMm) || 0) - (Number(m1.widthMm) || 0)) > 0.5) continue;
+                    if (Math.abs((Number(m0.depthMm) || 0) - (Number(m1.depthMm) || 0)) > 0.5) continue;
+                    if (Math.abs((Number(m0.beta) || 0) - (Number(m1.beta) || 0)) > 0.1) continue;
+
+                    // Verify both segments are collinear (opposite directions through nd) and horizontal
+                    var o0 = model.nodeById[m0.n1 === nd.id ? m0.n2 : m0.n1];
+                    var o1 = model.nodeById[m1.n1 === nd.id ? m1.n2 : m1.n1];
+                    if (!o0 || !o1) continue;
+                    if (Math.abs(o0.y - nd.y) * toM > 0.005 || Math.abs(o1.y - nd.y) * toM > 0.005) continue;
+                    var dx0 = (o0.x - nd.x) * toM, dz0 = (o0.z - nd.z) * toM;
+                    var dx1 = (o1.x - nd.x) * toM, dz1 = (o1.z - nd.z) * toM;
+                    var l0 = Math.hypot(dx0, dz0), l1 = Math.hypot(dx1, dz1);
+                    if (l0 < 0.05 || l1 < 0.05) continue;
+                    var cosAng = (dx0 * dx1 + dz0 * dz1) / (l0 * l1);
+                    if (cosAng > -0.995) continue;
+
+                    // Avoid breaking meshed plate nodes unless horizontal continuity matches
+                    if (plateNodes[nd.id] && state.project.slabs && state.project.slabs.mode === 'plates') continue;
+
+                    var cBeams = Array.isArray(state.project.options.customNodeBeams) ? state.project.options.customNodeBeams : [];
+                    var mItems = Array.isArray(state.project.options.mergedBeamItems) ? state.project.options.mergedBeamItems : [];
+                    var exList = Array.isArray(state.project.options.excludedMemberItems) ? state.project.options.excludedMemberItems : [];
+                    state.project.options.customNodeBeams = cBeams;
+                    state.project.options.mergedBeamItems = mItems;
+                    state.project.options.excludedMemberItems = exList;
+
+                    [m0.geomKey, m1.geomKey].forEach(function (sk) {
+                        var remC = false, remM = false;
+                        for (var i = cBeams.length - 1; i >= 0; i--) {
+                            var cb = cBeams[i];
+                            if (!cb || cb.kind === 'column' || !cb.n1M || !cb.n2M) continue;
+                            var ck = MemberGenerator.memberGeomKey(
+                                { x: cb.n1M.x / toM, y: cb.n1M.y / toM, z: cb.n1M.z / toM },
+                                { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (ck === sk) { cBeams.splice(i, 1); remC = true; }
+                        }
+                        for (var j = mItems.length - 1; j >= 0; j--) {
+                            var mg = mItems[j];
+                            if (!mg || !mg.n1M || !mg.n2M) continue;
+                            var mk = MemberGenerator.memberGeomKey(
+                                { x: mg.n1M.x / toM, y: mg.n1M.y / toM, z: mg.n1M.z / toM },
+                                { x: mg.n2M.x / toM, y: mg.n2M.y / toM, z: mg.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (mk === sk) { mItems.splice(j, 1); remM = true; }
+                        }
+                        if (!remC && !remM && sk && !exList.some(function (ex) { return ex && ex.key === sk; })) {
+                            exList.push({ key: sk, reason: 'merged', label: (m0.kind || 'beam') + ' (auto-merged)' });
+                        }
+                    });
+
+                    var p1M = { x: Geometry.round(o0.x * toM, 4), y: Geometry.round(o0.y * toM, 4), z: Geometry.round(o0.z * toM, 4) };
+                    var p2M = { x: Geometry.round(o1.x * toM, 4), y: Geometry.round(o1.y * toM, 4), z: Geometry.round(o1.z * toM, 4) };
+                    var fullKey = MemberGenerator.memberGeomKey(
+                        { x: p1M.x / toM, y: p1M.y / toM, z: p1M.z / toM },
+                        { x: p2M.x / toM, y: p2M.y / toM, z: p2M.z / toM },
+                        state.project.lengthUnit
+                    );
+                    var exIdx = exList.findIndex(function (ex) { return ex && ex.key === fullKey; });
+                    if (exIdx !== -1) {
+                        exList.splice(exIdx, 1);
+                    } else {
+                        mItems.push({
+                            id: InputManager.uid('mbm'),
+                            kind: m0.kind || 'main_beam',
+                            levelId: m0.levelId || m1.levelId || '',
+                            levelName: m0.levelName || m1.levelName || '',
+                            direction: m0.direction || m1.direction || '',
+                            gridInfo: m0.gridInfo || m1.gridInfo || 'Merged Beam',
+                            widthMm: Number(m0.widthMm) || 0,
+                            depthMm: Number(m0.depthMm) || 0,
+                            beta: Number(m0.beta) || 0,
+                            n1M: p1M,
+                            n2M: p2M,
+                            preferredId: Math.min(m0.id, m1.id)
+                        });
+                    }
+                    mergedCount++;
+                    mergedThisPass = true;
+                    ensureModelGenerated();
+                    break;
+                }
+                if (!mergedThisPass) break;
+            }
+            return mergedCount;
+        }
+
+        // Change Start and End Node IDs of any beam (moves beam, splits targets, adjusts slabs & auto-merges vacated main beams/columns)
+        function openChangeBeamNodesModal(beamEntity) {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model || !beamEntity) return;
+            var mem = (model.members || []).find(function (m) {
+                return (beamEntity.geomKey && m.geomKey === beamEntity.geomKey) || m.id === beamEntity.id;
+            });
+            if (!mem || mem.kind === 'column') {
+                showToast('Select a beam (not a column) to change Start / End nodes.', 'warning');
+                return;
+            }
+            var oldA = model.nodeById[mem.n1], oldB = model.nodeById[mem.n2];
+            if (!oldA || !oldB) return;
+            var isMM = (state.project.lengthUnit === 'MILLIMETER');
+            var toM = isMM ? 0.001 : 1.0;
+
+            var bodyHtml =
+                '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
+                    '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;color:#334155;line-height:1.45;">' +
+                        'Moving <strong>Beam #' + mem.id + '</strong>' + (mem.gridInfo ? (' (' + escHtml(mem.gridInfo) + ')') : '') + ' · ' + (mem.widthMm || 0) + '×' + (mem.depthMm || 0) + ' mm · Current: <strong>N' + mem.n1 + ' → N' + mem.n2 + '</strong>.<br>' +
+                        'Slabs around the old location adjust/merge automatically, and any freed collinear main beams or split columns merge back at the vacated node(s).' +
+                    '</div>' +
+                    '<div style="display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:end;">' +
+                        '<div class="field" style="margin:0;"><label>New Start Node ID (N1)</label><input type="number" id="cbn-n1" value="' + mem.n1 + '" style="width:100%;font-size:12px;"></div>' +
+                        '<button type="button" class="btn btn-sm" id="cbn-swap" title="Swap Start ↔ End Node" style="height:31px;">⇄ Swap</button>' +
+                        '<div class="field" style="margin:0;"><label>New End Node ID (N2)</label><input type="number" id="cbn-n2" value="' + mem.n2 + '" style="width:100%;font-size:12px;"></div>' +
+                    '</div>' +
+                    '<div id="cbn-preview" style="padding:8px 10px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:6px;color:#1e3a8a;font-size:11.5px;line-height:1.45;"></div>' +
+                '</div>';
+
+            function refreshPreview() {
+                var pv = $('cbn-preview');
+                if (!pv) return;
+                var id1 = parseInt($('cbn-n1').value, 10);
+                var id2 = parseInt($('cbn-n2').value, 10);
+                var na = model.nodeById[id1], nb = model.nodeById[id2];
+                if (!na || !nb) {
+                    pv.style.color = '#991b1b';
+                    pv.innerHTML = 'Enter two valid existing Node IDs (enable <strong>Show Node Numbers</strong> in 3D to check IDs).';
+                    return;
+                }
+                if (id1 === id2) {
+                    pv.style.color = '#991b1b';
+                    pv.innerHTML = 'Start and End nodes must be different.';
+                    return;
+                }
+                var newLenM = Math.hypot((nb.x - na.x) * toM, (nb.y - na.y) * toM, (nb.z - na.z) * toM);
+                pv.style.color = '#1e3a8a';
+                var isPureSwap = (id1 === mem.n2 && id2 === mem.n1);
+                pv.innerHTML =
+                    '<div><strong>N1 = #' + id1 + '</strong>' + (na.gridLabel ? (' (' + escHtml(na.gridLabel) + ')') : '') + ': (' + (na.x * toM).toFixed(3) + ', ' + (na.y * toM).toFixed(3) + ', ' + (na.z * toM).toFixed(3) + ') m</div>' +
+                    '<div><strong>N2 = #' + id2 + '</strong>' + (nb.gridLabel ? (' (' + escHtml(nb.gridLabel) + ')') : '') + ': (' + (nb.x * toM).toFixed(3) + ', ' + (nb.y * toM).toFixed(3) + ', ' + (nb.z * toM).toFixed(3) + ') m</div>' +
+                    '<div style="margin-top:3px;">New Length: <strong>' + newLenM.toFixed(3) + ' m</strong>' + (isPureSwap ? ' <span style="color:#0f766e;">(Direction swap only — keeps same span)</span>' : '') + '</div>';
+            }
+
+            showModal('Change Start / End Nodes — Beam #' + mem.id, bodyHtml, [
+                { label: 'Cancel', cls: 'btn' },
+                {
+                    label: 'Move Beam to New Nodes',
+                    cls: 'btn btn-primary',
+                    onClick: function () {
+                        var id1 = parseInt($('cbn-n1').value, 10);
+                        var id2 = parseInt($('cbn-n2').value, 10);
+                        var na = model.nodeById[id1], nb = model.nodeById[id2];
+                        if (!na || !nb || id1 === id2) {
+                            showToast('Enter two distinct valid existing Node IDs.', 'warning');
+                            return;
+                        }
+                        if (id1 === mem.n1 && id2 === mem.n2) {
+                            showToast('Start and End nodes are unchanged.', 'info');
+                            return;
+                        }
+
+                        var oldA_M = { x: Geometry.round(oldA.x * toM, 4), y: Geometry.round(oldA.y * toM, 4), z: Geometry.round(oldA.z * toM, 4) };
+                        var oldB_M = { x: Geometry.round(oldB.x * toM, 4), y: Geometry.round(oldB.y * toM, 4), z: Geometry.round(oldB.z * toM, 4) };
+                        var newA_M = { x: Geometry.round(na.x * toM, 4), y: Geometry.round(na.y * toM, 4), z: Geometry.round(na.z * toM, 4) };
+                        var newB_M = { x: Geometry.round(nb.x * toM, 4), y: Geometry.round(nb.y * toM, 4), z: Geometry.round(nb.z * toM, 4) };
+                        var isPureSwap = (id1 === mem.n2 && id2 === mem.n1);
+
+                        if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+                        if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                        var cBeams = state.project.options.customNodeBeams;
+                        var mItems = Array.isArray(state.project.options.mergedBeamItems) ? state.project.options.mergedBeamItems : [];
+                        var exList = state.project.options.excludedMemberItems;
+                        push3DUndoSnapshot('Move beam #' + mem.id + ' to N' + id1 + '→N' + id2);
+
+                        // 1. Remove old beam from custom / merged / generated
+                        var remC = false, remM = false;
+                        for (var ci = cBeams.length - 1; ci >= 0; ci--) {
+                            var cb = cBeams[ci];
+                            if (!cb || cb.kind === 'column' || !cb.n1M || !cb.n2M) continue;
+                            var ck = MemberGenerator.memberGeomKey(
+                                { x: cb.n1M.x / toM, y: cb.n1M.y / toM, z: cb.n1M.z / toM },
+                                { x: cb.n2M.x / toM, y: cb.n2M.y / toM, z: cb.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (ck === mem.geomKey) { cBeams.splice(ci, 1); remC = true; }
+                        }
+                        for (var mi = mItems.length - 1; mi >= 0; mi--) {
+                            var mg = mItems[mi];
+                            if (!mg || !mg.n1M || !mg.n2M) continue;
+                            var mk = MemberGenerator.memberGeomKey(
+                                { x: mg.n1M.x / toM, y: mg.n1M.y / toM, z: mg.n1M.z / toM },
+                                { x: mg.n2M.x / toM, y: mg.n2M.y / toM, z: mg.n2M.z / toM },
+                                state.project.lengthUnit
+                            );
+                            if (mk === mem.geomKey) { mItems.splice(mi, 1); remM = true; }
+                        }
+                        if (!remC && !remM && mem.geomKey && !isPureSwap) {
+                            if (!exList.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                                exList.push({
+                                    key: mem.geomKey,
+                                    kind: mem.kind,
+                                    gridInfo: mem.gridInfo || '',
+                                    levelName: mem.levelName || '',
+                                    label: (mem.gridInfo || ('Beam #' + mem.id)) + ' (moved)'
+                                });
+                            }
+                        }
+
+                        // 2. Un-exclude destination key if previously deleted
+                        var destKey = MemberGenerator.memberGeomKey(na, nb, state.project.lengthUnit);
+                        if (!isPureSwap) {
+                            state.project.options.excludedMemberItems = exList.filter(function (ex) { return !ex || ex.key !== destKey; });
+                        } else if (!remC && !remM && mem.geomKey && !exList.some(function (ex) { return ex && ex.key === mem.geomKey; })) {
+                            exList.push({ key: mem.geomKey, kind: mem.kind, reason: 'swapped', label: (mem.gridInfo || ('Beam #' + mem.id)) + ' (swapped)' });
+                        }
+
+                        // 3. Split any receiving beam/column at the new endpoints (only when moving, not pure swap)
+                        if (!isPureSwap) {
+                            var colSplitQ = Object.create(null);
+                            var beamSplitQ = Object.create(null);
+                            [newA_M, newB_M].forEach(function (ptM) {
+                                (model.members || []).forEach(function (om) {
+                                    if (!om || om.geomKey === mem.geomKey) return;
+                                    var oa = model.nodeById[om.n1], ob = model.nodeById[om.n2];
+                                    if (!oa || !ob) return;
+                                    var oaM = { x: oa.x * toM, y: oa.y * toM, z: oa.z * toM };
+                                    var obM = { x: ob.x * toM, y: ob.y * toM, z: ob.z * toM };
+                                    var dx = obM.x - oaM.x, dy = obM.y - oaM.y, dz = obM.z - oaM.z;
+                                    var len2 = dx * dx + dy * dy + dz * dz;
+                                    var len = Math.sqrt(len2);
+                                    if (len < 0.1) return;
+                                    var t = ((ptM.x - oaM.x) * dx + (ptM.y - oaM.y) * dy + (ptM.z - oaM.z) * dz) / len2;
+                                    if (t * len <= 0.05 || (1 - t) * len <= 0.05) return;
+                                    var px = oaM.x + dx * t, py = oaM.y + dy * t, pz = oaM.z + dz * t;
+                                    if (Math.hypot(ptM.x - px, ptM.y - py, ptM.z - pz) > 0.02) return;
+                                    if (om.kind === 'column') {
+                                        var botNd = (oa.y <= ob.y) ? oa : ob;
+                                        var topNd = (oa.y <= ob.y) ? ob : oa;
+                                        if (!colSplitQ[om.geomKey]) colSplitQ[om.geomKey] = { col: om, botNd: botNd, topNd: topNd, ys: [] };
+                                        colSplitQ[om.geomKey].ys.push(ptM.y);
+                                    } else {
+                                        if (!beamSplitQ[om.geomKey]) beamSplitQ[om.geomKey] = { mem: om, pts: [] };
+                                        beamSplitQ[om.geomKey].pts.push(ptM);
+                                    }
+                                });
+                            });
+                            Object.keys(colSplitQ).forEach(function (gk) {
+                                var cq = colSplitQ[gk];
+                                splitColumnAtElevations(model, cq.col, cq.botNd, cq.topNd, cq.ys);
+                            });
+                            Object.keys(beamSplitQ).forEach(function (gk) {
+                                var bq = beamSplitQ[gk];
+                                splitBeamMemberAtPoints(model, bq.mem, bq.pts, toM);
+                            });
+                        }
+
+                        // 4. Add moved/swapped beam preserving ID, kind, section, beta & level
+                        cBeams.push({
+                            id: InputManager.uid('mvb'),
+                            label: (mem.gridInfo || ('B' + mem.id)) + (isPureSwap ? ' (Swapped)' : ' (Moved)'),
+                            kind: mem.kind || 'main_beam',
+                            levelId: mem.levelId || 'custom_2node',
+                            levelName: mem.levelName || '',
+                            widthMm: Number(mem.widthMm) || 0,
+                            depthMm: Number(mem.depthMm) || 0,
+                            beta: Number(mem.beta) || 0,
+                            preferredId: mem.id,
+                            n1M: newA_M,
+                            n2M: newB_M
+                        });
+
+                        // 5. Regenerate (automatically adjusts/merges slabs at vacated beam edge!)
+                        ensureModelGenerated();
+
+                        // 6. Auto-merge freed main beams and freed split columns at old endpoints
+                        var mergedBeamsCnt = 0, mergedColsCnt = 0;
+                        if (!isPureSwap) {
+                            mergedBeamsCnt = autoMergeFreedMainBeamsAtCoords([oldA_M, oldB_M]);
+                            mergedColsCnt = autoMergeFreedColumnsAfterBeamDelete([oldA_M, oldB_M]);
+                        }
+
+                        renderOverviewStats();
+                        renderCustomBeamsList();
+                        renderRemovedMembersList();
+                        if (ThreePreview.initialized) {
+                            ThreePreview.clearSelection();
+                            ThreePreview.updateModel(state.project, state.lastResult, true);
+                        }
+                        var notes = [];
+                        if (mergedBeamsCnt > 0) notes.push('merged ' + mergedBeamsCnt + ' main beam(s)');
+                        if (mergedColsCnt > 0) notes.push('merged ' + mergedColsCnt + ' col(s)');
+                        showToast(
+                            (isPureSwap ? ('Swapped Beam #' + mem.id + ' direction to N' + id1 + ' → N' + id2) : ('Moved Beam #' + mem.id + ' to N' + id1 + ' → N' + id2)) +
+                            (notes.length ? (' (' + notes.join(', ') + ')') : '') + '. (Ctrl+Z to undo)',
+                            'success'
+                        );
+                    }
+                }
+            ]);
+
+            if ($('cbn-swap')) $('cbn-swap').onclick = function () {
+                var a = $('cbn-n1').value;
+                $('cbn-n1').value = $('cbn-n2').value;
+                $('cbn-n2').value = a;
+                refreshPreview();
+            };
+            ['cbn-n1', 'cbn-n2'].forEach(function (id) {
+                if ($(id)) $(id).addEventListener('input', refreshPreview);
+            });
+            refreshPreview();
+        }
+        _openChangeBeamNodesModal = openChangeBeamNodesModal;
+
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').onclick = openSplitBeamNodesModal;
+        if ($('btn-change-beam-nodes')) $('btn-change-beam-nodes').onclick = function () {
+            var sel = ThreePreview.initialized ? ThreePreview.getSelectedMembers().filter(function (x) { return x && x.kind !== 'column'; }) : [];
+            if (sel.length !== 1) { showToast('Select exactly 1 beam to change Start / End nodes.', 'warning'); return; }
+            openChangeBeamNodesModal(sel[0]);
+        };
+        if ($('btn-offset-beams-face')) $('btn-offset-beams-face').onclick = function () {
+            openOffsetBeamsToColFaceModal(ThreePreview.initialized ? ThreePreview.getSelectedMembers() : []);
+        };
         if ($('btn-merge-beams')) $('btn-merge-beams').onclick = function () { mergeSelectedMainBeams(); };
         if ($('btn-merge-cols')) $('btn-merge-cols').onclick = function () { mergeSelectedColumns(); };
 

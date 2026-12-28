@@ -483,6 +483,111 @@
         return lv.category === 'floor' || lv.category === 'roof' || lv.category === 'additional';
     };
 
+    // Point-in-polygon test in XZ plane (inclusive of polygon vertices and edges within tol)
+    function pointOnSeg2D(px, pz, x1, z1, x2, z2, tol) {
+        var dx = x2 - x1, dz = z2 - z1;
+        var len2 = dx * dx + dz * dz;
+        if (len2 < 1e-12) return Math.hypot(px - x1, pz - z1) <= tol;
+        var t = Math.max(0, Math.min(1, ((px - x1) * dx + (pz - z1) * dz) / len2));
+        return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz)) <= tol;
+    }
+
+    MemberGenerator.pointInPolygonXZ = function (px, pz, poly, tol) {
+        if (!Array.isArray(poly) || poly.length < 3) return false;
+        var eps = (tol !== undefined) ? tol : 1e-4;
+        for (var e = 0, ej = poly.length - 1; e < poly.length; ej = e++) {
+            if (pointOnSeg2D(px, pz, poly[ej].x, poly[ej].z, poly[e].x, poly[e].z, eps)) return true;
+        }
+        var inside = false;
+        for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            var xi = poly[i].x, zi = poly[i].z;
+            var xj = poly[j].x, zj = poly[j].z;
+            var intersect = ((zi > pz) !== (zj > pz)) &&
+                (px < ((xj - xi) * (pz - zi)) / ((zj - zi) || 1e-12) + xi);
+            if (intersect) inside = !inside;
+        }
+        return inside;
+    };
+
+    // Resolve an optional arbitrary/zig-zag floor or roof shape (polygon of grid points OR toggled bays)
+    MemberGenerator.resolveLevelShape = function (level, grid) {
+        if (!level || !grid || !Array.isArray(grid.bays) || grid.bays.length === 0) return null;
+        var mode = level.shapeMode || (Array.isArray(level.rangePolygon) && level.rangePolygon.length >= 3 ? 'polygon' : (Array.isArray(level.rangeBays) && level.rangeBays.length > 0 ? 'bays' : null));
+        if (!mode) return null;
+        var tol = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
+        var allowedBaySet = Object.create(null);
+        var allowedGridPtSet = Object.create(null);
+        var polyPts = [];
+        var includedCount = 0;
+
+        if (mode === 'polygon') {
+            var rawPoly = Array.isArray(level.rangePolygon) ? level.rangePolygon : [];
+            if (rawPoly.length < 3) return null;
+            rawPoly.forEach(function (tok) {
+                var hits = Geometry.resolveGridLocations(String(tok || '').trim(), grid);
+                if (hits && hits.length > 0) polyPts.push({ x: hits[0].x, z: hits[0].z, label: String(tok || '').trim() });
+            });
+            if (polyPts.length < 3) return null;
+            for (var bi = 0; bi < grid.bays.length; bi++) {
+                var bay = grid.bays[bi];
+                var cx = (bay.x1 + bay.x2) * 0.5;
+                var cz = (bay.z1 + bay.z2) * 0.5;
+                if (MemberGenerator.pointInPolygonXZ(cx, cz, polyPts, tol)) {
+                    allowedBaySet[bay.ix + ',' + bay.iz] = true;
+                    allowedGridPtSet[bay.ix + ',' + bay.iz] = true;
+                    allowedGridPtSet[(bay.ix + 1) + ',' + bay.iz] = true;
+                    allowedGridPtSet[bay.ix + ',' + (bay.iz + 1)] = true;
+                    allowedGridPtSet[(bay.ix + 1) + ',' + (bay.iz + 1)] = true;
+                    includedCount++;
+                }
+            }
+        } else if (mode === 'bays') {
+            var rawBays = Array.isArray(level.rangeBays) ? level.rangeBays : [];
+            if (rawBays.length === 0) return null;
+            var bayKeySet = Object.create(null);
+            rawBays.forEach(function (tk) { bayKeySet[String(tk || '').trim()] = true; });
+            for (var bj = 0; bj < grid.bays.length; bj++) {
+                var b2 = grid.bays[bj];
+                var lblKey = grid.xLabels[b2.ix] + '|' + grid.zLabels[b2.iz];
+                var idxKey = b2.ix + ',' + b2.iz;
+                if (bayKeySet[lblKey] || bayKeySet[idxKey]) {
+                    allowedBaySet[idxKey] = true;
+                    allowedGridPtSet[b2.ix + ',' + b2.iz] = true;
+                    allowedGridPtSet[(b2.ix + 1) + ',' + b2.iz] = true;
+                    allowedGridPtSet[b2.ix + ',' + (b2.iz + 1)] = true;
+                    allowedGridPtSet[(b2.ix + 1) + ',' + (b2.iz + 1)] = true;
+                    includedCount++;
+                }
+            }
+        } else {
+            return null;
+        }
+
+        if (includedCount === 0) return null;
+        var ixMin = Infinity, ixMax = -Infinity, izMin = Infinity, izMax = -Infinity;
+        Object.keys(allowedBaySet).forEach(function (k) {
+            var parts = k.split(',');
+            var ix = parseInt(parts[0], 10), iz = parseInt(parts[1], 10);
+            if (ix < ixMin) ixMin = ix;
+            if (ix + 1 > ixMax) ixMax = ix + 1;
+            if (iz < izMin) izMin = iz;
+            if (iz + 1 > izMax) izMax = iz + 1;
+        });
+        return {
+            mode: mode,
+            pts: polyPts,
+            allowedBaySet: allowedBaySet,
+            allowedGridPtSet: allowedGridPtSet,
+            includedCount: includedCount,
+            ixMin: ixMin,
+            ixMax: ixMax,
+            izMin: izMin,
+            izMax: izMax,
+            hasXEdge: function (ix, iz) { return Boolean(allowedBaySet[ix + ',' + (iz - 1)] || allowedBaySet[ix + ',' + iz]); },
+            hasZEdge: function (ix, iz) { return Boolean(allowedBaySet[(ix - 1) + ',' + iz] || allowedBaySet[ix + ',' + iz]); }
+        };
+    };
+
     MemberGenerator.computeLevelPlan = function (project, grid, level) {
         var opt = project.options || {};
         var slabs = project.slabs || {};
@@ -498,14 +603,15 @@
         var doSlab = doSlabMesh || doSlabPanels;
         var meshSize = doSlabMesh ? Number(slabs.meshSize) : 0;
 
-        // Per-level optional X / Z grid range (floors, roofs & additional levels only — never Tie or Plinth)
+        // Per-level optional X / Z grid range OR arbitrary zig-zag polygon/bay shape (floors, roofs & additional levels only)
         var allowGridRange = !isTieLv && level.category !== 'plinth' && level.category !== 'founding';
-        var xRng = (allowGridRange && Geometry.parseGridRangeIndices) ? Geometry.parseGridRangeIndices(level.xRange, grid.xLabels) : null;
-        var zRng = (allowGridRange && Geometry.parseGridRangeIndices) ? Geometry.parseGridRangeIndices(level.zRange, grid.zLabels) : null;
-        var ixMin = xRng ? xRng.minIdx : 0;
-        var ixMax = xRng ? xRng.maxIdx : (grid.xCoords.length - 1);
-        var izMin = zRng ? zRng.minIdx : 0;
-        var izMax = zRng ? zRng.maxIdx : (grid.zCoords.length - 1);
+        var customShape = (allowGridRange && MemberGenerator.resolveLevelShape) ? MemberGenerator.resolveLevelShape(level, grid) : null;
+        var xRng = (!customShape && allowGridRange && Geometry.parseGridRangeIndices) ? Geometry.parseGridRangeIndices(level.xRange, grid.xLabels) : null;
+        var zRng = (!customShape && allowGridRange && Geometry.parseGridRangeIndices) ? Geometry.parseGridRangeIndices(level.zRange, grid.zLabels) : null;
+        var ixMin = customShape ? customShape.ixMin : (xRng ? xRng.minIdx : 0);
+        var ixMax = customShape ? customShape.ixMax : (xRng ? xRng.maxIdx : (grid.xCoords.length - 1));
+        var izMin = customShape ? customShape.izMin : (zRng ? zRng.minIdx : 0);
+        var izMax = customShape ? customShape.izMax : (zRng ? zRng.maxIdx : (grid.zCoords.length - 1));
 
         // Global gridline split coordinates (for T-junctions & optional slab mesh splitting)
         var xLineSplits = grid.xCoords.map(function () { return []; });
@@ -518,8 +624,12 @@
         var opTol = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
         for (var b = 0; b < grid.bays.length; b++) {
             var bay = grid.bays[b];
-            // Skip bays outside the level's optional X / Z grid range
-            if (bay.ix < ixMin || bay.ix >= ixMax || bay.iz < izMin || bay.iz >= izMax) continue;
+            // Skip bays outside the level's optional zig-zag shape or X / Z grid range
+            if (customShape) {
+                if (!customShape.allowedBaySet[bay.ix + ',' + bay.iz]) continue;
+            } else if (bay.ix < ixMin || bay.ix >= ixMax || bay.iz < izMin || bay.iz >= izMax) {
+                continue;
+            }
             // Skip bay ONLY when wholly covered by an opening; partially-cut bays trim around the exact cutout below!
             var fullyInOpening = resolvedOpenings.some(function (op) {
                 return MemberGenerator.levelMatchesOpening(level, op) &&
@@ -620,6 +730,7 @@
 
         return {
             level: level,
+            customShape: customShape,
             xRange: { minIdx: ixMin, maxIdx: ixMax },
             zRange: { minIdx: izMin, maxIdx: izMax },
             bayPlans: bayPlans,
@@ -654,6 +765,12 @@
         (opt.memberBetaOverrides || []).forEach(function (ov) {
             if (ov && ov.key && isFinite(Number(ov.beta))) {
                 betaOverrideByKey[ov.key] = Geometry.round(Number(ov.beta), 2);
+            }
+        });
+        var offsetOverrideByKey = Object.create(null);
+        (opt.memberOffsets || []).forEach(function (ov) {
+            if (ov && ov.key && (ov.startM || ov.endM)) {
+                offsetOverrideByKey[ov.key] = ov;
             }
         });
         var sizeOverrideByKey = Object.create(null);
@@ -719,6 +836,19 @@
                 }
             }
 
+            var offOv = offsetOverrideByKey[geomKey] || null;
+            var offStartM = null, offEndM = null, offMode = '';
+            if (offOv) {
+                var mScaleOff = (grid.unit === 'MILLIMETER') ? 0.001 : 1.0;
+                var n1Ck = Geometry.coordKey(n1.x * mScaleOff, n1.y * mScaleOff, n1.z * mScaleOff, 4);
+                var flipOff = (offOv.n1Key && offOv.n1Key !== n1Ck);
+                var rawS = flipOff ? offOv.endM : offOv.startM;
+                var rawE = flipOff ? offOv.startM : offOv.endM;
+                offStartM = { x: Number(rawS && rawS.x) || 0, y: Number(rawS && rawS.y) || 0, z: Number(rawS && rawS.z) || 0 };
+                offEndM = { x: Number(rawE && rawE.x) || 0, y: Number(rawE && rawE.y) || 0, z: Number(rawE && rawE.z) || 0 };
+                offMode = offOv.mode || 'custom';
+            }
+
             var mem = {
                 id: nextMemId++,
                 n1: n1.id,
@@ -738,6 +868,9 @@
                 diaMm: (effKind === 'column' && effShape === 'circular') ? effDiaMm : 0,
                 hasSizeOverride: hasSzOv,
                 beta: effectiveBeta,
+                offsetStartM: offStartM,
+                offsetEndM: offEndM,
+                offsetMode: offMode,
                 bayKey: data.bayKey || '',
                 bayLabel: data.bayLabel || '',
                 secRole: data.secRole || '',
@@ -781,6 +914,9 @@
         function isGridPtInLevelRange(lv, ix, iz) {
             var plan = levelPlans[lv.id];
             if (!plan) return true;
+            if (plan.customShape) {
+                return Boolean(plan.customShape.allowedGridPtSet[ix + ',' + iz]);
+            }
             var xr = plan.xRange, zr = plan.zRange;
             return (!xr || (ix >= xr.minIdx && ix <= xr.maxIdx)) &&
                    (!zr || (iz >= zr.minIdx && iz <= zr.maxIdx));
@@ -1273,7 +1409,10 @@
             for (var cgx = 0; cgx < grid.xCoords.length; cgx++) {
                 colGrid[cgx] = [];
                 for (var cgz = 0; cgz < grid.zCoords.length; cgz++) {
-                    colGrid[cgx][cgz] = (cgx >= ixMin && cgx <= ixMax && cgz >= izMin && cgz <= izMax)
+                    var inLvlShape = plan.customShape
+                        ? Boolean(plan.customShape.allowedGridPtSet[cgx + ',' + cgz])
+                        : (cgx >= ixMin && cgx <= ixMax && cgz >= izMin && cgz <= izMax);
+                    colGrid[cgx][cgz] = inLvlShape
                         ? hasMainColAtLv(grid.xLabels[cgx], grid.zLabels[cgz], grid.xCoords[cgx], grid.zCoords[cgz])
                         : false;
                 }
@@ -1282,6 +1421,7 @@
             // Does a perpendicular Z-running main beam genuinely cross grid intersection (ix, iz)?
             function hasCrossZMainBeam(ix, iz) {
                 if (isTieLv && ix !== ixMin && ix !== ixMax) return false;
+                if (plan.customShape && !plan.customShape.hasZEdge(ix, iz - 1) && !plan.customShape.hasZEdge(ix, iz)) return false;
                 var hasBelow = false, hasAbove = false;
                 for (var zB = izMin; zB < iz; zB++) { if (colGrid[ix][zB]) { hasBelow = true; break; } }
                 for (var zA = iz + 1; zA <= izMax; zA++) { if (colGrid[ix][zA]) { hasAbove = true; break; } }
@@ -1290,6 +1430,7 @@
             // Does a perpendicular X-running main beam genuinely cross grid intersection (ix, iz)?
             function hasCrossXMainBeam(ix, iz) {
                 if (isTieLv && iz !== izMin && iz !== izMax) return false;
+                if (plan.customShape && !plan.customShape.hasXEdge(ix - 1, iz) && !plan.customShape.hasXEdge(ix, iz)) return false;
                 var hasLeft = false, hasRight = false;
                 for (var xL = ixMin; xL < ix; xL++) { if (colGrid[xL][iz]) { hasLeft = true; break; } }
                 for (var xR = ix + 1; xR <= ixMax; xR++) { if (colGrid[xR][iz]) { hasRight = true; break; } }
@@ -1301,19 +1442,38 @@
             // - When columns are 2+ bays apart (deleted interior column(s)), each remaining column's
             //   beam STOPS at the first intersection with a crossing perpendicular main beam,
             //   leaving any unsupported middle bay(s) open (no beam).
-            function computeMainBeamSpans(minIdx, maxIdx, hasColFn, hasCrossFn, keepPerimFn) {
-                var colIdxs = [];
-                for (var k = minIdx; k <= maxIdx; k++) {
-                    if (hasColFn(k)) colIdxs.push(k);
-                }
+            // - For zig-zag / arbitrary-shape floors, NEVER emit beam edges across empty notches or courtyards!
+            function computeMainBeamSpans(minIdx, maxIdx, hasColFn, hasCrossFn, keepPerimFn, edgeAllowedFn) {
                 var segMap = Object.create(null);
                 var segs = [];
                 function addSeg(a, b) {
                     if (a >= b) return;
+                    if (typeof edgeAllowedFn === 'function') {
+                        // Split into maximal contiguous allowed sub-runs so concave notches/courtyards stay completely open
+                        var runStart = -1;
+                        for (var ek = a; ek < b; ek++) {
+                            if (edgeAllowedFn(ek)) {
+                                if (runStart === -1) runStart = ek;
+                            } else if (runStart !== -1) {
+                                var rk = runStart + '-' + ek;
+                                if (!segMap[rk]) { segMap[rk] = true; segs.push({ i1: runStart, i2: ek }); }
+                                runStart = -1;
+                            }
+                        }
+                        if (runStart !== -1) {
+                            var rk2 = runStart + '-' + b;
+                            if (!segMap[rk2]) { segMap[rk2] = true; segs.push({ i1: runStart, i2: b }); }
+                        }
+                        return;
+                    }
                     var key = a + '-' + b;
                     if (segMap[key]) return;
                     segMap[key] = true;
                     segs.push({ i1: a, i2: b });
+                }
+                var colIdxs = [];
+                for (var k = minIdx; k <= maxIdx; k++) {
+                    if (hasColFn(k)) colIdxs.push(k);
                 }
                 for (var ci = 0; ci < colIdxs.length - 1; ci++) {
                     var c1 = colIdxs[ci], c2 = colIdxs[ci + 1];
@@ -1335,6 +1495,20 @@
                         }
                     }
                 }
+                // If the start or end column on this gridline was deleted, extend from the nearest
+                // remaining column back to the nearest crossing perpendicular main beam (never past an empty notch).
+                if (colIdxs.length > 0) {
+                    var firstCol = colIdxs[0];
+                    for (var bl = firstCol - 1; bl >= minIdx; bl--) {
+                        if (typeof edgeAllowedFn === 'function' && !edgeAllowedFn(bl)) break;
+                        if (hasCrossFn(bl)) { addSeg(bl, firstCol); break; }
+                    }
+                    var lastCol = colIdxs[colIdxs.length - 1];
+                    for (var ar = lastCol + 1; ar <= maxIdx; ar++) {
+                        if (typeof edgeAllowedFn === 'function' && !edgeAllowedFn(ar - 1)) break;
+                        if (hasCrossFn(ar)) { addSeg(lastCol, ar); break; }
+                    }
+                }
                 if (typeof keepPerimFn === 'function') {
                     for (var pk = minIdx; pk < maxIdx; pk++) {
                         if (keepPerimFn(pk)) addSeg(pk, pk + 1);
@@ -1345,11 +1519,124 @@
             }
 
             // 1. Main Beams along X-direction (on each Z gridline)
-            //    On Tie Beam levels: ONLY building periphery lines (iz === izMin || iz === izMax).
-            //    On ALL levels (Plinth, Tie, Floor, Roof): stops at first crossing main beam when interior columns are deleted.
-            if (opt.genMainBeams) {
+            //    On Tie Beam levels: STRICTLY follow the outer periphery of the Slab / Beams level IMMEDIATELY above.
+            //    If no slab or beam level exists immediately above, NO tie beams are modelled.
+            if (isTieLv && opt.genMainBeams) {
+                var tieSortedLvs = levels.slice().sort(function (a, b) { return a.elevation - b.elevation; });
+                var aboveLv = null;
+                for (var tli = 0; tli < tieSortedLvs.length; tli++) {
+                    var candLv = tieSortedLvs[tli];
+                    if (candLv.elevation <= lv.elevation + 1e-5) continue;
+                    if (isTieCategory(candLv.category)) continue;
+                    aboveLv = candLv;
+                    break;
+                }
+                var abovePlan = aboveLv ? levelPlans[aboveLv.id] : null;
+                if (!aboveLv || (!aboveLv.hasSlab && !aboveLv.hasBeams) || !abovePlan) {
+                    // Nothing immediately above this tie level -> model ZERO tie beams here
+                } else {
+                    var aboveBaySet = Object.create(null);
+                    var aboveBayCnt = 0;
+                    if (abovePlan.customShape && abovePlan.customShape.allowedBaySet) {
+                        Object.keys(abovePlan.customShape.allowedBaySet).forEach(function (bk) {
+                            aboveBaySet[bk] = true;
+                            aboveBayCnt++;
+                        });
+                    } else if (Array.isArray(abovePlan.bayPlans)) {
+                        abovePlan.bayPlans.forEach(function (bp) {
+                            if (bp && bp.bay) {
+                                aboveBaySet[bp.bay.ix + ',' + bp.bay.iz] = true;
+                                aboveBayCnt++;
+                            }
+                        });
+                    }
+                    if (aboveBayCnt > 0) {
+                        // Emit contiguous periphery runs split cleanly at existing column intersections on `lv`
+                        var emitTieRun = function (dir, fixedIdx, r1, r2) {
+                            var splitIdxs = [r1];
+                            for (var sk = r1 + 1; sk < r2; sk++) {
+                                var hasC = (dir === 'X') ? colGrid[sk][fixedIdx] : colGrid[fixedIdx][sk];
+                                if (hasC) splitIdxs.push(sk);
+                            }
+                            splitIdxs.push(r2);
+                            for (var si = 0; si < splitIdxs.length - 1; si++) {
+                                var iA = splitIdxs[si], iB = splitIdxs[si + 1];
+                                if (dir === 'X') {
+                                    var tz = grid.zCoords[fixedIdx];
+                                    var tzLbl = grid.zLabels[fixedIdx];
+                                    var tx1 = grid.xCoords[iA], tx2 = grid.xCoords[iB];
+                                    var txLbl1 = grid.xLabels[iA], txLbl2 = grid.xLabels[iB];
+                                    if (isBeamExcluded(excludedBeams, lv.name, tzLbl, txLbl1, txLbl2)) continue;
+                                    var bpTX = resolveBeamProps(project, lv, false, 'X', tzLbl);
+                                    var nTa = nodeRegistry.getOrCreate(tx1, lv.elevation, tz, { kind: 'primary', levelId: lv.id, levelName: lv.name });
+                                    var nTb = nodeRegistry.getOrCreate(tx2, lv.elevation, tz, { kind: 'primary', levelId: lv.id, levelName: lv.name });
+                                    addMember(nTa, nTb, {
+                                        kind: 'main_beam',
+                                        levelId: lv.id,
+                                        levelName: lv.name,
+                                        direction: 'X',
+                                        gridInfo: tzLbl + ':' + txLbl1 + '-' + txLbl2,
+                                        widthMm: bpTX.widthMm,
+                                        depthMm: bpTX.depthMm,
+                                        beta: 0,
+                                        source: 'Periphery Tie Beam X on ' + tzLbl + ' (' + lv.name + ')'
+                                    });
+                                } else {
+                                    var tx = grid.xCoords[fixedIdx];
+                                    var txLbl = grid.xLabels[fixedIdx];
+                                    var tz1 = grid.zCoords[iA], tz2 = grid.zCoords[iB];
+                                    var tzLbl1 = grid.zLabels[iA], tzLbl2 = grid.zLabels[iB];
+                                    if (isBeamExcluded(excludedBeams, lv.name, txLbl, tzLbl1, tzLbl2)) continue;
+                                    var bpTZ = resolveBeamProps(project, lv, false, 'Z', txLbl);
+                                    var nTza = nodeRegistry.getOrCreate(tx, lv.elevation, tz1, { kind: 'primary', levelId: lv.id, levelName: lv.name });
+                                    var nTzb = nodeRegistry.getOrCreate(tx, lv.elevation, tz2, { kind: 'primary', levelId: lv.id, levelName: lv.name });
+                                    addMember(nTza, nTzb, {
+                                        kind: 'main_beam',
+                                        levelId: lv.id,
+                                        levelName: lv.name,
+                                        direction: 'Z',
+                                        gridInfo: txLbl + ':' + tzLbl1 + '-' + tzLbl2,
+                                        widthMm: bpTZ.widthMm,
+                                        depthMm: bpTZ.depthMm,
+                                        beta: 0,
+                                        source: 'Periphery Tie Beam Z on ' + txLbl + ' (' + lv.name + ')'
+                                    });
+                                }
+                            }
+                        };
+
+                        // X-running periphery edges (XOR of bordering bays along Z)
+                        for (var tiz = 0; tiz < grid.zCoords.length; tiz++) {
+                            var runStartX = -1;
+                            for (var tix = 0; tix < grid.xCoords.length - 1; tix++) {
+                                var isPerimX = Boolean(aboveBaySet[tix + ',' + (tiz - 1)]) !== Boolean(aboveBaySet[tix + ',' + tiz]);
+                                if (isPerimX) {
+                                    if (runStartX === -1) runStartX = tix;
+                                } else if (runStartX !== -1) {
+                                    emitTieRun('X', tiz, runStartX, tix);
+                                    runStartX = -1;
+                                }
+                            }
+                            if (runStartX !== -1) emitTieRun('X', tiz, runStartX, grid.xCoords.length - 1);
+                        }
+                        // Z-running periphery edges (XOR of bordering bays along X)
+                        for (var tix2 = 0; tix2 < grid.xCoords.length; tix2++) {
+                            var runStartZ = -1;
+                            for (var tiz2 = 0; tiz2 < grid.zCoords.length - 1; tiz2++) {
+                                var isPerimZ = Boolean(aboveBaySet[(tix2 - 1) + ',' + tiz2]) !== Boolean(aboveBaySet[tix2 + ',' + tiz2]);
+                                if (isPerimZ) {
+                                    if (runStartZ === -1) runStartZ = tiz2;
+                                } else if (runStartZ !== -1) {
+                                    emitTieRun('Z', tix2, runStartZ, tiz2);
+                                    runStartZ = -1;
+                                }
+                            }
+                            if (runStartZ !== -1) emitTieRun('Z', tix2, runStartZ, grid.zCoords.length - 1);
+                        }
+                    }
+                }
+            } else if (opt.genMainBeams) {
                 for (var iz = izMin; iz <= izMax; iz++) {
-                    if (isTieLv && iz !== izMin && iz !== izMax) continue;
                     var z = grid.zCoords[iz];
                     var zLabel = grid.zLabels[iz];
                     var bpMainX = resolveBeamProps(project, lv, false, 'X', zLabel);
@@ -1357,7 +1644,8 @@
                         ixMin, ixMax,
                         function (k) { return colGrid[k][iz]; },
                         function (k) { return hasCrossZMainBeam(k, iz); },
-                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'X', z, grid.xCoords[k], grid.xCoords[k + 1]); }
+                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'X', z, grid.xCoords[k], grid.xCoords[k + 1]); },
+                        plan.customShape ? function (k) { return plan.customShape.hasXEdge(k, iz); } : null
                     );
                     for (var xsi = 0; xsi < xSpans.length; xsi++) {
                         var spX = xSpans[xsi];
@@ -1410,7 +1698,8 @@
                         izMin, izMax,
                         function (k) { return colGrid[ix2][k]; },
                         function (k) { return hasCrossXMainBeam(ix2, k); },
-                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'Z', x, grid.zCoords[k], grid.zCoords[k + 1]); }
+                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'Z', x, grid.zCoords[k], grid.zCoords[k + 1]); },
+                        plan.customShape ? function (k) { return plan.customShape.hasZEdge(ix2, k); } : null
                     );
                     for (var zsi = 0; zsi < zSpans.length; zsi++) {
                         var spZ = zSpans[zsi];
@@ -1513,6 +1802,47 @@
             var hasAnyBayOv = Object.keys(opt.baySecOverrides || {}).length > 0;
             var autoSecOnLv = (!isTieLv && !(isPlinthLv && !opt.includePlinthSecondaryBeams) && opt.genSecBeams && Boolean(opt.beamArrangement));
             if (autoSecOnLv || hasAnyBayOv) {
+                var secSupTol = (grid.unit === 'MILLIMETER') ? 5.0 : 0.005;
+                var lvMainZSegs = [];
+                var lvMainXSegs = [];
+                var lvColXZ = [];
+                members.forEach(function (em) {
+                    if (!em) return;
+                    var ea = nodeRegistry.getById(em.n1), eb = nodeRegistry.getById(em.n2);
+                    if (!ea || !eb) return;
+                    if (em.kind === 'column') {
+                        if (Math.abs(ea.y - lv.elevation) <= secSupTol || Math.abs(eb.y - lv.elevation) <= secSupTol) {
+                            lvColXZ.push({ x: ea.x, z: ea.z });
+                        }
+                        return;
+                    }
+                    if (Math.abs(ea.y - lv.elevation) > secSupTol || Math.abs(eb.y - lv.elevation) > secSupTol) return;
+                    if (Math.abs(ea.x - eb.x) <= secSupTol) {
+                        lvMainZSegs.push({ x: (ea.x + eb.x) * 0.5, z1: Math.min(ea.z, eb.z), z2: Math.max(ea.z, eb.z) });
+                    } else if (Math.abs(ea.z - eb.z) <= secSupTol) {
+                        lvMainXSegs.push({ z: (ea.z + eb.z) * 0.5, x1: Math.min(ea.x, eb.x), x2: Math.max(ea.x, eb.x) });
+                    }
+                });
+                function hasSupportAtX(xVal, zVal) {
+                    for (var i = 0; i < lvMainZSegs.length; i++) {
+                        var s = lvMainZSegs[i];
+                        if (Math.abs(s.x - xVal) <= secSupTol && zVal >= s.z1 - secSupTol && zVal <= s.z2 + secSupTol) return true;
+                    }
+                    for (var j = 0; j < lvColXZ.length; j++) {
+                        if (Math.abs(lvColXZ[j].x - xVal) <= secSupTol && Math.abs(lvColXZ[j].z - zVal) <= secSupTol) return true;
+                    }
+                    return false;
+                }
+                function hasSupportAtZ(zVal, xVal) {
+                    for (var i = 0; i < lvMainXSegs.length; i++) {
+                        var s = lvMainXSegs[i];
+                        if (Math.abs(s.z - zVal) <= secSupTol && xVal >= s.x1 - secSupTol && xVal <= s.x2 + secSupTol) return true;
+                    }
+                    for (var j = 0; j < lvColXZ.length; j++) {
+                        if (Math.abs(lvColXZ[j].x - xVal) <= secSupTol && Math.abs(lvColXZ[j].z - zVal) <= secSupTol) return true;
+                    }
+                    return false;
+                }
                 for (var bi = 0; bi < plan.bayPlans.length; bi++) {
                     var bpl = plan.bayPlans[bi];
                     var bay = bpl.bay;
@@ -1524,6 +1854,8 @@
                     if (sec.dir === 'X') {
                         var ptsXBase = splitAtMesh ? bpl.meshXs : uniqueSorted([bay.x1, bay.x2].concat(sec.crossSplitX || []), dec);
                         sec.zStations.forEach(function (zv, idx) {
+                            // Never emit a floating secondary beam if either boundary main beam is missing (e.g. deleted columns)
+                            if (!sec.isCustom && (!hasSupportAtX(bay.x1, zv) || !hasSupportAtX(bay.x2, zv))) return;
                             for (var p = 0; p < ptsXBase.length - 1; p++) {
                                 var nA = nodeRegistry.getOrCreate(ptsXBase[p], lv.elevation, zv, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
                                 var nB = nodeRegistry.getOrCreate(ptsXBase[p + 1], lv.elevation, zv, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
@@ -1549,6 +1881,8 @@
                     } else if (sec.dir === 'Z') {
                         var ptsZBase = splitAtMesh ? bpl.meshZs : uniqueSorted([bay.z1, bay.z2].concat(sec.crossSplitZ || []), dec);
                         sec.xStations.forEach(function (xv, idx) {
+                            // Never emit a floating secondary beam if either boundary main beam is missing (e.g. deleted columns)
+                            if (!sec.isCustom && (!hasSupportAtZ(bay.z1, xv) || !hasSupportAtZ(bay.z2, xv))) return;
                             for (var pz = 0; pz < ptsZBase.length - 1; pz++) {
                                 var nAz = nodeRegistry.getOrCreate(xv, lv.elevation, ptsZBase[pz], { kind: 'secondary', levelId: lv.id, levelName: lv.name });
                                 var nBz = nodeRegistry.getOrCreate(xv, lv.elevation, ptsZBase[pz + 1], { kind: 'secondary', levelId: lv.id, levelName: lv.name });
@@ -1879,7 +2213,10 @@
                         var addOvDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[addBKey]) || null;
                         var addBayOv = (opt.baySecOverrides && opt.baySecOverrides[addBKey]) || null;
                         var addLvSecCnt = MemberGenerator.resolveSecCountForLevel(flv, opt);
-                        var nSec = allowAddSec ? getBaySecondaryPlan(nBay, opt.beamArrangement, addLvSecCnt, dec, addOvDir, addBayOv, grid.unit) : { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false };
+                        var addAutoEval = (opt.beamArrangement === 'sec_auto_is456' && allowAddSec && !addBayOv)
+                            ? MemberGenerator.evaluateAutoSecondaryBay(nBay, flv, project, grid.unit)
+                            : null;
+                        var nSec = allowAddSec ? getBaySecondaryPlan(nBay, opt.beamArrangement, addLvSecCnt, dec, addOvDir, addBayOv, grid.unit, addAutoEval) : { xStations: [], zStations: [], dir: null, crossBeams: [], crossSplitX: [], crossSplitZ: [], isCustom: false, autoEval: addAutoEval };
 
                         // Register secondary T-junction splits on bay boundary edges
                         if (opt.splitMainAtSecondary !== false) {
@@ -2277,7 +2614,10 @@
                         var rzBKey = MemberGenerator.bayKey(rzp.elevation, subBay.x1, subBay.z1, subBay.x2, subBay.z2, grid.unit);
                         var rzOvDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[rzBKey]) || null;
                         var rzBayOv = (opt.baySecOverrides && opt.baySecOverrides[rzBKey]) || null;
-                        var secPlan = getBaySecondaryPlan(subBay, rzSecDir, rzSecCount, dec, rzOvDir, rzBayOv, grid.unit);
+                        var rzAutoEval = (rzSecDir === 'sec_auto_is456' && !rzBayOv)
+                            ? MemberGenerator.evaluateAutoSecondaryBay(subBay, { id: 'rz', name: rzp.name, category: 'floor', hasSlab: rzp.hasSlab, slabThicknessMm: rzp.thicknessMm }, project, grid.unit)
+                            : null;
+                        var secPlan = getBaySecondaryPlan(subBay, rzSecDir, rzSecCount, dec, rzOvDir, rzBayOv, grid.unit, rzAutoEval);
                         secPlan.xStations.forEach(function (xv) { rzSecXStations.push(xv); });
                         secPlan.zStations.forEach(function (zv) { rzSecZStations.push(zv); });
                         (secPlan.crossSplitX || []).forEach(function (xv) { rzSecXStations.push(xv); });

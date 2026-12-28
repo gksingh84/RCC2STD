@@ -1451,6 +1451,27 @@
 
         // 3. Members (Columns, Main Beams, Secondary Beams, Additional Beams)
         var isExtruded = (ThreePreview.state.mode === 'extruded');
+        // Shared crisp STAAD.Pro-style open-circle release marker texture (wireframe mode)
+        var releaseSpriteMat = null;
+        if (!isExtruded && typeof document !== 'undefined') {
+            var rcCanvas = document.createElement('canvas');
+            rcCanvas.width = 64;
+            rcCanvas.height = 64;
+            var rCtx = rcCanvas.getContext('2d');
+            if (rCtx) {
+                rCtx.clearRect(0, 0, 64, 64);
+                rCtx.beginPath();
+                rCtx.arc(32, 32, 20, 0, Math.PI * 2);
+                rCtx.fillStyle = '#ffffff';
+                rCtx.fill();
+                rCtx.lineWidth = 10;
+                rCtx.strokeStyle = '#dc2626';
+                rCtx.stroke();
+            }
+            var rcTex = new THREE.CanvasTexture(rcCanvas);
+            releaseSpriteMat = new THREE.SpriteMaterial({ map: rcTex, transparent: true, depthTest: false, depthWrite: false });
+        }
+        var relMarkerSize = Math.max(0.24, Math.min(0.42, span * 0.011));
         var groupMap = {
             column: ThreePreview.groups.columns,
             main_beam: ThreePreview.groups.main_beams,
@@ -1498,11 +1519,16 @@
                 } else {
                     var wM = Math.max(0.12, (m.widthMm || 250) / 1000);
                     var dM = Math.max(0.15, (m.depthMm || 400) / 1000);
-                    var geomBeam = new THREE.BoxGeometry(wM, dM, len);
+                    var offSM = m.offsetStartM || null;
+                    var offEM = m.offsetEndM || null;
+                    var pStart = offSM ? new THREE.Vector3(v1.x + offSM.x, v1.y + offSM.y, v1.z + offSM.z) : v1;
+                    var pEnd = offEM ? new THREE.Vector3(v2.x + offEM.x, v2.y + offEM.y, v2.z + offEM.z) : v2;
+                    var pMid = new THREE.Vector3().addVectors(pStart, pEnd).multiplyScalar(0.5);
+                    var geomBeam = new THREE.BoxGeometry(wM, dM, pStart.distanceTo(pEnd) || len);
                     var matBeam = new THREE.MeshLambertMaterial({ color: colorHex });
                     mesh = new THREE.Mesh(geomBeam, matBeam);
-                    mesh.position.set(mid.x, mid.y, mid.z);
-                    mesh.lookAt(v2);
+                    mesh.position.set(pMid.x, pMid.y, pMid.z);
+                    mesh.lookAt(pEnd);
                     if (Math.abs(m.beta || 0) > 1e-3) {
                         // Rotate beam cross-section about its longitudinal axis (local Z after lookAt)
                         mesh.rotateZ((m.beta * Math.PI) / 180);
@@ -1512,6 +1538,29 @@
                 var lineGeom = new THREE.BufferGeometry().setFromPoints([v1, v2]);
                 var lineMat = new THREE.LineBasicMaterial({ color: colorHex });
                 mesh = new THREE.Line(lineGeom, lineMat);
+                // Show STAAD.Pro-style open-circle hinge markers at released START / END in wireframe mode
+                if (releaseSpriteMat && (m.releaseStart || m.releaseEnd) && len > 0.15) {
+                    var dirUnit = new THREE.Vector3().subVectors(v2, v1).normalize();
+                    var offDist = Math.min(len * 0.16, Math.max(0.32, span * 0.014));
+                    if (m.releaseStart) {
+                        var spS = new THREE.Sprite(releaseSpriteMat);
+                        spS.position.copy(v1).addScaledVector(dirUnit, offDist);
+                        spS.scale.set(relMarkerSize, relMarkerSize, 1);
+                        spS.renderOrder = 25;
+                        spS.userData.isReleaseMarker = true;
+                        spS.userData.releaseTooltip = 'Member #' + m.id + ' START RELEASE: ' + m.releaseStart;
+                        targetGroup.add(spS);
+                    }
+                    if (m.releaseEnd) {
+                        var spE = new THREE.Sprite(releaseSpriteMat);
+                        spE.position.copy(v2).addScaledVector(dirUnit, -offDist);
+                        spE.scale.set(relMarkerSize, relMarkerSize, 1);
+                        spE.renderOrder = 25;
+                        spE.userData.isReleaseMarker = true;
+                        spE.userData.releaseTooltip = 'Member #' + m.id + ' END RELEASE: ' + m.releaseEnd;
+                        targetGroup.add(spE);
+                    }
+                }
             }
 
             mesh.userData.origColor = colorHex;
@@ -1546,6 +1595,9 @@
                 depthMm: m.depthMm || 0,
                 hasSizeOverride: Boolean(m.hasSizeOverride),
                 hasKindOverride: Boolean(m.hasKindOverride),
+                offsetStartM: m.offsetStartM || null,
+                offsetEndM: m.offsetEndM || null,
+                offsetMode: m.offsetMode || '',
                 level: m.levelName,
                 releases: (m.releaseStart || m.releaseEnd)
                     ? [m.releaseStart ? ('START ' + m.releaseStart) : '', m.releaseEnd ? ('END ' + m.releaseEnd) : ''].filter(Boolean).join(' | ')

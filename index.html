@@ -680,6 +680,7 @@
                                         <th style="width:118px;">Slab Thk (mm)</th>
                                         <th style="width:108px;" title="Optional X grid range for partial floor, e.g. X1-X4. Leave blank for full grid.">X Grid Range</th>
                                         <th style="width:108px;" title="Optional Z grid range for partial floor, e.g. Z1-Z3. Leave blank for full grid.">Z Grid Range</th>
+                                        <th style="width:138px;" title="Pick a zig-zag or arbitrary floor/roof shape by clicking grid points (polygon) or toggling individual bays.">Floor Shape</th>
                                         <th style="width:96px;">Action</th>
                                     </tr>
                                 </thead>
@@ -2369,6 +2370,8 @@
                                 <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;">+ Add Sec. Beam Between Beams...</button>
                                 <button class="btn btn-sm btn-success" id="btn-add-tertiary-beam" disabled style="width:100%;" title="Select 1 Main + 1 Secondary beam, OR 2 parallel Secondary beams at the same level, to add perpendicular tertiary beam(s) with automatic FE node splitting">+ Add Tertiary Beam (Main↔Sec / Sec↔Sec)...</button>
                                 <button class="btn btn-sm" id="btn-split-beam-nodes" disabled style="width:100%;" title="Insert node(s) along selected beam(s) so secondary beams can be connected">⊕ Split / Add Node(s) in Beam...</button>
+                                <button class="btn btn-sm" id="btn-change-beam-nodes" disabled style="width:100%;" title="Move a selected beam to new Start / End Node IDs (splits receiving beams/columns, adjusts slabs &amp; auto-merges vacated main beams)">⇄ Change Start / End Nodes...</button>
+                                <button class="btn btn-sm" id="btn-offset-beams-face" disabled style="width:100%;" title="Flush selected beam(s) to the inner or outer face of their supporting columns (adds STAAD MEMBER OFFSET, updates 3D preview &amp; DXF)">⇥ Offset to Column Face...</button>
                                 <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
                             </div>
                             <div id="sel-ctx-sec-beam" style="border-top:1px solid #e2e8f0;padding-top:6px;margin-top:2px;display:flex;flex-direction:column;gap:4px;">

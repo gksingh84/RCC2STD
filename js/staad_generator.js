@@ -220,14 +220,26 @@
                 }
             }
 
-            // Auto-merge adjacent coplanar rectangular slab plates when a separating secondary beam has been deleted
+            // Auto-merge adjacent coplanar rectangular slab plates when a separating beam has been deleted
+            // (either directly deleted OR disappeared because a supporting column was deleted!)
             var isMeshMode = Boolean(project.slabs && project.slabs.mode === 'plates');
-            var hasDeletedBeam = Boolean((opt.excludedMemberItems && opt.excludedMemberItems.length > 0) || (opt.excludeBeams && opt.excludeBeams.trim()));
+            var hasDeletedCol = Boolean(
+                (opt.excludeColumns && String(opt.excludeColumns).trim()) ||
+                (opt.excludedMemberItems && opt.excludedMemberItems.some(function (ex) { return ex && ex.kind === 'column'; }))
+            );
+            var hasDeletedBeam = Boolean(
+                hasDeletedCol ||
+                (opt.excludedMemberItems && opt.excludedMemberItems.length > 0) ||
+                (opt.excludeBeams && opt.excludeBeams.trim())
+            );
             if (hasDeletedBeam && plates.length >= 2) {
                 var smTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
                 var smDec = (project.lengthUnit === 'MILLIMETER') ? 1 : 4;
+                var smMToU = (project.lengthUnit === 'MILLIMETER') ? 1000.0 : 1.0;
                 // In meshed 'plates' mode, restrict merging strictly to edges matching an excluded beam line
+                // OR a main gridline where a column touching this elevation was deleted.
                 var deletedBeamSegs = [];
+                var deletedColSegs = [];
                 if (isMeshMode) {
                     (opt.excludedMemberItems || []).forEach(function (ex) {
                         if (!ex || !ex.key || ex.reason === 'merged') return;
@@ -236,13 +248,25 @@
                         var p1 = parts[0].split('|').map(Number);
                         var p2 = parts[1].split('|').map(Number);
                         if (p1.length !== 3 || p2.length !== 3 || p1.concat(p2).some(function (v) { return !isFinite(v); })) return;
-                        var mToU = (project.lengthUnit === 'MILLIMETER') ? 1000.0 : 1.0;
-                        var ax = p1[0] * mToU, ay = p1[1] * mToU, az = p1[2] * mToU;
-                        var bx = p2[0] * mToU, by = p2[1] * mToU, bz = p2[2] * mToU;
+                        var ax = p1[0] * smMToU, ay = p1[1] * smMToU, az = p1[2] * smMToU;
+                        var bx = p2[0] * smMToU, by = p2[1] * smMToU, bz = p2[2] * smMToU;
+                        if (ex.kind === 'column' || (Math.abs(ax - bx) <= smTol && Math.abs(az - bz) <= smTol && Math.abs(ay - by) > smTol)) {
+                            deletedColSegs.push({ x: (ax + bx) * 0.5, z: (az + bz) * 0.5, yLo: Math.min(ay, by), yHi: Math.max(ay, by) });
+                            return;
+                        }
                         if (Math.abs(ay - by) > smTol) return;
                         if (Math.abs(az - bz) <= smTol) deletedBeamSegs.push({ dir: 'X', y: (ay + by) * 0.5, fixed: (az + bz) * 0.5, lo: Math.min(ax, bx), hi: Math.max(ax, bx) });
                         else if (Math.abs(ax - bx) <= smTol) deletedBeamSegs.push({ dir: 'Z', y: (ay + by) * 0.5, fixed: (ax + bx) * 0.5, lo: Math.min(az, bz), hi: Math.max(az, bz) });
                     });
+                    // Also include columns excluded via Tab "Exclude Columns" text field
+                    if (opt.excludeColumns && String(opt.excludeColumns).trim()) {
+                        String(opt.excludeColumns).split(/[,;\n]+/).forEach(function (tok) {
+                            var hits = Geometry.resolveGridLocations(tok.trim(), grid);
+                            hits.forEach(function (h) {
+                                deletedColSegs.push({ x: h.x, z: h.z, yLo: -Infinity, yHi: Infinity });
+                            });
+                        });
+                    }
                 }
                 function edgeWasDeletedBeam(dir, y, fixed, lo, hi) {
                     if (!isMeshMode) return true;
@@ -251,6 +275,13 @@
                         if (ds.dir !== dir) continue;
                         if (Math.abs(ds.y - y) > smTol || Math.abs(ds.fixed - fixed) > smTol) continue;
                         if (Math.min(ds.hi, hi) - Math.max(ds.lo, lo) > smTol) return true;
+                    }
+                    // Also allow merge across main gridline edge vacated when its supporting column was deleted
+                    for (var ci = 0; ci < deletedColSegs.length; ci++) {
+                        var dc = deletedColSegs[ci];
+                        if (y < dc.yLo - smTol || y > dc.yHi + smTol) continue;
+                        if (dir === 'X' && Math.abs(dc.z - fixed) <= smTol && dc.x >= lo - smTol && dc.x <= hi + smTol) return true;
+                        if (dir === 'Z' && Math.abs(dc.x - fixed) <= smTol && dc.z >= lo - smTol && dc.z <= hi + smTol) return true;
                     }
                     return false;
                 }
@@ -537,56 +568,105 @@
             concreteDesignSummary: null
         };
 
-        // Compute secondary beam Start & End releases when enabled
-        if (opt.releaseSecondaryBeams) {
-            var sDofs = (Array.isArray(opt.secBeamReleaseStart) ? opt.secBeamReleaseStart : ['MY', 'MZ']).filter(Boolean);
-            var eDofs = (Array.isArray(opt.secBeamReleaseEnd) ? opt.secBeamReleaseEnd : ['MY', 'MZ']).filter(Boolean);
-            var scope = opt.secBeamReleaseScope || 'outer_ends';
-            var startIds = [];
-            var endIds = [];
-            var splitSkipped = 0;
+        // Compute Member Releases:
+        // 1) Secondary beams (when opt.releaseSecondaryBeams is enabled)
+        // 2) Main beams with one node on a column and the other node resting on a beam (release the beam-supported end)
+        var sDofs = (Array.isArray(opt.secBeamReleaseStart) && opt.secBeamReleaseStart.length ? opt.secBeamReleaseStart : ['MY', 'MZ']).filter(Boolean);
+        var eDofs = (Array.isArray(opt.secBeamReleaseEnd) && opt.secBeamReleaseEnd.length ? opt.secBeamReleaseEnd : ['MY', 'MZ']).filter(Boolean);
+        var scope = opt.secBeamReleaseScope || 'outer_ends';
+        var startIds = [];
+        var endIds = [];
+        var startIdSet = Object.create(null);
+        var endIdSet = Object.create(null);
+        var splitSkipped = 0;
 
-            // Map nodeId -> collinear secondary beams & supporting primary members (main/add beams, columns)
-            var secByNode = Object.create(null);
-            var primarySupportNodes = Object.create(null);
-            members.forEach(function (m) {
-                if (m.kind === 'secondary_beam') {
-                    if (!secByNode[m.n1]) secByNode[m.n1] = [];
-                    if (!secByNode[m.n2]) secByNode[m.n2] = [];
-                    secByNode[m.n1].push(m);
-                    secByNode[m.n2].push(m);
-                } else {
-                    primarySupportNodes[m.n1] = true;
-                    primarySupportNodes[m.n2] = true;
-                }
-            });
+        function pushRelStart(id) { if (!startIdSet[id]) { startIdSet[id] = true; startIds.push(id); } }
+        function pushRelEnd(id) { if (!endIdSet[id]) { endIdSet[id] = true; endIds.push(id); } }
 
-            // True if another secondary beam continues straight through `nodeId` along the same line (opposite side of `mem`)
-            function hasCollinearContinuation(mem, nodeId, otherEndId) {
-                var nAt = nodeRegistry.getById(nodeId);
-                var nOpp = nodeRegistry.getById(otherEndId);
-                if (!nAt || !nOpp) return false;
-                // Direction pointing outward from mem through nodeId
-                var dx1 = nAt.x - nOpp.x, dy1 = nAt.y - nOpp.y, dz1 = nAt.z - nOpp.z;
-                var len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
-                if (len1 < 1e-6) return false;
-
-                var list = secByNode[nodeId] || [];
-                for (var i = 0; i < list.length; i++) {
-                    var o = list[i];
-                    if (o.id === mem.id) continue;
-                    var oOtherId = (o.n1 === nodeId) ? o.n2 : o.n1;
-                    var nO = nodeRegistry.getById(oOtherId);
-                    if (!nO) continue;
-                    var dx2 = nO.x - nAt.x, dy2 = nO.y - nAt.y, dz2 = nO.z - nAt.z;
-                    var len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
-                    if (len2 < 1e-6) continue;
-                    var cosAng = (dx1 * dx2 + dy1 * dy2 + dz1 * dz2) / (len1 * len2);
-                    if (cosAng > 0.99) return true;
-                }
-                return false;
+        // Map nodeId -> collinear members & column/beam connectivity
+        var secByNode = Object.create(null);
+        var mainByNode = Object.create(null);
+        var beamsByNode = Object.create(null);
+        var colNodes = Object.create(null);
+        var primarySupportNodes = Object.create(null);
+        members.forEach(function (m) {
+            if (m.kind === 'column') {
+                colNodes[m.n1] = true;
+                colNodes[m.n2] = true;
+                primarySupportNodes[m.n1] = true;
+                primarySupportNodes[m.n2] = true;
+                return;
             }
+            if (!beamsByNode[m.n1]) beamsByNode[m.n1] = [];
+            if (!beamsByNode[m.n2]) beamsByNode[m.n2] = [];
+            beamsByNode[m.n1].push(m);
+            beamsByNode[m.n2].push(m);
+            if (m.kind === 'secondary_beam') {
+                if (!secByNode[m.n1]) secByNode[m.n1] = [];
+                if (!secByNode[m.n2]) secByNode[m.n2] = [];
+                secByNode[m.n1].push(m);
+                secByNode[m.n2].push(m);
+            } else {
+                if (!mainByNode[m.n1]) mainByNode[m.n1] = [];
+                if (!mainByNode[m.n2]) mainByNode[m.n2] = [];
+                mainByNode[m.n1].push(m);
+                mainByNode[m.n2].push(m);
+                primarySupportNodes[m.n1] = true;
+                primarySupportNodes[m.n2] = true;
+            }
+        });
 
+        // True if another member in `adjMap` continues straight through `nodeId` along the same line (opposite side of `mem`)
+        function hasCollinearInMap(adjMap, mem, nodeId, otherEndId) {
+            var nAt = nodeRegistry.getById(nodeId);
+            var nOpp = nodeRegistry.getById(otherEndId);
+            if (!nAt || !nOpp) return false;
+            var dx1 = nAt.x - nOpp.x, dy1 = nAt.y - nOpp.y, dz1 = nAt.z - nOpp.z;
+            var len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
+            if (len1 < 1e-6) return false;
+
+            var list = adjMap[nodeId] || [];
+            for (var i = 0; i < list.length; i++) {
+                var o = list[i];
+                if (o.id === mem.id) continue;
+                var oOtherId = (o.n1 === nodeId) ? o.n2 : o.n1;
+                var nO = nodeRegistry.getById(oOtherId);
+                if (!nO) continue;
+                var dx2 = nO.x - nAt.x, dy2 = nO.y - nAt.y, dz2 = nO.z - nAt.z;
+                var len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+                if (len2 < 1e-6) continue;
+                var cosAng = (dx1 * dx2 + dy1 * dy2 + dz1 * dz2) / (len1 * len2);
+                if (cosAng > 0.99) return true;
+            }
+            return false;
+        }
+        function hasCollinearContinuation(mem, nodeId, otherEndId) {
+            return hasCollinearInMap(secByNode, mem, nodeId, otherEndId);
+        }
+        function hasNonCollinearBeamAtNode(mem, nodeId, otherEndId) {
+            var nAt = nodeRegistry.getById(nodeId);
+            var nOpp = nodeRegistry.getById(otherEndId);
+            if (!nAt || !nOpp) return false;
+            var dx1 = nAt.x - nOpp.x, dy1 = nAt.y - nOpp.y, dz1 = nAt.z - nOpp.z;
+            var len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
+            if (len1 < 1e-6) return false;
+            var list = beamsByNode[nodeId] || [];
+            for (var i = 0; i < list.length; i++) {
+                var o = list[i];
+                if (o.id === mem.id) continue;
+                var oOtherId = (o.n1 === nodeId) ? o.n2 : o.n1;
+                var nO = nodeRegistry.getById(oOtherId);
+                if (!nO) continue;
+                var dx2 = nO.x - nAt.x, dy2 = nO.y - nAt.y, dz2 = nO.z - nAt.z;
+                var len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+                if (len2 < 1e-6) continue;
+                var cosAng = Math.abs((dx1 * dx2 + dy1 * dy2 + dz1 * dz2) / (len1 * len2));
+                if (cosAng < 0.98) return true;
+            }
+            return false;
+        }
+
+        if (opt.releaseSecondaryBeams) {
             members.forEach(function (m) {
                 if (m.kind !== 'secondary_beam') return;
                 var relS = false, relE = false;
@@ -594,29 +674,56 @@
                     relS = (sDofs.length > 0);
                     relE = (eDofs.length > 0);
                 } else if (scope === 'each_bay_ends') {
-                    // Release at every supporting main beam / column, skip pure interior mesh splits
                     var contS = !primarySupportNodes[m.n1] && hasCollinearContinuation(m, m.n1, m.n2);
                     var contE = !primarySupportNodes[m.n2] && hasCollinearContinuation(m, m.n2, m.n1);
                     if (contS || contE) splitSkipped++;
                     relS = (sDofs.length > 0 && !contS);
                     relE = (eDofs.length > 0 && !contE);
                 } else {
-                    // Default ('outer_ends' / continuous line): release START of first beam & END of last beam
-                    // along each continuous collinear secondary beam line (even across intermediate main beams!)
                     var contLineS = hasCollinearContinuation(m, m.n1, m.n2);
                     var contLineE = hasCollinearContinuation(m, m.n2, m.n1);
                     if (contLineS || contLineE) splitSkipped++;
                     relS = (sDofs.length > 0 && !contLineS);
                     relE = (eDofs.length > 0 && !contLineE);
                 }
-                if (relS) startIds.push(m.id);
-                if (relE) endIds.push(m.id);
+                if (relS) pushRelStart(m.id);
+                if (relE) pushRelEnd(m.id);
                 m.releaseStart = relS ? sDofs.join(' ') : '';
                 m.releaseEnd = relE ? eDofs.join(' ') : '';
             });
+        }
 
+        // Main beams with ONE node on a column and the OTHER node resting on a beam (not a mid-span split):
+        // automatically release the beam-supported end!
+        if (opt.releaseMainOnBeam !== false && (sDofs.length > 0 || eDofs.length > 0)) {
+            members.forEach(function (m) {
+                if (m.kind !== 'main_beam') return;
+                var n1Col = Boolean(colNodes[m.n1]);
+                var n2Col = Boolean(colNodes[m.n2]);
+                if (n1Col === n2Col) return;
+                if (n1Col && !n2Col) {
+                    if (hasNonCollinearBeamAtNode(m, m.n2, m.n1) && !hasCollinearInMap(mainByNode, m, m.n2, m.n1)) {
+                        if (eDofs.length > 0) {
+                            pushRelEnd(m.id);
+                            m.releaseEnd = eDofs.join(' ');
+                        }
+                    }
+                } else if (n2Col && !n1Col) {
+                    if (hasNonCollinearBeamAtNode(m, m.n1, m.n2) && !hasCollinearInMap(mainByNode, m, m.n1, m.n2)) {
+                        if (sDofs.length > 0) {
+                            pushRelStart(m.id);
+                            m.releaseStart = sDofs.join(' ');
+                        }
+                    }
+                }
+            });
+        }
+
+        if (startIds.length > 0 || endIds.length > 0 || opt.releaseSecondaryBeams) {
+            startIds.sort(function (a, b) { return a - b; });
+            endIds.sort(function (a, b) { return a - b; });
             model.memberReleases = {
-                enabled: true,
+                enabled: (startIds.length > 0 || endIds.length > 0),
                 scope: scope,
                 startIds: startIds,
                 endIds: endIds,
@@ -1158,6 +1265,64 @@
             }
         }
 
+        // 8c. MEMBER OFFSET (Beams flushed to Inner / Outer Face of Columns — exact STAAD.Pro GLOBAL syntax)
+        var offMems = (model.members || []).filter(function (mm) {
+            if (!mm || (!mm.offsetStartM && !mm.offsetEndM)) return false;
+            var s = mm.offsetStartM || { x: 0, y: 0, z: 0 };
+            var e = mm.offsetEndM || { x: 0, y: 0, z: 0 };
+            return Math.abs(s.x) > 1e-5 || Math.abs(s.y) > 1e-5 || Math.abs(s.z) > 1e-5 ||
+                   Math.abs(e.x) > 1e-5 || Math.abs(e.y) > 1e-5 || Math.abs(e.z) > 1e-5;
+        });
+        if (offMems.length > 0) {
+            var offMToU = (project.lengthUnit === 'MILLIMETER') ? 1000.0 : 1.0;
+            var offDec = (project.lengthUnit === 'MILLIMETER') ? 1 : 4;
+            mark('MEMBER OFFSET');
+            lines.push('MEMBER OFFSET');
+            var fmtOff = function (v) { return Geometry.fmtNum(v * offMToU, offDec); };
+            var startGroups = Object.create(null);
+            var endGroups = Object.create(null);
+            offMems.forEach(function (mm) {
+                var s = mm.offsetStartM || { x: 0, y: 0, z: 0 };
+                var e = mm.offsetEndM || { x: 0, y: 0, z: 0 };
+                if (Math.abs(s.x) > 1e-5 || Math.abs(s.y) > 1e-5 || Math.abs(s.z) > 1e-5) {
+                    var sk = fmtOff(s.x) + ' ' + fmtOff(s.y) + ' ' + fmtOff(s.z);
+                    if (!startGroups[sk]) startGroups[sk] = [];
+                    startGroups[sk].push(mm.id);
+                }
+                if (Math.abs(e.x) > 1e-5 || Math.abs(e.y) > 1e-5 || Math.abs(e.z) > 1e-5) {
+                    var ek = fmtOff(e.x) + ' ' + fmtOff(e.y) + ' ' + fmtOff(e.z);
+                    if (!endGroups[ek]) endGroups[ek] = [];
+                    endGroups[ek].push(mm.id);
+                }
+            });
+            Object.keys(startGroups).forEach(function (vec) {
+                var sToks = PropertyGenerator.compressRanges(startGroups[vec]);
+                var sCur = '';
+                var sSuf = ' START GLOBAL ' + vec;
+                for (var si = 0; si < sToks.length; si++) {
+                    var st = sToks[si];
+                    var lastS = (si === sToks.length - 1);
+                    var needS = (sCur ? sCur.length + 1 : 0) + st.length + (lastS ? sSuf.length : 2);
+                    if (needS > 75 && sCur) { lines.push(sCur + ' -'); sCur = st; }
+                    else { sCur = sCur ? (sCur + ' ' + st) : st; }
+                }
+                if (sCur) lines.push(sCur + sSuf);
+            });
+            Object.keys(endGroups).forEach(function (vec) {
+                var eToks = PropertyGenerator.compressRanges(endGroups[vec]);
+                var eCur = '';
+                var eSuf = ' END GLOBAL ' + vec;
+                for (var ei = 0; ei < eToks.length; ei++) {
+                    var et = eToks[ei];
+                    var lastE = (ei === eToks.length - 1);
+                    var needE = (eCur ? eCur.length + 1 : 0) + et.length + (lastE ? eSuf.length : 2);
+                    if (needE > 75 && eCur) { lines.push(eCur + ' -'); eCur = et; }
+                    else { eCur = eCur ? (eCur + ' ' + et) : et; }
+                }
+                if (eCur) lines.push(eCur + eSuf);
+            });
+        }
+
         // 9. LOAD CASES — Koradi Exact Order:
         //    CUT OFF MODE SHAPE + DEFINE REFERENCE LOADS (LOAD R1) ->
         //    LOAD 1 (DL), LOAD 2 (LL) -> LOAD 3-10 (Wind IS 875:2015) ->
@@ -1236,7 +1401,7 @@
         }
         var html = escapeHtml(line);
         // Keywords
-        html = html.replace(/\b(STAAD|SPACE|START|JOB|INFORMATION|ENGINEER|DATE|NAME|COMMENT|END|INPUT|WIDTH|UNIT|JOINT|COORDINATES|MEMBER|INCIDENCES|ELEMENT|SHELL|GROUP|DEFINITION|DEFINE|MATERIAL|ISOTROPIC|PROPERTY|CONSTANTS|RELEASE|RELEASES|SUPPORTS|CUT|OFF|MODE|SHAPE|REFERENCE|LOADS|LOAD|LIST|LOADTYPE|TITLE|SELFWEIGHT|FLOOR|YRANGE|XRANGE|ZRANGE|FLOAD|ONEWAY|ONE|UNI|UMOM|CON|PR|SPECTRUM|SRSS|CQC|ACC|SCALE|DAMP|SOIL|TYPE|COMB|PERFORM|ANALYSIS|PRINT|STATICS|CHECK|CONCRETE|DESIGN|CODE|INDIAN|FYMAIN|FYSEC|FC|CLEAR|RATIO|RFACE|BRACE|ELY|ELZ|MINMAIN|MAXMAIN|MINSEC|COLUMN|BEAM|TRACK|Mass|Wind|Seismic-H|Seismic-V|Seismic|R1|FINISH|ALL|MEMB|PLATE|TO)\b/g, '<span class="tok-kw">$1</span>');
+        html = html.replace(/\b(STAAD|SPACE|START|JOB|INFORMATION|ENGINEER|DATE|NAME|COMMENT|END|INPUT|WIDTH|UNIT|JOINT|COORDINATES|MEMBER|INCIDENCES|ELEMENT|SHELL|GROUP|DEFINITION|DEFINE|MATERIAL|ISOTROPIC|PROPERTY|CONSTANTS|RELEASE|RELEASES|OFFSET|GLOBAL|LOCAL|SUPPORTS|CUT|OFF|MODE|SHAPE|REFERENCE|LOADS|LOAD|LIST|LOADTYPE|TITLE|SELFWEIGHT|FLOOR|YRANGE|XRANGE|ZRANGE|FLOAD|ONEWAY|ONE|UNI|UMOM|CON|PR|SPECTRUM|SRSS|CQC|ACC|SCALE|DAMP|SOIL|TYPE|COMB|PERFORM|ANALYSIS|PRINT|STATICS|CHECK|CONCRETE|DESIGN|CODE|INDIAN|FYMAIN|FYSEC|FC|CLEAR|RATIO|RFACE|BRACE|ELY|ELZ|MINMAIN|MAXMAIN|MINSEC|COLUMN|BEAM|TRACK|Mass|Wind|Seismic-H|Seismic-V|Seismic|R1|FINISH|ALL|MEMB|PLATE|TO)\b/g, '<span class="tok-kw">$1</span>');
         // Properties & restraints
         html = html.replace(/\b(PRIS|YD|ZD|THICKNESS|BETA|POISSON|DENSITY|ALPHA|DAMP|FIXED|PINNED|BUT|FX|FY|FZ|MX|MY|MZ)\b/g, '<span class="tok-prop">$1</span>');
         // Units
