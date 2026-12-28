@@ -1575,7 +1575,7 @@ table.data-table select {
     display: none;
     align-items: center;
     justify-content: center;
-    z-index: 100;
+    z-index: 1200;
     padding: 20px;
 }
 
@@ -2194,4 +2194,117 @@ table.data-table select {
     border-radius: 4px;
     font-size: 12px;
     color: #0c4a6e;
+}
+
+/* =====================================================================
+ * Floating Draggable 3D Structural Tools Popup Card
+ * ===================================================================== */
+.viewer-tools-popup {
+    position: fixed;
+    top: 126px;
+    right: 28px;
+    width: 620px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 150px);
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    box-shadow: 0 18px 42px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.08);
+    z-index: 920;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+}
+.viewer-tools-popup.open {
+    display: flex;
+}
+.viewer-tools-popup.single-col-card {
+    width: 360px;
+}
+.vtp-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    cursor: move;
+    user-select: none;
+}
+.vtp-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+.vtp-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #dbeafe;
+    color: #1e40af;
+}
+.vtp-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 6px 12px;
+    background: #f1f5f9;
+    border-bottom: 1px solid #e2e8f0;
+    flex-wrap: wrap;
+}
+.vtp-tab {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #475569;
+    cursor: pointer;
+}
+.vtp-tab:hover {
+    background: #e2e8f0;
+    color: #0f172a;
+}
+.vtp-tab.active {
+    background: #2563eb;
+    color: #ffffff;
+}
+.vtp-body {
+    padding: 10px 12px;
+    overflow-y: auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    background: #ffffff;
+}
+.vtp-body.single-col {
+    grid-template-columns: 1fr;
+}
+.vtp-card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.vtp-card h5 {
+    margin: 0 0 2px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #0f172a;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-bottom: 1px solid #e2e8f0;
+    padding-bottom: 4px;
+}
+@media (max-width: 720px) {
+    .viewer-tools-popup { width: calc(100vw - 16px); right: 8px; top: 80px; }
+    .vtp-body { grid-template-columns: 1fr; }
 }

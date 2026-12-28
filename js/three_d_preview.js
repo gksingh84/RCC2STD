@@ -64,9 +64,10 @@
             _activeOnMats: false
         },
         onClipBoundsChange: null,
-        pointer: { down: false, btn: 0, lastX: 0, lastY: 0, moved: false },
+        pointer: { down: false, btn: 0, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: false },
         onSelectCallback: null,
         onDoubleClickCallback: null,
+        onContextMenuCallback: null,
         onMultiSelectCallback: null,
         onDeleteCallback: null,
         selectedHighlight: null,
@@ -248,6 +249,8 @@
             ThreePreview.pointer.down = true;
             ThreePreview.pointer.btn = e.button;
             ThreePreview.pointer.shift = e.shiftKey;
+            ThreePreview.pointer.startX = e.clientX;
+            ThreePreview.pointer.startY = e.clientY;
             ThreePreview.pointer.lastX = e.clientX;
             ThreePreview.pointer.lastY = e.clientY;
             ThreePreview.pointer.moved = false;
@@ -302,11 +305,21 @@
             var sx = marquee.startX, sy = marquee.startY, ex = marquee.curX, ey = marquee.curY;
             hideMarquee();
             var wasClick = ThreePreview.pointer.down && !ThreePreview.pointer.moved && ThreePreview.pointer.btn === 0;
+            var rightDragDist = Math.hypot(e.clientX - ThreePreview.pointer.startX, e.clientY - ThreePreview.pointer.startY);
+            var wasRightClick = ThreePreview.pointer.down && !ThreePreview.pointer.moved && ThreePreview.pointer.btn === 2 && rightDragDist <= 5;
             ThreePreview.pointer.down = false;
             if (wasMarquee) {
                 applyMarqueeSelection(sx, sy, ex, ey);
             } else if (wasClick) {
                 pickEntity(e);
+            } else if (wasRightClick && ThreePreview.onContextMenuCallback) {
+                var rcHit = raycastPick(e, 'MemberOrPlate') || raycastPick(e, 'Node');
+                if (rcHit && rcHit.object && rcHit.object.userData && rcHit.object.userData.entity) {
+                    var rcEnt = rcHit.object.userData.entity;
+                    if (isEntitySelected(rcEnt)) {
+                        ThreePreview.onContextMenuCallback(rcEnt, e);
+                    }
+                }
             }
         });
 
@@ -1013,6 +1026,21 @@
         }
         notifyBeamNodes();
         refreshAllSelectionColors();
+    }
+
+    function isEntitySelected(ent) {
+        if (!ent) return false;
+        if (ent.type === 'Node') {
+            return Boolean(ThreePreview.selectedNodeIds && ThreePreview.selectedNodeIds[String(ent.id)]);
+        }
+        if (ThreePreview.selectedKeys && ent.geomKey && ThreePreview.selectedKeys[ent.geomKey]) {
+            return true;
+        }
+        if (ThreePreview.selectedHighlight && ThreePreview.selectedHighlight.obj && ThreePreview.selectedHighlight.obj.userData) {
+            var hEnt = ThreePreview.selectedHighlight.obj.userData.entity;
+            if (hEnt && hEnt.type === ent.type && hEnt.id === ent.id) return true;
+        }
+        return false;
     }
 
     function pickEntity(event) {

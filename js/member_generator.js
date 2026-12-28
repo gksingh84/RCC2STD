@@ -1249,6 +1249,20 @@
                             }
                         }
                     }
+                    // Also recognize split/custom columns stored in customNodeBeams (emitted in step 4a)
+                    var cbList = opt.customNodeBeams || [];
+                    var cbMToUChk = (grid.unit === 'MILLIMETER') ? 1000.0 : 1.0;
+                    for (var cci = 0; cci < cbList.length; cci++) {
+                        var cc = cbList[cci];
+                        if (!cc || cc.kind !== 'column' || !cc.n1M || !cc.n2M) continue;
+                        var ccx1 = Number(cc.n1M.x) * cbMToUChk, ccz1 = Number(cc.n1M.z) * cbMToUChk;
+                        var ccy1 = Number(cc.n1M.y) * cbMToUChk, ccy2 = Number(cc.n2M.y) * cbMToUChk;
+                        if (Math.abs(ccx1 - xCoord) <= colTouchTol && Math.abs(ccz1 - zCoord) <= colTouchTol) {
+                            if (Math.abs(ccy1 - lv.elevation) <= colTouchTol || Math.abs(ccy2 - lv.elevation) <= colTouchTol) {
+                                return true;
+                            }
+                        }
+                    }
                     return false;
                 }
                 return true;
