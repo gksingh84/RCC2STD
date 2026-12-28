@@ -220,6 +220,54 @@
                 }
             }
 
+            // Auto-remove duplicate / collinear overlapping members: keep the EARLIER member (smaller ID), drop later duplicates
+            if (members.length >= 2) {
+                var dmTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
+                var keptMems = [];
+                var keptMeta = [];
+                var seenDmKey = Object.create(null);
+                var sortedMems = members.slice().sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
+                for (var dmi = 0; dmi < sortedMems.length; dmi++) {
+                    var cm = sortedMems[dmi];
+                    if (!cm) continue;
+                    if (cm.geomKey && seenDmKey[cm.geomKey]) continue;
+                    var ca = nodeRegistry.getById(cm.n1), cb = nodeRegistry.getById(cm.n2);
+                    if (!ca || !cb) { keptMems.push(cm); continue; }
+                    var dx = cb.x - ca.x, dy = cb.y - ca.y, dz = cb.z - ca.z;
+                    var clen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    if (clen < 1e-6) continue;
+                    var ux = dx / clen, uy = dy / clen, uz = dz / clen;
+                    var isColCm = (cm.kind === 'column');
+                    var isLaterDup = false;
+                    for (var kmi = 0; kmi < keptMeta.length; kmi++) {
+                        var km = keptMeta[kmi];
+                        if (km.isCol !== isColCm) continue;
+                        var dot = Math.abs(ux * km.ux + uy * km.uy + uz * km.uz);
+                        if (dot < 0.999) continue;
+                        var vx = ca.x - km.ax, vy = ca.y - km.ay, vz = ca.z - km.az;
+                        var proj = vx * km.ux + vy * km.uy + vz * km.uz;
+                        var px = vx - proj * km.ux, py = vy - proj * km.uy, pz = vz - proj * km.uz;
+                        if (Math.sqrt(px * px + py * py + pz * pz) > dmTol) continue;
+                        var p2 = (cb.x - km.ax) * km.ux + (cb.y - km.ay) * km.uy + (cb.z - km.az) * km.uz;
+                        var ovStart = Math.max(0, Math.min(proj, p2));
+                        var ovEnd = Math.min(km.len, Math.max(proj, p2));
+                        if (ovEnd - ovStart > dmTol) {
+                            isLaterDup = true;
+                            break;
+                        }
+                    }
+                    if (!isLaterDup) {
+                        if (cm.geomKey) seenDmKey[cm.geomKey] = true;
+                        keptMems.push(cm);
+                        keptMeta.push({ isCol: isColCm, ax: ca.x, ay: ca.y, az: ca.z, ux: ux, uy: uy, uz: uz, len: clen });
+                    }
+                }
+                if (keptMems.length !== members.length) {
+                    members.length = 0;
+                    keptMems.forEach(function (km) { members.push(km); });
+                }
+            }
+
             // Auto-merge adjacent coplanar rectangular slab plates when a separating beam has been deleted
             // (either directly deleted OR disappeared because a supporting column was deleted!)
             var isMeshMode = Boolean(project.slabs && project.slabs.mode === 'plates');
@@ -426,14 +474,25 @@
                 plates = uniquePlates;
             }
 
-            // Auto-heal / merge the two halves of a main beam (or any collinear beam) wherever a deleted beam
-            // used to connect — ONLY when no column, no remaining beam on the other side, and no plate corner uses that split node!
+            // Auto-heal / merge the two halves of a main beam (or any collinear beam) whenever NO column,
+            // NO secondary/perpendicular beam, and NO plate corner uses that interior split node!
+            var orthoKeepKeys = Object.create(null);
+            (opt.excludedMemberItems || []).forEach(function (ex) {
+                if (!ex || !ex.key) return;
+                if (ex.reason === 'ortho_split' || /\(ortho split\)\s*$/i.test(String(ex.label || ''))) {
+                    var opParts = String(ex.key).split('->');
+                    if (opParts.length === 2) {
+                        orthoKeepKeys[opParts[0]] = true;
+                        orthoKeepKeys[opParts[1]] = true;
+                    }
+                }
+            });
             var rawDelExcl = (opt.excludedMemberItems || []).filter(function (ex) {
                 return ex && ex.key && ex.reason !== 'merged' && ex.reason !== 'ortho_split' &&
                     !/\(merged\)\s*$/i.test(String(ex.label || '')) &&
                     !/\(ortho split\)\s*$/i.test(String(ex.label || ''));
             });
-            if (rawDelExcl.length > 0 && members.length >= 2) {
+            if (members.length >= 2) {
                 var bmTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
                 var bmToM = (project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
                 var freedNodeKeys = Object.create(null);
@@ -470,14 +529,16 @@
                         var inc = memsAtNode[midId];
                         if (!inc || inc.length !== 2) continue; // Column, cross beam, or other-side sec beam still attached!
                         var midNd = nodeRegistry.getById(midId);
-                        if (!midNd) continue;
+                        if (!midNd || midNd.isSupport) continue;
                         var mKey = Geometry.coordKey(midNd.x * bmToM, midNd.y * bmToM, midNd.z * bmToM, 4);
-                        if (!freedNodeKeys[mKey]) continue; // Only auto-heal nodes freed by a deleted beam!
+                        if (orthoKeepKeys[mKey]) continue;
 
                         var m1 = inc[0], m2 = inc[1];
                         if (!m1 || !m2 || m1 === m2) continue;
                         if (m1.kind === 'column' || m2.kind === 'column') continue;
                         if (m1.kind !== m2.kind) continue;
+                        // For non-main beams, only auto-heal nodes explicitly freed by a deleted beam
+                        if (m1.kind !== 'main_beam' && !freedNodeKeys[mKey]) continue;
                         if (Math.abs((m1.widthMm || 0) - (m2.widthMm || 0)) > 0.5 || Math.abs((m1.depthMm || 0) - (m2.depthMm || 0)) > 0.5) continue;
                         if (Math.abs((Number(m1.beta) || 0) - (Number(m2.beta) || 0)) > 0.1) continue;
 
@@ -505,7 +566,9 @@
                             n2: lastN.id,
                             geomKey: MemberGenerator.memberGeomKey(firstN, lastN, project.lengthUnit),
                             length: Geometry.round(Geometry.dist3D(firstN, lastN), 4),
-                            source: 'Auto-merged after deleting intersecting beam (' + (m1.levelName || '') + ')'
+                            source: freedNodeKeys[mKey]
+                                ? ('Auto-merged after deleting intersecting beam (' + (m1.levelName || '') + ')')
+                                : ('Auto-merged continuous main beam (' + (m1.levelName || '') + ')')
                         });
                         members = members.filter(function (x) { return x !== m1 && x !== m2; });
                         members.push(mergedBm);

@@ -1511,7 +1511,16 @@
         }
 
         var mode = (lv.shapeMode === 'bays') ? 'bays' : 'polygon';
-        var polyLabels = Array.isArray(lv.rangePolygon) ? lv.rangePolygon.slice() : [];
+        var savedPolys = [];
+        if (Array.isArray(lv.rangePolygons) && lv.rangePolygons.length > 0) {
+            lv.rangePolygons.forEach(function (arr) {
+                if (Array.isArray(arr) && arr.length >= 3) savedPolys.push(arr.slice());
+            });
+        } else if (Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3) {
+            savedPolys.push(lv.rangePolygon.slice());
+        }
+        // Start drawing a fresh active polygon if we already have saved shapes (or edit the single one cleanly)
+        var polyLabels = (savedPolys.length === 1) ? savedPolys.pop() : [];
         var selectedBayKeys = Object.create(null);
         if (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays)) {
             lv.rangeBays.forEach(function (tk) { selectedBayKeys[String(tk).trim()] = true; });
@@ -1533,24 +1542,29 @@
         if (modalBox) modalBox.style.maxWidth = '760px';
         function restoreW() { if (modalBox) modalBox.style.maxWidth = prevMaxW; }
 
-        function resolvePolyPts() {
+        function resolveSinglePoly(labels) {
             var pts = [];
-            polyLabels.forEach(function (lbl) {
+            (labels || []).forEach(function (lbl) {
                 var hits = Geometry.resolveGridLocations(lbl, grid);
                 if (hits && hits.length > 0) pts.push({ x: hits[0].x, z: hits[0].z, label: lbl });
             });
             return pts;
         }
+        function getAllPolysLabels() {
+            var list = savedPolys.slice();
+            if (polyLabels.length >= 3) list.push(polyLabels.slice());
+            return list;
+        }
 
         function computeIncludedBayMap() {
             var inc = Object.create(null);
             if (mode === 'polygon') {
-                var pts = resolvePolyPts();
-                if (pts.length >= 3 && MemberGenerator.pointInPolygonXZ) {
+                var allPolys = getAllPolysLabels().map(resolveSinglePoly).filter(function (pts) { return pts.length >= 3; });
+                if (allPolys.length > 0 && MemberGenerator.pointInPolygonXZ) {
                     var tol = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
                     grid.bays.forEach(function (b) {
                         var cx = (b.x1 + b.x2) * 0.5, cz = (b.z1 + b.z2) * 0.5;
-                        if (MemberGenerator.pointInPolygonXZ(cx, cz, pts, tol)) {
+                        if (allPolys.some(function (pts) { return MemberGenerator.pointInPolygonXZ(cx, cz, pts, tol); })) {
                             inc[b.ix + ',' + b.iz] = true;
                         }
                     });
@@ -1568,7 +1582,7 @@
 
         function buildSvg() {
             var inc = computeIncludedBayMap();
-            var pts = (mode === 'polygon') ? resolvePolyPts() : [];
+            var pts = (mode === 'polygon') ? resolveSinglePoly(polyLabels) : [];
             var s = ['<svg id="lvshape-svg" width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;user-select:none;font-family:monospace;">'];
 
             // Grid bays (green shaded when included; clickable in Toggle Bays mode)
@@ -1599,7 +1613,21 @@
                 s.push('<text x="' + (ox - 28) + '" y="' + (yPx + 4) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1e3a8a">' + escHtml(zo.label) + '</text>');
             });
 
-            // Polygon outline in Polygon mode
+            // Render all saved polygons on the same level (distinct colored outlines + Shape labels)
+            if (mode === 'polygon' && savedPolys.length > 0) {
+                var polyPalette = ['#047857', '#1d4ed8', '#7c3aed', '#b45309', '#be123c'];
+                savedPolys.forEach(function (spLabels, spIdx) {
+                    var sPts = resolveSinglePoly(spLabels);
+                    if (sPts.length < 3) return;
+                    var col = polyPalette[spIdx % polyPalette.length];
+                    var spStr = sPts.map(function (p) { return px(p.x).toFixed(1) + ',' + py(p.z).toFixed(1); }).join(' ');
+                    s.push('<polygon points="' + spStr + '" fill="rgba(16,185,129,0.10)" stroke="' + col + '" stroke-width="2.6" pointer-events="none"/>');
+                    var cxS = sPts.reduce(function (a, p) { return a + px(p.x); }, 0) / sPts.length;
+                    var cyS = sPts.reduce(function (a, p) { return a + py(p.z); }, 0) / sPts.length;
+                    s.push('<text x="' + cxS.toFixed(1) + '" y="' + (cyS + 3).toFixed(1) + '" text-anchor="middle" font-size="10.5" font-weight="bold" fill="' + col + '" pointer-events="none">S' + (spIdx + 1) + '</text>');
+                });
+            }
+            // Active polygon outline in Polygon mode
             if (mode === 'polygon' && pts.length >= 2) {
                 var pStr = pts.map(function (p) { return px(p.x).toFixed(1) + ',' + py(p.z).toFixed(1); }).join(' ');
                 if (pts.length >= 3) {
@@ -1633,22 +1661,38 @@
             var incCnt = Object.keys(inc).length;
             var totCnt = grid.bays.length;
             if (mode === 'polygon') {
-                if (polyLabels.length === 0) {
-                    return '<span style="color:#64748b;">Click grid points in sequence around your zig-zag / L / T / U floor perimeter (e.g. <b>X1-Z1 → X4-Z1 → X4-Z2 → X6-Z2 → X6-Z4 → X1-Z4</b>).</span>';
+                var savedHtml = '';
+                if (savedPolys.length > 0) {
+                    savedHtml = '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;">' +
+                        savedPolys.map(function (sp, si) {
+                            return '<span style="display:inline-flex;align-items:center;gap:4px;background:#dcfce7;border:1px solid #86efac;color:#14532d;padding:1px 6px;border-radius:999px;font-size:10.5px;">' +
+                                '<strong>S' + (si + 1) + ':</strong> ' + escHtml(sp.join('→')) +
+                                ' <button type="button" class="btn-lvs-del-sp" data-sp-idx="' + si + '" style="border:0;background:transparent;color:#991b1b;cursor:pointer;padding:0 2px;font-weight:700;" title="Remove Shape ' + (si + 1) + '">✕</button>' +
+                            '</span>';
+                        }).join('') +
+                    '</div>';
                 }
-                return '<strong>Polygon (' + polyLabels.length + ' pts):</strong> <code>' + escHtml(polyLabels.join(' → ')) + '</code>' +
-                    (polyLabels.length >= 3
-                        ? (' — <span style="color:#065f46;font-weight:700;">' + incCnt + ' of ' + totCnt + ' bays included</span>')
+                if (polyLabels.length === 0 && savedPolys.length === 0) {
+                    return '<span style="color:#64748b;">Click grid points in sequence around your zig-zag / L / T / U floor perimeter. To add <strong>another separate shape</strong> on this same level, click <strong>+ Add Another Shape</strong>.</span>';
+                }
+                var curTxt = polyLabels.length > 0
+                    ? ('<strong>Current (' + polyLabels.length + ' pts):</strong> <code>' + escHtml(polyLabels.join(' → ')) + '</code>')
+                    : '<span style="color:#64748b;">Click grid points to draw another shape on this same level, or click Apply Shape.</span>';
+                var totPolys = getAllPolysLabels().length;
+                return savedHtml + curTxt +
+                    (totPolys > 0
+                        ? (' — <span style="color:#065f46;font-weight:700;">' + totPolys + ' shape(s), ' + incCnt + ' of ' + totCnt + ' bays included</span>')
                         : ' — <span style="color:#b45309;">Click at least 3 grid points to close the shape.</span>');
             }
             return '<strong>Toggle Bays Mode:</strong> <span style="color:#065f46;font-weight:700;">' + incCnt + ' of ' + totCnt + ' bays included</span> — click any bay rectangle to turn it ON/OFF.';
         }
 
         function refresh() {
-            var mPoly = $('btn-lvs-mode-poly'), mBays = $('btn-lvs-mode-bays'), undoBtn = $('btn-lvs-undo');
+            var mPoly = $('btn-lvs-mode-poly'), mBays = $('btn-lvs-mode-bays'), undoBtn = $('btn-lvs-undo'), addPolyBtn = $('btn-lvs-save-poly');
             if (mPoly) mPoly.classList.toggle('btn-primary', mode === 'polygon');
             if (mBays) mBays.classList.toggle('btn-primary', mode === 'bays');
             if (undoBtn) { undoBtn.style.display = (mode === 'polygon') ? '' : 'none'; undoBtn.disabled = (polyLabels.length === 0); }
+            if (addPolyBtn) { addPolyBtn.style.display = (mode === 'polygon') ? '' : 'none'; addPolyBtn.disabled = (polyLabels.length < 3); }
             var svgWrap = $('lvshape-svg-wrap');
             if (svgWrap) {
                 svgWrap.innerHTML = buildSvg();
@@ -1679,8 +1723,44 @@
                 }
             }
             var sumEl = $('lvshape-summary');
-            if (sumEl) sumEl.innerHTML = summaryHtml();
+            if (sumEl) {
+                sumEl.innerHTML = summaryHtml();
+                sumEl.querySelectorAll('.btn-lvs-del-sp').forEach(function (db) {
+                    db.onclick = function () {
+                        var si = parseInt(db.getAttribute('data-sp-idx'), 10);
+                        if (!isNaN(si) && si >= 0 && si < savedPolys.length) {
+                            savedPolys.splice(si, 1);
+                            refresh();
+                        }
+                    };
+                });
+            }
         }
+
+        var otherEligibleLevels = (state.project.levels || []).filter(function (cand) {
+            return cand && cand.id !== lv.id &&
+                   cand.category !== 'founding' && cand.category !== 'plinth' &&
+                   cand.category !== 'tie_below' && cand.category !== 'tie_above';
+        });
+        var multiLvHtml = otherEligibleLevels.length > 0
+            ? ('<div style="padding:7px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:6px;display:flex;flex-direction:column;gap:5px;">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+                    '<strong style="font-size:11.5px;color:#0f172a;">Also apply this shape to other Floor / Roof level(s):</strong>' +
+                    '<span style="display:inline-flex;gap:4px;">' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-lv-all" style="padding:1px 6px;font-size:10.5px;">All</button>' +
+                        '<button type="button" class="btn btn-sm" id="btn-lvs-lv-none" style="padding:1px 6px;font-size:10.5px;">None</button>' +
+                    '</span>' +
+                '</div>' +
+                '<div id="lvs-extra-levels" style="display:flex;flex-wrap:wrap;gap:6px 12px;max-height:76px;overflow-y:auto;">' +
+                    otherEligibleLevels.map(function (ol) {
+                        var eTag = (ol.elevation !== null && ol.elevation !== '' && isFinite(Number(ol.elevation))) ? (' (' + ol.elevation + ' ' + uShort + ')') : '';
+                        return '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;white-space:nowrap;">' +
+                            '<input type="checkbox" class="lvs-lv-cb" data-lvid="' + escHtml(ol.id) + '"> ' + escHtml(ol.name || ol.category) + escHtml(eTag) +
+                        '</label>';
+                    }).join('') +
+                '</div>' +
+            '</div>')
+            : '';
 
         var body =
             '<div style="font-size:12px;color:#334155;display:flex;flex-direction:column;gap:8px;">' +
@@ -1690,6 +1770,7 @@
                         '<button type="button" class="btn btn-sm" id="btn-lvs-mode-bays">Toggle Bays (Panels)</button>' +
                     '</div>' +
                     '<div class="btn-group">' +
+                        '<button type="button" class="btn btn-sm btn-primary" id="btn-lvs-save-poly" title="Save current polygon and draw another separate shape on this same level">+ Add Another Shape</button>' +
                         '<button type="button" class="btn btn-sm" id="btn-lvs-undo">Undo Point</button>' +
                         '<button type="button" class="btn btn-sm" id="btn-lvs-all">Select All</button>' +
                         '<button type="button" class="btn btn-sm" id="btn-lvs-clear">Clear</button>' +
@@ -1697,8 +1778,19 @@
                 '</div>' +
                 '<div id="lvshape-svg-wrap"></div>' +
                 '<div id="lvshape-summary" style="padding:7px 10px;border:1px solid #e2e8f0;background:#fff;border-radius:6px;line-height:1.45;"></div>' +
+                multiLvHtml +
                 '<div style="font-size:11px;color:#64748b;">Tip: Beams, slabs, and (for <em>Other Roof</em> above Main Roof) columns strictly follow this zig-zag boundary. Empty notches/courtyards get zero beams or slabs.</div>' +
             '</div>';
+
+        function collectTargetLevels() {
+            var targets = [lv];
+            document.querySelectorAll('#lvs-extra-levels .lvs-lv-cb:checked').forEach(function (cb) {
+                var lid = cb.getAttribute('data-lvid');
+                var found = (state.project.levels || []).find(function (x) { return x && x.id === lid; });
+                if (found && targets.indexOf(found) === -1) targets.push(found);
+            });
+            return targets;
+        }
 
         showModal('Pick Floor / Roof Shape — ' + (lv.name || 'Level'), body, [
             { label: 'Cancel', cls: 'btn', onClick: restoreW },
@@ -1706,14 +1798,16 @@
                 label: 'Reset to Full Grid',
                 cls: 'btn',
                 onClick: function () {
+                    var targetLvs = collectTargetLevels();
                     restoreW();
-                    if (typeof onApply === 'function') onApply(null);
+                    if (typeof onApply === 'function') onApply(null, targetLvs);
                 }
             },
             {
                 label: 'Apply Shape',
                 cls: 'btn btn-success',
                 onClick: function () {
+                    var targetLvs = collectTargetLevels();
                     restoreW();
                     var inc = computeIncludedBayMap();
                     var incKeys = Object.keys(inc);
@@ -1732,22 +1826,31 @@
                     var xRngStr = grid.xLabels[ixMin] + '-' + grid.xLabels[ixMax];
                     var zRngStr = grid.zLabels[izMin] + '-' + grid.zLabels[izMax];
                     if (typeof onApply === 'function') {
+                        var finalPolys = (mode === 'polygon') ? getAllPolysLabels() : [];
                         onApply({
                             shapeMode: mode,
-                            rangePolygon: (mode === 'polygon') ? polyLabels.slice() : [],
+                            rangePolygon: finalPolys.length > 0 ? finalPolys[0].slice() : [],
+                            rangePolygons: finalPolys.map(function (arr) { return arr.slice(); }),
                             rangeBays: (mode === 'bays') ? incKeys.map(function (k) {
                                 var p = k.split(',');
                                 return grid.xLabels[parseInt(p[0], 10)] + '|' + grid.zLabels[parseInt(p[1], 10)];
                             }) : [],
                             bayCount: incKeys.length,
+                            shapeCount: finalPolys.length,
                             xRange: xRngStr,
                             zRange: zRngStr
-                        });
+                        }, targetLvs);
                     }
                 }
             }
         ]);
         refresh();
+        if ($('btn-lvs-lv-all')) $('btn-lvs-lv-all').onclick = function () {
+            document.querySelectorAll('#lvs-extra-levels .lvs-lv-cb').forEach(function (cb) { cb.checked = true; });
+        };
+        if ($('btn-lvs-lv-none')) $('btn-lvs-lv-none').onclick = function () {
+            document.querySelectorAll('#lvs-extra-levels .lvs-lv-cb').forEach(function (cb) { cb.checked = false; });
+        };
         if ($('btn-lvs-mode-poly')) $('btn-lvs-mode-poly').onclick = function () {
             if (mode === 'polygon') return;
             mode = 'polygon';
@@ -1763,6 +1866,12 @@
                 selectedBayKeys[grid.xLabels[parseInt(p[0], 10)] + '|' + grid.zLabels[parseInt(p[1], 10)]] = true;
             });
             mode = 'bays';
+            refresh();
+        };
+        if ($('btn-lvs-save-poly')) $('btn-lvs-save-poly').onclick = function () {
+            if (polyLabels.length < 3) return;
+            savedPolys.push(polyLabels.slice());
+            polyLabels = [];
             refresh();
         };
         if ($('btn-lvs-undo')) $('btn-lvs-undo').onclick = function () { polyLabels.pop(); refresh(); };
@@ -1781,7 +1890,7 @@
             refresh();
         };
         if ($('btn-lvs-clear')) $('btn-lvs-clear').onclick = function () {
-            if (mode === 'polygon') polyLabels = [];
+            if (mode === 'polygon') { polyLabels = []; savedPolys = []; }
             else selectedBayKeys = Object.create(null);
             refresh();
         };
@@ -1872,9 +1981,10 @@
                 '<td style="white-space:nowrap;">' + (lv.category === 'founding' || lv.category === 'plinth' || lv.category === 'tie_below' || lv.category === 'tie_above'
                     ? '<span class="text-muted" style="font-size:11.5px;">—</span>'
                     : (function () {
-                        var hasShape = Boolean((lv.shapeMode === 'polygon' && Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3) ||
+                        var hasShape = Boolean((lv.shapeMode === 'polygon' && ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length > 0) || (Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3))) ||
                                                (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0));
-                        var lbl = hasShape ? ('Zig-Zag (' + (lv.shapeMode === 'polygon' ? (lv.rangePolygon.length + ' pts') : (lv.rangeBays.length + ' bays')) + ')') : 'Pick Shape...';
+                        var polyCntLbl = (Array.isArray(lv.rangePolygons) && lv.rangePolygons.length >= 2) ? (lv.rangePolygons.length + ' shapes') : ((lv.rangePolygon || []).length + ' pts');
+                        var lbl = hasShape ? ('Zig-Zag (' + (lv.shapeMode === 'polygon' ? polyCntLbl : (lv.rangeBays.length + ' bays')) + ')') : 'Pick Shape...';
                         return '<button type="button" class="btn btn-sm ' + (hasShape ? 'btn-success' : '') + '" data-act="pickShape" data-idx="' + idx + '" style="padding:2px 7px;font-size:11px;" title="Pick zig-zag or arbitrary floor/roof shape using grid points or bay toggles">' + escHtml(lbl) + '</button>' +
                                (hasShape ? ' <button type="button" class="btn btn-sm" data-act="clearShape" data-idx="' + idx + '" style="padding:1px 5px;font-size:10.5px;" title="Clear custom shape (revert to rectangular / full grid)">✕</button>' : '');
                     })()) + '</td>' +
@@ -1891,21 +2001,30 @@
             if (act === 'pickShape') {
                 el.onclick = function () {
                     var lvTarget = state.project.levels[idx];
-                    openLevelShapePickerModal(lvTarget, function (res) {
+                    openLevelShapePickerModal(lvTarget, function (res, targetLvs) {
+                        var list = (Array.isArray(targetLvs) && targetLvs.length > 0) ? targetLvs : [lvTarget];
+                        list.forEach(function (tLv) {
+                            if (!res) {
+                                tLv.shapeMode = null;
+                                tLv.rangePolygon = [];
+                                tLv.rangePolygons = [];
+                                tLv.rangeBays = [];
+                                tLv.xRange = '';
+                                tLv.zRange = '';
+                            } else {
+                                tLv.shapeMode = res.shapeMode;
+                                tLv.rangePolygon = res.rangePolygon.slice();
+                                tLv.rangePolygons = (res.rangePolygons || []).map(function (a) { return a.slice(); });
+                                tLv.rangeBays = res.rangeBays.slice();
+                                tLv.xRange = res.xRange;
+                                tLv.zRange = res.zRange;
+                            }
+                        });
                         if (!res) {
-                            lvTarget.shapeMode = null;
-                            lvTarget.rangePolygon = [];
-                            lvTarget.rangeBays = [];
-                            lvTarget.xRange = '';
-                            lvTarget.zRange = '';
-                            showToast('Reset "' + lvTarget.name + '" to full rectangular grid.', 'info');
+                            showToast('Reset ' + list.length + ' level(s) to full rectangular grid.', 'info');
                         } else {
-                            lvTarget.shapeMode = res.shapeMode;
-                            lvTarget.rangePolygon = res.rangePolygon;
-                            lvTarget.rangeBays = res.rangeBays;
-                            lvTarget.xRange = res.xRange;
-                            lvTarget.zRange = res.zRange;
-                            showToast('Applied ' + (res.shapeMode === 'polygon' ? 'polygon' : 'custom bay') + ' shape (' + res.bayCount + ' bays) to "' + lvTarget.name + '".', 'success');
+                            var shNote = (res.shapeCount >= 2) ? (res.shapeCount + ' shapes, ') : '';
+                            showToast('Applied ' + (res.shapeMode === 'polygon' ? 'polygon' : 'custom bay') + ' shape (' + shNote + res.bayCount + ' bays) to ' + list.length + ' level(s).', 'success');
                         }
                         renderLevelsTable();
                         renderElevationSvg();
@@ -1920,6 +2039,7 @@
                     var lvTarget = state.project.levels[idx];
                     lvTarget.shapeMode = null;
                     lvTarget.rangePolygon = [];
+                    lvTarget.rangePolygons = [];
                     lvTarget.rangeBays = [];
                     lvTarget.xRange = '';
                     lvTarget.zRange = '';
@@ -1970,6 +2090,7 @@
                     if (lv.shapeMode) {
                         lv.shapeMode = null;
                         lv.rangePolygon = [];
+                        lv.rangePolygons = [];
                         lv.rangeBays = [];
                     }
                 }
@@ -1992,6 +2113,7 @@
                         lv.zRange = '';
                         lv.shapeMode = null;
                         lv.rangePolygon = [];
+                        lv.rangePolygons = [];
                         lv.rangeBays = [];
                     }
                     if (Geometry.isAutoLevelLabel(lv.name)) {
@@ -2166,7 +2288,9 @@
             var x1 = isOtherRoof ? 210 : 120;
             var x2 = isOtherRoof ? 330 : 420;
             var rTag = lv.category === 'roof' ? (isOtherRoof ? ' [Other Roof]' : ' [Main Roof]') : '';
-            var shpTag = (lv.shapeMode === 'polygon' && Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3) || (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0) ? ' [Zig-Zag]' : '';
+            var shpTag = (lv.shapeMode === 'polygon' && ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length > 0) || (Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3))) || (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0)
+                ? ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length >= 2) ? (' [' + lv.rangePolygons.length + ' Shapes]') : ' [Zig-Zag]')
+                : '';
             svg.push('<line x1="' + x1 + '" y1="' + yPx + '" x2="' + x2 + '" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
             svg.push('<text x="112" y="' + (yPx + 4) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#0f172a">' + lv.elevation + ' ' + u + '</text>');
             svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + rTag + shpTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
@@ -8702,10 +8826,11 @@
                 dupPlates++;
             }
 
-            // 1. Exact duplicate members (same geomKey) & collinear overlapping members
+            // 1. Exact duplicate members (same geomKey) & collinear overlapping members:
+            //    Select ONLY the LATER member (larger ID), keeping the earlier member untouched!
             var seenMemKey = Object.create(null);
-            var memList = (model.members || []).map(function (m) {
-                if (seenMemKey[m.geomKey]) { markMember(seenMemKey[m.geomKey]); markMember(m); }
+            var memList = (model.members || []).slice().sort(function (x, y) { return (x.id || 0) - (y.id || 0); }).map(function (m) {
+                if (seenMemKey[m.geomKey]) { markMember(m); }
                 else seenMemKey[m.geomKey] = m;
                 var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
                 if (!a || !b) return null;
@@ -8735,17 +8860,17 @@
                     var ovStart = Math.max(0, Math.min(bP1, bP2));
                     var ovEnd = Math.min(A.len, Math.max(bP1, bP2));
                     if (ovEnd - ovStart > tol) {
-                        markMember(A.m);
+                        // A has smaller/equal ID (earlier) -> mark ONLY B (created later) for deletion
                         markMember(B.m);
                     }
                 }
             }
 
-            // 2. Exact duplicate plates & overlapping coplanar horizontal slab plates
+            // 2. Exact duplicate plates & overlapping coplanar horizontal slab plates (mark ONLY later plate)
             var seenPlKey = Object.create(null);
             var horizPlates = [];
-            (model.plates || []).forEach(function (pl) {
-                if (seenPlKey[pl.geomKey]) { markPlate(seenPlKey[pl.geomKey]); markPlate(pl); }
+            (model.plates || []).slice().sort(function (x, y) { return (x.id || 0) - (y.id || 0); }).forEach(function (pl) {
+                if (seenPlKey[pl.geomKey]) { markPlate(pl); }
                 else seenPlKey[pl.geomKey] = pl;
                 var pts = (pl.nodes || []).map(function (id) { return model.nodeById[id]; }).filter(Boolean);
                 if (pts.length !== 4) return;
@@ -8766,7 +8891,6 @@
                     var ox = Math.min(p1.maxX, p2.maxX) - Math.max(p1.minX, p2.minX);
                     var oz = Math.min(p1.maxZ, p2.maxZ) - Math.max(p1.minZ, p2.minZ);
                     if (ox > tol && oz > tol) {
-                        markPlate(p1.pl);
                         markPlate(p2.pl);
                     }
                 }

@@ -521,18 +521,37 @@
         var includedCount = 0;
 
         if (mode === 'polygon') {
-            var rawPoly = Array.isArray(level.rangePolygon) ? level.rangePolygon : [];
-            if (rawPoly.length < 3) return null;
-            rawPoly.forEach(function (tok) {
-                var hits = Geometry.resolveGridLocations(String(tok || '').trim(), grid);
-                if (hits && hits.length > 0) polyPts.push({ x: hits[0].x, z: hits[0].z, label: String(tok || '').trim() });
+            var polyListRaw = [];
+            if (Array.isArray(level.rangePolygons) && level.rangePolygons.length > 0) {
+                level.rangePolygons.forEach(function (arr) {
+                    if (Array.isArray(arr) && arr.length >= 3) polyListRaw.push(arr);
+                });
+            }
+            if (polyListRaw.length === 0 && Array.isArray(level.rangePolygon) && level.rangePolygon.length >= 3) {
+                polyListRaw.push(level.rangePolygon);
+            }
+            if (polyListRaw.length === 0) return null;
+            var allResolvedPolys = [];
+            polyListRaw.forEach(function (rawPoly) {
+                var pts = [];
+                rawPoly.forEach(function (tok) {
+                    var hits = Geometry.resolveGridLocations(String(tok || '').trim(), grid);
+                    if (hits && hits.length > 0) pts.push({ x: hits[0].x, z: hits[0].z, label: String(tok || '').trim() });
+                });
+                if (pts.length >= 3) {
+                    allResolvedPolys.push(pts);
+                    if (polyPts.length === 0) polyPts = pts;
+                }
             });
-            if (polyPts.length < 3) return null;
+            if (allResolvedPolys.length === 0) return null;
             for (var bi = 0; bi < grid.bays.length; bi++) {
                 var bay = grid.bays[bi];
                 var cx = (bay.x1 + bay.x2) * 0.5;
                 var cz = (bay.z1 + bay.z2) * 0.5;
-                if (MemberGenerator.pointInPolygonXZ(cx, cz, polyPts, tol)) {
+                var inAny = allResolvedPolys.some(function (pts) {
+                    return MemberGenerator.pointInPolygonXZ(cx, cz, pts, tol);
+                });
+                if (inAny) {
                     allowedBaySet[bay.ix + ',' + bay.iz] = true;
                     allowedGridPtSet[bay.ix + ',' + bay.iz] = true;
                     allowedGridPtSet[(bay.ix + 1) + ',' + bay.iz] = true;
@@ -1636,6 +1655,22 @@
                     }
                 }
             } else if (opt.genMainBeams) {
+                // Whenever a Floor or Roof slab is modelled, guarantee main beams along its ENTIRE outer periphery
+                var slabPerimBaySet = null;
+                if (!isTieLv && !isPlinthLv && lv.hasSlab && Array.isArray(plan.bayPlans) && plan.bayPlans.length > 0) {
+                    slabPerimBaySet = Object.create(null);
+                    plan.bayPlans.forEach(function (bp) {
+                        if (bp && bp.bay) slabPerimBaySet[bp.bay.ix + ',' + bp.bay.iz] = true;
+                    });
+                }
+                function isXEdgeSlabPerim(k, izIdx) {
+                    if (!slabPerimBaySet) return false;
+                    return Boolean(slabPerimBaySet[k + ',' + (izIdx - 1)]) !== Boolean(slabPerimBaySet[k + ',' + izIdx]);
+                }
+                function isZEdgeSlabPerim(ixIdx, k) {
+                    if (!slabPerimBaySet) return false;
+                    return Boolean(slabPerimBaySet[(ixIdx - 1) + ',' + k]) !== Boolean(slabPerimBaySet[ixIdx + ',' + k]);
+                }
                 for (var iz = izMin; iz <= izMax; iz++) {
                     var z = grid.zCoords[iz];
                     var zLabel = grid.zLabels[iz];
@@ -1644,7 +1679,12 @@
                         ixMin, ixMax,
                         function (k) { return colGrid[k][iz]; },
                         function (k) { return hasCrossZMainBeam(k, iz); },
-                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'X', z, grid.xCoords[k], grid.xCoords[k + 1]); },
+                        function (k) {
+                            return !isTieLv && (
+                                isMainBeamOnAnyOpeningPerimeter(lv, 'X', z, grid.xCoords[k], grid.xCoords[k + 1]) ||
+                                isXEdgeSlabPerim(k, iz)
+                            );
+                        },
                         plan.customShape ? function (k) { return plan.customShape.hasXEdge(k, iz); } : null
                     );
                     for (var xsi = 0; xsi < xSpans.length; xsi++) {
@@ -1698,7 +1738,12 @@
                         izMin, izMax,
                         function (k) { return colGrid[ix2][k]; },
                         function (k) { return hasCrossXMainBeam(ix2, k); },
-                        function (k) { return !isTieLv && isMainBeamOnAnyOpeningPerimeter(lv, 'Z', x, grid.zCoords[k], grid.zCoords[k + 1]); },
+                        function (k) {
+                            return !isTieLv && (
+                                isMainBeamOnAnyOpeningPerimeter(lv, 'Z', x, grid.zCoords[k], grid.zCoords[k + 1]) ||
+                                isZEdgeSlabPerim(ix2, k)
+                            );
+                        },
                         plan.customShape ? function (k) { return plan.customShape.hasZEdge(ix2, k); } : null
                     );
                     for (var zsi = 0; zsi < zSpans.length; zsi++) {

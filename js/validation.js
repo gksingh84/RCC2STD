@@ -91,7 +91,11 @@
                     elevMap[eKey] = [lv];
                 } else {
                     elevMap[eKey].forEach(function (prevLv) {
-                        if (areDisjointPartialLevels(prevLv, lv)) {
+                        var isFloorRoofTerrace = (prevLv.category === 'floor' && lv.category === 'roof') || (prevLv.category === 'roof' && lv.category === 'floor');
+                        var hasCustomShape = Boolean(prevLv.shapeMode || lv.shapeMode);
+                        if (isFloorRoofTerrace || hasCustomShape) {
+                            // Allowed: open terrace / stepped roof / zig-zag co-planar levels at same Y elevation
+                        } else if (areDisjointPartialLevels(prevLv, lv)) {
                             inf('Co-planar partial levels (' + eKey + ')', 'Levels "' + prevLv.name + '" and "' + lv.name + '" share Y elevation on separate grid ranges.', 'levels');
                         } else {
                             err('Duplicate structural elevation (' + eKey + ')', 'Levels "' + prevLv.name + '" and "' + lv.name + '" share the same Y elevation.', 'levels');
