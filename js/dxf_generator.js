@@ -1786,7 +1786,19 @@
                 track(dX2 - 0.5 * s, botY);
             }
 
-            // 3. Slab Thickness Tags (S-150) — no overlapping cyan border inside beams!
+            function getUnoSlabThkMm(slabsArr) {
+                var cnt = Object.create(null);
+                var bestT = 150, bestC = 0;
+                (slabsArr || []).forEach(function (sl) {
+                    var t = Math.round(Number(sl.thkMm) || 150);
+                    cnt[t] = (cnt[t] || 0) + 1;
+                    if (cnt[t] > bestC) { bestC = cnt[t]; bestT = t; }
+                });
+                return bestT;
+            }
+            var unoSlabThkMm = getUnoSlabThkMm(pl.slabs);
+
+            // 3. Slab Tags — omit per-panel thickness when matching U.N.O. thickness shown below heading!
             //    Auto-nudge label into clear sub-panel space whenever a secondary beam crosses the bay center.
             if (showSlabs) {
                 pl.slabs.forEach(function (sl) {
@@ -1811,10 +1823,11 @@
                         });
                         if (hitHorizSec) tagY = sy1 + bayH * 0.25;
                         else if (hitVertSec) tagX = sx1 + bayW * 0.65;
+                        var slThkR = Math.round(Number(sl.thkMm) || unoSlabThkMm);
                         var slabTag = (o.useDesignMarks && sl.designMark)
-                            ? (sl.designMark + ' (' + Math.round(sl.thkMm) + ')')
-                            : ('S-' + Math.round(sl.thkMm));
-                        addText('TEXT', tagX, tagY, txtSm, slabTag, 0, true, 'ROMANC');
+                            ? (slThkR !== unoSlabThkMm ? (sl.designMark + ' (' + slThkR + 'mm)') : sl.designMark)
+                            : (slThkR !== unoSlabThkMm ? ('S-' + slThkR) : '');
+                        if (slabTag) addText('TEXT', tagX, tagY, txtSm, slabTag, 0, true, 'ROMANC');
                     }
                 });
             }
@@ -1895,8 +1908,13 @@
                 ? ('%%UCOLUMN LAYOUT PLAN — ' + pl.levelName.toUpperCase() + ' AT EL' + elSign + elAbs + ' T.O.C.')
                 : ('%%ULAYOUT OF ' + pl.levelName.toUpperCase() + ' AT EL' + elSign + elAbs + ' T.O.C.');
             addText('MAIN_COL', (leftX + rightX) * 0.5, tY, txtTitle, titleTxt, 0, true, 'ROMANC');
-            addText('TEXT', (leftX + rightX) * 0.5, tY - 0.65 * s, txtSub, pl.projectName + '   |   UNITS: ' + unit.toUpperCase() + '   |   SCALE 1:100   |   DIMSTYLE: GAU_DIM-100', 0, true, 'ROMANC');
-            track(rightX + padGrid + bubbleR * 2, tY - 1.2 * s);
+            var subY = tY - 0.65 * s;
+            if (!columnsOnly && pl.slabs && pl.slabs.length > 0) {
+                addText('MAIN_COL', (leftX + rightX) * 0.5, subY, txtSub * 1.15, 'Slab Thickness = ' + unoSlabThkMm + 'mm U.N.O.', 0, true, 'ROMANC');
+                subY -= 0.55 * s;
+            }
+            addText('TEXT', (leftX + rightX) * 0.5, subY, txtSub, pl.projectName + '   |   UNITS: ' + unit.toUpperCase() + '   |   SCALE 1:100   |   DIMSTYLE: GAU_DIM-100', 0, true, 'ROMANC');
+            track(rightX + padGrid + bubbleR * 2, subY - 0.6 * s);
 
             // 8. Beam & Column R/F Cross-Section Details (when Design Summary is finalised & option enabled)
             var extraRightX = rightX + padGrid * 2 + bubbleR * 4 + 5.0 * s;
@@ -2355,14 +2373,25 @@
         var sw = Math.max(0.012 * s, vw * 0.0014);
         var parts = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + fmtN(vMinX, 1) + ' ' + fmtN(vMinY, 1) + ' ' + fmtN(vw, 1) + ' ' + fmtN(vh, 1) + '" style="width:100%;max-height:540px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;font-family:Segoe UI,Arial,sans-serif;">'];
 
-        // Slabs
+        // Compute U.N.O. (most common) slab thickness for this plan
+        var unoCntSvg = Object.create(null), unoThkSvg = 150, unoBestSvg = 0;
+        (pl.slabs || []).forEach(function (sl) {
+            var t = Math.round(Number(sl.thkMm) || 150);
+            unoCntSvg[t] = (unoCntSvg[t] || 0) + 1;
+            if (unoCntSvg[t] > unoBestSvg) { unoBestSvg = unoCntSvg[t]; unoThkSvg = t; }
+        });
+
+        // Slabs (omit per-panel thickness when matching U.N.O. thickness shown below heading)
         if (showSlabs) {
             pl.slabs.forEach(function (sl) {
                 parts.push('<rect x="' + fmtN(sl.x1, 1) + '" y="' + fmtN(sl.z1, 1) + '" width="' + fmtN(sl.x2 - sl.x1, 1) + '" height="' + fmtN(sl.z2 - sl.z1, 1) + '" fill="#f8fafc" stroke="#cbd5e1" stroke-width="' + fmtN(sw, 2) + '"/>');
+                var slThkSvg = Math.round(Number(sl.thkMm) || unoThkSvg);
                 var slabSvgLbl = (o.useDesignMarks && sl.designMark)
-                    ? (sl.designMark + ' (' + Math.round(sl.thkMm) + ')')
-                    : ('S ' + Math.round(sl.thkMm) + 'mm');
-                parts.push('<text x="' + fmtN((sl.x1 + sl.x2) * 0.5, 1) + '" y="' + fmtN((sl.z1 + sl.z2) * 0.5, 1) + '" text-anchor="middle" dominant-baseline="middle" font-size="' + fmtN(fs * 0.9, 1) + '" font-weight="' + (o.useDesignMarks && sl.designMark ? '700' : '400') + '" fill="' + (o.useDesignMarks && sl.designMark ? '#0e7490' : '#64748b') + '">' + escXml(slabSvgLbl) + '</text>');
+                    ? (slThkSvg !== unoThkSvg ? (sl.designMark + ' (' + slThkSvg + 'mm)') : sl.designMark)
+                    : (slThkSvg !== unoThkSvg ? ('S-' + slThkSvg + 'mm') : '');
+                if (slabSvgLbl) {
+                    parts.push('<text x="' + fmtN((sl.x1 + sl.x2) * 0.5, 1) + '" y="' + fmtN((sl.z1 + sl.z2) * 0.5, 1) + '" text-anchor="middle" dominant-baseline="middle" font-size="' + fmtN(fs * 0.9, 1) + '" font-weight="' + (o.useDesignMarks && sl.designMark ? '700' : '400') + '" fill="' + (o.useDesignMarks && sl.designMark ? '#0e7490' : '#64748b') + '">' + escXml(slabSvgLbl) + '</text>');
+                }
             });
         }
         // Grids & bubbles
@@ -2474,8 +2503,11 @@
                 }
             }
         });
-        // Title
-        parts.push('<text x="' + fmtN((pl.minX + pl.maxX) * 0.5, 1) + '" y="' + fmtN(pl.maxZ + padGrid + bubbleR * 3.1, 1) + '" text-anchor="middle" font-size="' + fmtN(fs * 1.25, 1) + '" font-weight="700" fill="#0f172a">' + escXml(pl.levelName.toUpperCase()) + (columnsOnly ? ' — COLUMN LAYOUT PLAN (TOC ' : ' — FRAMING PLAN (TOC ') + (pl.elevM >= 0 ? '+' : '') + pl.elevM.toFixed(3) + ' m)</text>');
+        // Title + U.N.O. slab thickness line below heading
+        parts.push('<text x="' + fmtN((pl.minX + pl.maxX) * 0.5, 1) + '" y="' + fmtN(pl.maxZ + padGrid + bubbleR * 2.95, 1) + '" text-anchor="middle" font-size="' + fmtN(fs * 1.25, 1) + '" font-weight="700" fill="#0f172a">' + escXml(pl.levelName.toUpperCase()) + (columnsOnly ? ' — COLUMN LAYOUT PLAN (TOC ' : ' — FRAMING PLAN (TOC ') + (pl.elevM >= 0 ? '+' : '') + pl.elevM.toFixed(3) + ' m)</text>');
+        if (!columnsOnly && pl.slabs && pl.slabs.length > 0) {
+            parts.push('<text x="' + fmtN((pl.minX + pl.maxX) * 0.5, 1) + '" y="' + fmtN(pl.maxZ + padGrid + bubbleR * 3.85, 1) + '" text-anchor="middle" font-size="' + fmtN(fs * 0.98, 1) + '" font-weight="600" fill="#15803d">Slab Thickness = ' + unoThkSvg + 'mm U.N.O.</text>');
+        }
         parts.push('</svg>');
         return parts.join('');
     };
