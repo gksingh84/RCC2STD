@@ -19,6 +19,7 @@
         lastResult: null,
         footingSettings: null,
         footingOverrides: Object.create(null),
+        slabOverrides: Object.create(null),
         footingRes: null,
         slabRes: null,
         complianceRes: null,
@@ -209,6 +210,7 @@
         if (!_ui.anlFiles.length) {
             _ui.lastResult = null;
             _ui.footingOverrides = Object.create(null);
+            _ui.slabOverrides = Object.create(null);
             _ui.footingRes = null;
             _ui.slabRes = null;
             _ui.complianceRes = null;
@@ -716,7 +718,7 @@
         }
         if (typeof SlabDesign !== 'undefined' && st && st.project && st.lastResult && st.lastResult.grid && st.lastResult.model) {
             try {
-                _ui.slabRes = SlabDesign.runDesign(st.project, st.lastResult.grid, st.lastResult.model, null, null);
+                _ui.slabRes = SlabDesign.runDesign(st.project, st.lastResult.grid, st.lastResult.model, null, null, _ui.slabOverrides);
             } catch (errS) {
                 console.error('SlabDesign error:', errS);
                 _ui.slabRes = { error: errS.message, panels: [], schedule: [], summary: { total: 0 } };
@@ -791,7 +793,7 @@
                 var lcTip = 'Checked ' + (it.comboCount || 1) + ' L/C(s) — SBC: L/C ' + (it.critLcSbc || it.lc) + ' | Flex: L/C ' + (it.critLcFlex || it.lc) + ' | Shear: L/C ' + (it.critLcShear || it.lc);
                 function inpF(fld, val, req) {
                     var ok = val && (val.astProv + 0.5 >= req);
-                    return '<input type="text" data-fov="' + fld + '" data-fnid="' + esc(nidKey) + '" value="' + esc(val ? val.label : '') + '" title="Min Ast = ' + req + ' mm²/m (e.g. 12 @ 150 c/c)" style="width:94px;font-size:11px;padding:2px 4px;border:1px solid ' + (ok ? '#cbd5e1' : '#dc2626') + ';border-radius:4px;' + (ok ? '' : 'background:#fef2f2;color:#991b1b;font-weight:700;') + '">';
+                    return '<input type="text" data-fov="' + fld + '" data-fnid="' + esc(nidKey) + '" value="' + esc(val ? val.label : '') + '" title="Min Ast = ' + req + ' mm²/m (e.g. 12 @ 150 c/c)" style="width:94px;font-size:11px;padding:2px 4px;text-align:center;border:1px solid ' + (ok ? '#cbd5e1' : '#dc2626') + ';border-radius:4px;' + (ok ? '' : 'background:#fef2f2;color:#991b1b;font-weight:700;') + '">';
                 }
                 function inpSz(fld, val, step, w, ttl) {
                     return '<input type="number" step="' + step + '" data-fov-sz="' + fld + '" data-fnid="' + esc(nidKey) + '" value="' + val + '" title="' + ttl + '" style="width:' + w + 'px;font-size:11px;padding:2px 3px;border:1px solid #cbd5e1;border-radius:4px;text-align:right;">';
@@ -885,19 +887,46 @@
             '<span><strong>Steel:</strong> ' + sr.boq.steelKg + ' kg</span>' +
             '<span><strong>PASS/WARN/FAIL:</strong> ' + sr.summary.pass + ' / ' + sr.summary.warn + ' / ' + sr.summary.fail + '</span>' +
             '</div><button type="button" class="btn btn-sm btn-primary" id="btn-sd-export-calc">↓ Sample Calc (.xlsx)</button></div>';
-        var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Level</th><th>Panel</th><th>Type</th><th>Edge Case</th><th>lx×ly (m)</th><th>Thk (mm)</th><th>wu (kN/m²)</th><th>Mx+/Mx-</th><th>Main Short</th><th>Dist Long</th><th>Top Extra X</th><th>L/d (Act/Allow)</th><th>Steel (kg)</th><th>Status</th></tr></thead><tbody>';
+        var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Level</th><th>Panel</th><th>Type</th><th>Edge Case</th><th>lx×ly (m)</th><th>Thk (mm)</th><th>wu (kN/m²)</th><th>Mx+/Mx-</th><th>Main Short ✎</th><th>Dist Long ✎</th><th>Top Extra X ✎</th><th>L/d (Act/Allow)</th><th>Steel (kg)</th><th>Status / Reset</th></tr></thead><tbody>';
         sr.panels.forEach(function (p) {
-            var rc = p.status === 'FAIL' ? 'ds-row-err' : (p.status === 'WARN' ? 'ds-row-warn' : '');
+            var rc = p.status === 'FAIL' ? 'ds-row-err' : (p.status === 'WARN' ? 'ds-row-warn' : (p.isOverride ? 'ds-row-override' : ''));
+            var pk = p.panelKey || (p.levelName + '|' + p.panelName);
+            function inpS(fld, barObj, reqAst) {
+                var val = barObj ? barObj.label : '-';
+                var ok = (reqAst <= 0) || (barObj && (barObj.astProv + 0.5 >= reqAst));
+                return '<input type="text" data-sov="' + fld + '" data-spk="' + esc(pk) + '" value="' + esc(val) + '" title="Req Ast = ' + reqAst + ' mm²/m (e.g. 8 @ 150 c/c)" style="width:92px;font-size:11px;padding:2px 4px;text-align:center;border:1px solid ' + (ok ? '#cbd5e1' : '#dc2626') + ';border-radius:4px;' + (ok ? '' : 'background:#fef2f2;color:#991b1b;font-weight:700;') + '">';
+            }
             tbl += '<tr class="' + rc + '"><td><strong>' + esc(p.mark) + '</strong></td><td class="left">' + esc(p.levelName) + '</td><td class="left">' + esc(p.panelName) + '</td>' +
                 '<td>' + esc(p.type) + '</td><td class="left">' + esc(p.edgeLabel) + '</td>' +
                 '<td>' + p.lxM.toFixed(2) + '×' + p.lyM.toFixed(2) + '</td><td>' + p.thkMm + '</td><td>' + p.wuKnM2.toFixed(2) + '</td>' +
                 '<td>' + p.mxPosKnM.toFixed(1) + '/' + p.mxNegKnM.toFixed(1) + '</td>' +
-                '<td>' + esc(p.mainBar.label) + '</td><td>' + esc(p.distBar.label) + '</td><td>' + esc(p.topExtraX ? p.topExtraX.label : '-') + '</td>' +
-                '<td>' + p.actualLd + '/' + p.allowLd + '</td><td>' + p.steelKg.toFixed(1) + '</td><td><strong>' + esc(p.status) + '</strong></td></tr>';
+                '<td>' + inpS('mainBar', p.mainBar, p.astMainReq) + '</td>' +
+                '<td>' + inpS('distBar', p.distBar, p.astDistReq) + '</td>' +
+                '<td>' + inpS('topExtraX', p.topExtraX, p.astTopXReq || 0) + '</td>' +
+                '<td>' + p.actualLd + '/' + p.allowLd + '</td><td><strong>' + p.steelKg.toFixed(1) + '</strong></td>' +
+                '<td><strong>' + esc(p.status) + '</strong>' + (p.isOverride ? ' <button type="button" class="btn btn-sm" data-sov-rst="' + esc(pk) + '" style="padding:1px 5px;font-size:10px;">↺</button>' : '') + '</td></tr>';
         });
         tbl += '</tbody></table>';
         wrap.innerHTML = boqBar + tbl;
         if ($('btn-sd-export-calc')) $('btn-sd-export-calc').onclick = exportDetailedCalcXlsx;
+        wrap.querySelectorAll('[data-sov]').forEach(function (el) {
+            el.onchange = function () {
+                var pk = el.getAttribute('data-spk');
+                var fld = el.getAttribute('data-sov');
+                if (!_ui.slabOverrides[pk]) _ui.slabOverrides[pk] = {};
+                var v = el.value.trim();
+                if (!v && fld !== 'topExtraX') delete _ui.slabOverrides[pk][fld];
+                else _ui.slabOverrides[pk][fld] = v;
+                renderSlabsTab(wrap, meta);
+                toast('Updated slab R/F & recalculated deflection, shear, steel & BOQ.', 'info');
+            };
+        });
+        wrap.querySelectorAll('[data-sov-rst]').forEach(function (btn) {
+            btn.onclick = function () {
+                delete _ui.slabOverrides[btn.getAttribute('data-sov-rst')];
+                renderSlabsTab(wrap, meta);
+            };
+        });
     }
 
     function renderComplianceTab(wrap, meta) {
@@ -1156,6 +1185,7 @@
             _ui.overrides = { beams: Object.create(null), columns: Object.create(null) };
             _ui.lastResult = null;
             _ui.footingOverrides = Object.create(null);
+            _ui.slabOverrides = Object.create(null);
             _ui.footingRes = null;
             _ui.slabRes = null;
             _ui.complianceRes = null;
@@ -1212,7 +1242,8 @@
                 beamDetailsByMark: beamDetailsByMark,
                 colMarkByMemberId: colMarkByMemberId,
                 colDetailsByMemberId: colDetailsByMemberId,
-                footingData: _ui.footingRes || null
+                footingData: _ui.footingRes || null,
+                slabData: _ui.slabRes || null
             };
         },
         getFootingResult: function () { if (!_ui.footingRes) { try { runExtendedModules(); } catch (e) {} } return _ui.footingRes; },

@@ -713,6 +713,32 @@
         });
         Object.keys(slabSeen).forEach(function (k) { slabs.push(slabSeen[k]); });
 
+        // Link finalised Slab Design Summary marks (S1, S2, ...) when available
+        var slabPanelsRef = (o.slabData && Array.isArray(o.slabData.panels))
+            ? o.slabData.panels
+            : ((dMap && dMap.slabData && Array.isArray(dMap.slabData.panels)) ? dMap.slabData.panels : []);
+        if (slabPanelsRef.length) {
+            var lvPanels = slabPanelsRef.filter(function (sp) {
+                return (sp.levelId && levelMeta.id && sp.levelId === levelMeta.id) ||
+                       String(sp.levelName || '').toLowerCase() === String(levelMeta.name || '').toLowerCase();
+            });
+            slabs.forEach(function (sl) {
+                var cxM = ((sl.x1 + sl.x2) * 0.5) / scale;
+                var czM = ((sl.z1 + sl.z2) * 0.5) / scale;
+                var hit = lvPanels.find(function (sp) {
+                    return isFinite(sp.x1M) && isFinite(sp.x2M) && isFinite(sp.z1M) && isFinite(sp.z2M) &&
+                        cxM >= sp.x1M - 0.15 && cxM <= sp.x2M + 0.15 && czM >= sp.z1M - 0.15 && czM <= sp.z2M + 0.15;
+                });
+                if (!hit && sl.bayId) {
+                    hit = lvPanels.find(function (sp) { return sp.panelKey && sp.panelKey === sl.bayId; });
+                }
+                if (hit) {
+                    sl.designMark = hit.mark;
+                    sl.designDetail = hit;
+                }
+            });
+        }
+
         return {
             projectName: project.projectName || 'RCC2STD Project',
             levelName: levelMeta.name,
@@ -1330,9 +1356,10 @@
         var colScheduleOnly = Boolean(o.colScheduleOnly);
         var footingScheduleOnly = Boolean(o.footingScheduleOnly);
         var foundationPlanOnly = Boolean(o.foundationPlanOnly);
+        var slabScheduleOnly = Boolean(o.slabScheduleOnly);
         var notesTitleOnly = Boolean(o.notesTitleOnly);
         var showTitleBlock = Boolean(o.showTitleBlock || notesTitleOnly);
-        var specialSheetOnly = colScheduleOnly || footingScheduleOnly || foundationPlanOnly || notesTitleOnly;
+        var specialSheetOnly = colScheduleOnly || footingScheduleOnly || foundationPlanOnly || slabScheduleOnly || notesTitleOnly;
 
         function addBoxAt(layer, cx, cy, w, h) {
             var x1 = cx - w * 0.5, y1 = cy - h * 0.5, x2 = cx + w * 0.5, y2 = cy + h * 0.5;
@@ -1482,6 +1509,37 @@
                 });
             }
             return res;
+        }
+
+        function drawSlabScheduleAt(originX, originY) {
+            var sres = o.slabData || (o.designData && o.designData.slabData) || null;
+            var sched = (sres && Array.isArray(sres.schedule)) ? sres.schedule : [];
+            var rows = sched.map(function (g) {
+                return [
+                    g.mark,
+                    g.type.toUpperCase(),
+                    g.thkMm,
+                    g.count,
+                    (g.levels || []).join(', ').slice(0, 26) || '-',
+                    g.mainBar || '-',
+                    g.distBar || '-',
+                    g.topExtra || '-',
+                    Number(g.areaM2 || 0).toFixed(1),
+                    g.status
+                ];
+            });
+            if (!rows.length) {
+                rows.push(['S1', 'TWO-WAY', 150, '-', '-', 'GENERATE MODEL', '-', '-', '-', '-']);
+            }
+            return drawTableGridAt(
+                originX, originY,
+                'TABLE-D: SCHEDULE OF SLABS (IS 456:2000 ANNEX D)',
+                [1.6, 2.2, 1.5, 1.3, 4.2, 3.0, 3.0, 3.0, 1.8, 1.6],
+                ['SLAB|MKD.', 'TYPE', 'THK|mm', 'NOS.', 'LEVELS', 'MAIN SHORT|BOTTOM', 'DIST. LONG|BOTTOM', 'TOP EXTRA|SUPPORT', 'AREA|m2', 'STATUS'],
+                rows,
+                sres ? ('CONCRETE: M' + sres.settings.fck + ' | STEEL: Fe' + sres.settings.fy + ' | CLEAR COVER = ' + sres.settings.coverMm + ' mm | TOTAL AREA = ' + sres.boq.areaM2 + ' m2 | STEEL = ' + sres.boq.steelKg + ' kg')
+                     : 'Generate building model & open Tab 8 -> Slabs (Annex D) to populate TABLE-D.'
+            );
         }
 
         function drawTitleBlockAndNotesAt(originX, originY) {
@@ -1661,6 +1719,9 @@
         } else if (footingScheduleOnly) {
             var fsRes = drawFootingScheduleAt(0, 0);
             curOffsetX = fsRes.maxX + 4.0 * s;
+        } else if (slabScheduleOnly) {
+            var ssRes = drawSlabScheduleAt(0, 0);
+            curOffsetX = ssRes.maxX + 4.0 * s;
         } else if (notesTitleOnly) {
             var ntRes = drawTitleBlockAndNotesAt(0, 0);
             curOffsetX = ntRes.maxX + 4.0 * s;
@@ -1750,7 +1811,10 @@
                         });
                         if (hitHorizSec) tagY = sy1 + bayH * 0.25;
                         else if (hitVertSec) tagX = sx1 + bayW * 0.65;
-                        addText('TEXT', tagX, tagY, txtSm, 'S-' + Math.round(sl.thkMm), 0, true, 'ROMANC');
+                        var slabTag = (o.useDesignMarks && sl.designMark)
+                            ? (sl.designMark + ' (' + Math.round(sl.thkMm) + ')')
+                            : ('S-' + Math.round(sl.thkMm));
+                        addText('TEXT', tagX, tagY, txtSm, slabTag, 0, true, 'ROMANC');
                     }
                 });
             }
@@ -2295,7 +2359,10 @@
         if (showSlabs) {
             pl.slabs.forEach(function (sl) {
                 parts.push('<rect x="' + fmtN(sl.x1, 1) + '" y="' + fmtN(sl.z1, 1) + '" width="' + fmtN(sl.x2 - sl.x1, 1) + '" height="' + fmtN(sl.z2 - sl.z1, 1) + '" fill="#f8fafc" stroke="#cbd5e1" stroke-width="' + fmtN(sw, 2) + '"/>');
-                parts.push('<text x="' + fmtN((sl.x1 + sl.x2) * 0.5, 1) + '" y="' + fmtN((sl.z1 + sl.z2) * 0.5, 1) + '" text-anchor="middle" dominant-baseline="middle" font-size="' + fmtN(fs * 0.9, 1) + '" fill="#64748b">S ' + Math.round(sl.thkMm) + 'mm</text>');
+                var slabSvgLbl = (o.useDesignMarks && sl.designMark)
+                    ? (sl.designMark + ' (' + Math.round(sl.thkMm) + ')')
+                    : ('S ' + Math.round(sl.thkMm) + 'mm');
+                parts.push('<text x="' + fmtN((sl.x1 + sl.x2) * 0.5, 1) + '" y="' + fmtN((sl.z1 + sl.z2) * 0.5, 1) + '" text-anchor="middle" dominant-baseline="middle" font-size="' + fmtN(fs * 0.9, 1) + '" font-weight="' + (o.useDesignMarks && sl.designMark ? '700' : '400') + '" fill="' + (o.useDesignMarks && sl.designMark ? '#0e7490' : '#64748b') + '">' + escXml(slabSvgLbl) + '</text>');
             });
         }
         // Grids & bubbles
@@ -2669,6 +2736,22 @@
             '<div style="font-weight:700;color:#0e7490;text-decoration:underline;margin-bottom:6px;font-size:13px;">TABLE-C: SCHEDULE OF FOUNDATIONS (IS 456:2000)</div>' +
             '<table style="width:100%;border-collapse:collapse;font-size:11.5px;text-align:center;">' +
             '<thead style="color:#0e7490;"><tr>' + ['MARK', 'TYPE', 'NOS.', 'SIZE L×B×D (mm)', 'TOP X (≥0.12%)', 'TOP Z (≥0.12%)', 'BOT X (≥0.17%)', 'BOT Z (≥0.17%)', 'CRIT. L/C', 'P SERV (kN)', 'q MAX (kN/m²)', 'STATUS'].map(function (h) {
+                return '<th style="border:1.5px solid #dc2626;padding:5px 6px;">' + h + '</th>';
+            }).join('') + '</tr></thead><tbody style="color:#0891b2;">' + body + '</tbody></table></div>';
+    };
+
+    DxfGenerator.buildSlabScheduleSvg = function (sres) {
+        var sched = (sres && Array.isArray(sres.schedule)) ? sres.schedule : [];
+        var body = sched.length
+            ? sched.map(function (g) {
+                return '<tr>' + [g.mark, g.type.toUpperCase(), g.thkMm, g.count, (g.levels || []).join(', ') || '-', g.mainBar || '-', g.distBar || '-', g.topExtra || '-', Number(g.areaM2 || 0).toFixed(1), g.status]
+                    .map(function (c) { return '<td style="border:1px solid #dc2626;padding:4px 6px;">' + escXml(c) + '</td>'; }).join('') + '</tr>';
+            }).join('')
+            : '<tr><td colspan="10" style="border:1px solid #dc2626;padding:8px;color:#64748b;">Generate building model to populate Slab R/F Schedule (TABLE-D).</td></tr>';
+        return '<div style="font-family:ROMANC,\'Times New Roman\',Georgia,serif;overflow-x:auto;">' +
+            '<div style="font-weight:700;color:#0e7490;text-decoration:underline;margin-bottom:6px;font-size:13px;">TABLE-D: SCHEDULE OF SLABS (IS 456:2000 ANNEX D)</div>' +
+            '<table style="width:100%;border-collapse:collapse;font-size:11.5px;text-align:center;">' +
+            '<thead style="color:#0e7490;"><tr>' + ['SLAB MKD.', 'TYPE', 'THK (mm)', 'NOS.', 'LEVELS', 'MAIN SHORT', 'DIST. LONG', 'TOP EXTRA', 'AREA (m²)', 'STATUS'].map(function (h) {
                 return '<th style="border:1.5px solid #dc2626;padding:5px 6px;">' + h + '</th>';
             }).join('') + '</tr></thead><tbody style="color:#0891b2;">' + body + '</tbody></table></div>';
     };

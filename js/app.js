@@ -14641,14 +14641,16 @@
         var colScheduleOnly = (planTypeVal === 'column_schedule');
         var foundationPlanOnly = (planTypeVal === 'foundation_plan');
         var footingScheduleOnly = (planTypeVal === 'footing_schedule');
+        var slabScheduleOnly = (planTypeVal === 'slab_schedule');
         var notesTitleOnly = (planTypeVal === 'notes_titleblock');
         var useDesign = Boolean($('dwg-opt-use-design') && $('dwg-opt-use-design').checked && dMap);
-        var showBeamSec = !columnsOnly && !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-beam-sections') && $('dwg-opt-beam-sections').checked && dMap);
-        var showBeamSummary = !columnsOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean(beamSummaryOnly || ($('dwg-opt-beam-summary') && $('dwg-opt-beam-summary').checked));
-        var showColSec = !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-col-sections') && $('dwg-opt-col-sections').checked && dMap);
+        var showBeamSec = !columnsOnly && !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !slabScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-beam-sections') && $('dwg-opt-beam-sections').checked && dMap);
+        var showBeamSummary = !columnsOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !slabScheduleOnly && !notesTitleOnly && Boolean(beamSummaryOnly || ($('dwg-opt-beam-summary') && $('dwg-opt-beam-summary').checked));
+        var showColSec = !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !slabScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-col-sections') && $('dwg-opt-col-sections').checked && dMap);
         var activeTpl = getActiveDxfTemplate();
         var useTpl = Boolean(activeTpl && (!$('dwg-opt-use-template') || $('dwg-opt-use-template').checked));
         var fRes = (window.DesignSummaryUI && window.DesignSummaryUI.getFootingResult) ? window.DesignSummaryUI.getFootingResult() : null;
+        var sRes = (window.DesignSummaryUI && window.DesignSummaryUI.getSlabResult) ? window.DesignSummaryUI.getSlabResult() : null;
         var pMat = (state.project && state.project.materials) || {};
         var pDes = (state.project && state.project.design) || {};
         return {
@@ -14658,6 +14660,7 @@
             colScheduleOnly: colScheduleOnly,
             foundationPlanOnly: foundationPlanOnly,
             footingScheduleOnly: footingScheduleOnly,
+            slabScheduleOnly: slabScheduleOnly,
             notesTitleOnly: notesTitleOnly,
             showTitleBlock: Boolean($('dwg-opt-titleblock') && $('dwg-opt-titleblock').checked) || notesTitleOnly,
             showBeamSummary: showBeamSummary,
@@ -14671,6 +14674,7 @@
             showRfSections: showBeamSec || showColSec,
             designData: dMap,
             footingData: fRes,
+            slabData: sRes,
             projectMeta: {
                 projectName: state.project.projectName || 'RCC Building Project',
                 clientName: state.project.clientName || '',
@@ -14737,6 +14741,8 @@
             wrap.innerHTML = DxfGenerator.buildFoundationPlanSvg(plan, opts.footingData);
         } else if (opts.footingScheduleOnly && DxfGenerator.buildFootingScheduleSvg) {
             wrap.innerHTML = DxfGenerator.buildFootingScheduleSvg(opts.footingData);
+        } else if (opts.slabScheduleOnly && DxfGenerator.buildSlabScheduleSvg) {
+            wrap.innerHTML = DxfGenerator.buildSlabScheduleSvg(opts.slabData);
         } else if (opts.notesTitleOnly && DxfGenerator.buildNotesTitleBlockSvg) {
             wrap.innerHTML = DxfGenerator.buildNotesTitleBlockSvg(opts.projectMeta);
         } else {
@@ -14779,8 +14785,8 @@
         });
         var dxfText = DxfGenerator.generateDxf(plans, opts);
         var baseName = (state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_');
-        var lvTag = opts.colScheduleOnly ? 'ALL' : ((opts.foundationPlanOnly || opts.footingScheduleOnly) ? 'FOUNDATION' : (opts.notesTitleOnly ? 'NOTES' : (allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_'))));
-        var suffix = opts.colScheduleOnly ? '_COLUMN_SCHEDULE.dxf' : (opts.foundationPlanOnly ? '_FOUNDATION_PLAN.dxf' : (opts.footingScheduleOnly ? '_FOOTING_SCHEDULE.dxf' : (opts.notesTitleOnly ? '_TITLEBLOCK_NOTES.dxf' : (opts.beamSummaryOnly ? '_BEAM_SUMMARY.dxf' : (opts.columnsOnly ? '_COLUMNS_ONLY.dxf' : '_FRAMING.dxf')))));
+        var lvTag = opts.colScheduleOnly ? 'ALL' : ((opts.foundationPlanOnly || opts.footingScheduleOnly) ? 'FOUNDATION' : (opts.slabScheduleOnly ? 'SLABS' : (opts.notesTitleOnly ? 'NOTES' : (allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_')))));
+        var suffix = opts.colScheduleOnly ? '_COLUMN_SCHEDULE.dxf' : (opts.foundationPlanOnly ? '_FOUNDATION_PLAN.dxf' : (opts.footingScheduleOnly ? '_FOOTING_SCHEDULE.dxf' : (opts.slabScheduleOnly ? '_SLAB_SCHEDULE.dxf' : (opts.notesTitleOnly ? '_TITLEBLOCK_NOTES.dxf' : (opts.beamSummaryOnly ? '_BEAM_SUMMARY.dxf' : (opts.columnsOnly ? '_COLUMNS_ONLY.dxf' : '_FRAMING.dxf'))))));
         var fname = baseName + '_' + lvTag + suffix;
         if (typeof FileManager !== 'undefined' && FileManager.dirHandle && FileManager.saveToSelectedFolder) {
             try {

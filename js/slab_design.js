@@ -87,6 +87,17 @@
         return (0.5 * fck / fy) * (1 - Math.sqrt(disc)) * 1000 * dMm;
     }
 
+    // Parse user-entered slab bar string e.g. "8 @ 150 c/c", "T10@175", "10-200"
+    SlabDesign.parseBarSpacing = function (txt) {
+        if (!txt) return null;
+        var m = String(txt).match(/(\d+)\s*(?:mm|Y|T|#|\s)*[@\/\-]\s*(\d+)/i);
+        if (!m) return null;
+        var dia = parseInt(m[1], 10), sp = parseInt(m[2], 10);
+        if (!(dia >= 6 && dia <= 25 && sp >= 50 && sp <= 450)) return null;
+        var ab = Math.PI * dia * dia * 0.25;
+        return { dia: dia, spacing: sp, astProv: (ab * 1000) / sp, label: dia + ' @ ' + sp + ' c/c' };
+    };
+
     function pickSlabBar(astReq, dMm, isDist, settings) {
         var dias = (settings.allowedDias && settings.allowedDias.length) ? settings.allowedDias : [8, 10, 12];
         var maxSp = isDist ? Math.min(450, Math.round(5 * dMm)) : Math.min(300, Math.round(3 * dMm));
@@ -96,12 +107,12 @@
             var ab = Math.PI * db * db * 0.25;
             var spRaw = (ab * 1000) / Math.max(1, astReq);
             var sp = Math.min(maxSp, Math.floor(spRaw / 25) * 25);
-            if (sp >= 100) return { dia: db, spacing: sp, astProv: (ab * 1000) / sp, label: 'T' + db + ' @ ' + sp + ' c/c' };
+            if (sp >= 100) return { dia: db, spacing: sp, astProv: (ab * 1000) / sp, label: db + ' @ ' + sp + ' c/c' };
         }
         var maxDb = dias[dias.length - 1] || 12;
         var abM = Math.PI * maxDb * maxDb * 0.25;
         var spMin = Math.max(75, Math.floor(((abM * 1000) / Math.max(1, astReq)) / 10) * 10);
-        return { dia: maxDb, spacing: spMin, astProv: (abM * 1000) / spMin, label: 'T' + maxDb + ' @ ' + spMin + ' c/c' };
+        return { dia: maxDb, spacing: spMin, astProv: (abM * 1000) / spMin, label: maxDb + ' @ ' + spMin + ' c/c' };
     }
 
     SlabDesign.defaultSettings = function () {
@@ -136,8 +147,8 @@
         return 9;
     }
 
-    // Design a single slab panel
-    SlabDesign.designPanel = function (panel, settings) {
+    // Design a single slab panel (optional override: { mainBar, distBar, topExtraX })
+    SlabDesign.designPanel = function (panel, settings, override) {
         var fck = Number(settings.fck) || 25;
         var fy = Number(settings.fy) || 500;
         var cov = Number(settings.coverMm) || 20;
@@ -191,6 +202,32 @@
         var topExtraX = (!isCant && astXTopReq > 0) ? pickSlabBar(astXTopReq, dEff, false, settings) : null;
         var topExtraY = (!isOneWay && astYTopReq > 0) ? pickSlabBar(astYTopReq, dEff - 8, false, settings) : null;
 
+        // Apply user inline R/F overrides if supplied
+        var isOverride = false;
+        var ovUnderReq = [];
+        if (override) {
+            if (override.mainBar) {
+                var om = SlabDesign.parseBarSpacing(override.mainBar);
+                if (om) { mainBar = om; isOverride = true; }
+            }
+            if (override.distBar) {
+                var od = SlabDesign.parseBarSpacing(override.distBar);
+                if (od) { distBar = od; isOverride = true; }
+            }
+            if (override.topExtraX !== undefined) {
+                var tx = String(override.topExtraX || '').trim();
+                if (tx === '' || tx === '-') { topExtraX = null; isOverride = true; }
+                else {
+                    var ot = SlabDesign.parseBarSpacing(tx);
+                    if (ot) { topExtraX = ot; isOverride = true; }
+                }
+            }
+        }
+        var mainReqUse = isCant ? astXTopReq : astXReq;
+        if (mainBar.astProv + 0.5 < mainReqUse) ovUnderReq.push('Main < req');
+        if (distBar.astProv + 0.5 < astYReq) ovUnderReq.push('Dist < req');
+        if (!isCant && astXTopReq > 0 && (!topExtraX || topExtraX.astProv + 0.5 < astXTopReq)) ovUnderReq.push('Top extra < req');
+
         // Deflection check (IS 456 Cl. 23.2.1)
         var basicLd = isCant ? 7 : (edgeCase === 9 ? 20 : 26);
         var ptPct = (mainBar.astProv / (1000 * dEff)) * 100;
@@ -220,15 +257,20 @@
         if (topExtraY) topExKgPerM2 += 0.35 * (1000 / topExtraY.spacing) * ((topExtraY.dia * topExtraY.dia) / 162);
         var steelKg = areaM2 * (mainKgPerM2 + distKgPerM2 + topExKgPerM2);
 
-        var ok = flexOk && deflOk && shearOk;
+        var ok = flexOk && deflOk && shearOk && ovUnderReq.length === 0;
         var note = [];
         if (!flexOk) note.push('Increase thickness (Mu > Mu,lim)');
         if (!deflOk) note.push('Deflection FAIL (L/d ' + actualLd.toFixed(1) + ' > ' + allowLd.toFixed(1) + ')');
         if (!shearOk) note.push('Shear FAIL');
+        if (ovUnderReq.length) note.push(ovUnderReq.join(', '));
 
         return {
+            levelId: panel.levelId || '',
             levelName: panel.levelName || 'Floor',
+            panelKey: panel.panelKey || (panel.levelName + '|' + panel.panelName),
             panelName: panel.panelName || '',
+            x1M: panel.x1M, x2M: panel.x2M, z1M: panel.z1M, z2M: panel.z2M,
+            isOverride: isOverride,
             type: isCant ? 'Cantilever' : (isOneWay ? 'One-Way' : 'Two-Way'),
             edgeCase: edgeCase,
             edgeLabel: edgeLabel,
@@ -245,6 +287,7 @@
             myNegKnM: Number(myNeg.toFixed(2)),
             astMainReq: Math.round(isCant ? astXTopReq : astXReq),
             astDistReq: Math.round(astYReq),
+            astTopXReq: Math.round(astXTopReq),
             mainBar: mainBar,
             distBar: distBar,
             topExtraX: topExtraX,
@@ -261,7 +304,7 @@
             mainKg: Number((areaM2 * mainKgPerM2).toFixed(1)),
             distKg: Number((areaM2 * distKgPerM2).toFixed(1)),
             topExKg: Number((areaM2 * topExKgPerM2).toFixed(1)),
-            status: ok ? 'OK' : (!flexOk || !shearOk ? 'FAIL' : 'WARN'),
+            status: ok ? 'OK' : ((!flexOk || !shearOk || ovUnderReq.length > 0) ? 'FAIL' : 'WARN'),
             notes: note.join('; ') || 'PASS'
         };
     };
@@ -285,39 +328,115 @@
             var ll = Number(isRoof ? (loads.roofLive !== undefined ? loads.roofLive : 1.5) : (loads.floorLive !== undefined ? loads.floorLive : 3.0));
 
             var lp = lPlans[lv.id];
-            var bayList = (lp && lp.bayPlans && lp.bayPlans.length) ? lp.bayPlans : (grid.bays || []).map(function (b) {
-                return { x1: b.x1, x2: b.x2, z1: b.z1, z2: b.z2, doSlab: true, key: b.label || '' };
-            });
+            var rawList = (lp && lp.bayPlans && lp.bayPlans.length)
+                ? lp.bayPlans
+                : (grid.bays || []).map(function (b) { return { bay: b, bayKey: b.label || '', doSlab: true }; });
 
-            // Collect active slab bays bounds to detect continuous vs discontinuous edges
-            var activeBays = bayList.filter(function (b) { return b && b.doSlab !== false; });
-            var minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-            activeBays.forEach(function (b) {
-                minX = Math.min(minX, b.x1); maxX = Math.max(maxX, b.x2);
-                minZ = Math.min(minZ, b.z1); maxZ = Math.max(maxZ, b.z2);
-            });
+            // Helper to turn raw coordinates into clean human-readable grid labels like "1–2 / A–B"
+            function nearestGridLabel(coord, coords, labels) {
+                if (!Array.isArray(coords) || !coords.length) return (coord * toM).toFixed(1) + 'm';
+                var bestI = 0, bestD = Infinity;
+                for (var gi = 0; gi < coords.length; gi++) {
+                    var dd = Math.abs(coords[gi] - coord);
+                    if (dd < bestD) { bestD = dd; bestI = gi; }
+                }
+                if (bestD <= (toM === 0.001 ? 80 : 0.08) && labels && labels[bestI]) return String(labels[bestI]);
+                return (coord * toM).toFixed(1) + 'm';
+            }
+
+            // Unwrap real { bay: { x1, x2, z1, z2 }, sec, doSlab } objects AND split by secondary beams into true slab sub-panels
             var tol = (toM === 0.001) ? 50 : 0.05;
+            var activePanels = [];
+            rawList.forEach(function (bp, idx) {
+                if (!bp || bp.doSlab === false) return;
+                var b = bp.bay || bp;
+                var x1 = Number(b.x1 !== undefined ? b.x1 : bp.x1);
+                var x2 = Number(b.x2 !== undefined ? b.x2 : bp.x2);
+                var z1 = Number(b.z1 !== undefined ? b.z1 : bp.z1);
+                var z2 = Number(b.z2 !== undefined ? b.z2 : bp.z2);
+                if (!isFinite(x1) || !isFinite(x2) || !isFinite(z1) || !isFinite(z2)) return;
+                if (x2 < x1) { var tx = x1; x1 = x2; x2 = tx; }
+                if (z2 < z1) { var tz = z1; z1 = z2; z2 = tz; }
+                // Human-readable name: convert raw internal "elev|x1|z1|x2|z2" bayKey to "1–2 / A–B"
+                var rawKey = bp.bayKey || bp.key || b.label || '';
+                var baseName = (rawKey && String(rawKey).indexOf('|') === -1)
+                    ? String(rawKey)
+                    : (nearestGridLabel(x1, grid.xCoords, grid.xLabels) + '–' + nearestGridLabel(x2, grid.xCoords, grid.xLabels) +
+                       ' / ' + nearestGridLabel(z1, grid.zCoords, grid.zLabels) + '–' + nearestGridLabel(z2, grid.zCoords, grid.zLabels));
 
-            activeBays.forEach(function (b, idx) {
-                var wX = Math.abs(b.x2 - b.x1) * toM;
-                var wZ = Math.abs(b.z2 - b.z1) * toM;
-                if (wX < 0.3 || wZ < 0.3) return;
+                // Split along secondary beam stations when present so each designed slab matches framing!
+                var xs = [x1];
+                if (bp.sec && Array.isArray(bp.sec.xStations)) {
+                    bp.sec.xStations.forEach(function (sx) {
+                        var v = Number(sx);
+                        if (isFinite(v) && v > x1 + tol && v < x2 - tol) xs.push(v);
+                    });
+                }
+                xs.push(x2);
+                xs.sort(function (a, c) { return a - c; });
+
+                var zs = [z1];
+                if (bp.sec && Array.isArray(bp.sec.zStations)) {
+                    bp.sec.zStations.forEach(function (sz) {
+                        var v = Number(sz);
+                        if (isFinite(v) && v > z1 + tol && v < z2 - tol) zs.push(v);
+                    });
+                }
+                zs.push(z2);
+                zs.sort(function (a, c) { return a - c; });
+
+                var nSub = (xs.length - 1) * (zs.length - 1);
+                var subIdx = 0;
+                for (var ix = 0; ix < xs.length - 1; ix++) {
+                    for (var iz = 0; iz < zs.length - 1; iz++) {
+                        subIdx++;
+                        var px1 = xs[ix], px2 = xs[ix + 1], pz1 = zs[iz], pz2 = zs[iz + 1];
+                        if (Math.abs(px2 - px1) * toM < 0.3 || Math.abs(pz2 - pz1) * toM < 0.3) continue;
+                        activePanels.push({
+                            x1: px1, x2: px2, z1: pz1, z2: pz2,
+                            name: nSub > 1 ? (baseName + ' (#' + subIdx + ')') : baseName,
+                            panelKey: lv.id + '|' + Math.round(px1 * 100) + '|' + Math.round(pz1 * 100) + '|' + Math.round(px2 * 100) + '|' + Math.round(pz2 * 100),
+                            isCantilever: Boolean(bp.isCantilever || b.isCantilever)
+                        });
+                    }
+                }
+            });
+
+            // True neighbor-based edge continuity (accurate for openings, L-shapes & zig-zag floors!)
+            function hasNeighborOnEdge(p, side) {
+                return activePanels.some(function (q) {
+                    if (q === p) return false;
+                    var ovZ = Math.min(p.z2, q.z2) - Math.max(p.z1, q.z1);
+                    var ovX = Math.min(p.x2, q.x2) - Math.max(p.x1, q.x1);
+                    if (side === 'x1') return Math.abs(q.x2 - p.x1) <= tol && ovZ > tol;
+                    if (side === 'x2') return Math.abs(q.x1 - p.x2) <= tol && ovZ > tol;
+                    if (side === 'z1') return Math.abs(q.z2 - p.z1) <= tol && ovX > tol;
+                    if (side === 'z2') return Math.abs(q.z1 - p.z2) <= tol && ovX > tol;
+                    return false;
+                });
+            }
+
+            activePanels.forEach(function (p) {
+                var wX = Math.abs(p.x2 - p.x1) * toM;
+                var wZ = Math.abs(p.z2 - p.z1) * toM;
                 var xIsShort = (wX <= wZ);
                 var lxM = Math.min(wX, wZ);
                 var lyM = Math.max(wX, wZ);
-                var x1Disc = Math.abs(b.x1 - minX) <= tol;
-                var x2Disc = Math.abs(b.x2 - maxX) <= tol;
-                var z1Disc = Math.abs(b.z1 - minZ) <= tol;
-                var z2Disc = Math.abs(b.z2 - maxZ) <= tol;
+                var x1Disc = !hasNeighborOnEdge(p, 'x1');
+                var x2Disc = !hasNeighborOnEdge(p, 'x2');
+                var z1Disc = !hasNeighborOnEdge(p, 'z1');
+                var z2Disc = !hasNeighborOnEdge(p, 'z2');
                 var edgeCase = xIsShort
                     ? detectEdgeCase(z1Disc, z2Disc, x1Disc, x2Disc)
                     : detectEdgeCase(x1Disc, x2Disc, z1Disc, z2Disc);
                 panels.push({
                     levelId: lv.id,
                     levelName: lv.name,
-                    panelName: b.bayKey || b.key || ('Bay ' + (idx + 1)),
+                    panelKey: p.panelKey,
+                    panelName: p.name,
+                    x1M: p.x1 * toM, x2M: p.x2 * toM, z1M: p.z1 * toM, z2M: p.z2 * toM,
                     isRoof: isRoof,
-                    isCantilever: Boolean(b.isCantilever),
+                    isCantilever: p.isCantilever,
                     lxM: lxM,
                     lyM: lyM,
                     thkMm: thkMm,
@@ -330,8 +449,8 @@
         return panels;
     };
 
-    // Main entry point: design all slab panels and group into S1, S2, ...
-    SlabDesign.runDesign = function (project, grid, model, userSettings, manualPanels) {
+    // Main entry point: design all slab panels (optional 6th arg: userOverrides { [panelKey]: { mainBar, distBar, topExtraX } })
+    SlabDesign.runDesign = function (project, grid, model, userSettings, manualPanels, userOverrides) {
         var mat = (project && project.materials) || {};
         var defFck = parseInt(String(mat.concreteGrade || 'M25').replace(/[^0-9]/g, ''), 10) || 25;
         var defFy = parseInt(String(mat.rebarGrade || 'Fe500').replace(/[^0-9]/g, ''), 10) || 500;
@@ -341,7 +460,8 @@
         if (Array.isArray(manualPanels) && manualPanels.length) panels = panels.concat(manualPanels);
 
         var designed = panels.map(function (p) {
-            var res = SlabDesign.designPanel(p, settings);
+            var ov = (userOverrides && p.panelKey) ? userOverrides[p.panelKey] : null;
+            var res = SlabDesign.designPanel(p, settings, ov);
             res.panelName = p.panelName || '';
             return res;
         });
