@@ -223,6 +223,7 @@
                 }
             }
         }
+        var hasMainOverride = Boolean(override && override.mainBar && SlabDesign.parseBarSpacing(override.mainBar));
         var mainReqUse = isCant ? astXTopReq : astXReq;
         if (mainBar.astProv + 0.5 < mainReqUse) ovUnderReq.push('Main < req');
         if (distBar.astProv + 0.5 < astYReq) ovUnderReq.push('Dist < req');
@@ -230,12 +231,55 @@
 
         // Deflection check (IS 456 Cl. 23.2.1)
         var basicLd = isCant ? 7 : (edgeCase === 9 ? 20 : 26);
-        var ptPct = (mainBar.astProv / (1000 * dEff)) * 100;
-        var fs = 0.58 * fy * ((isCant ? astXTopReq : astXReq) / Math.max(1, mainBar.astProv));
-        var ft = getFtFactor(ptPct, fs);
-        var allowLd = basicLd * ft;
         var actualLd = (lx * 1000) / dEff;
-        var deflOk = actualLd <= allowLd;
+        function evalDefl(bar) {
+            var pPct = (bar.astProv / (1000 * dEff)) * 100;
+            var fS = 0.58 * fy * (mainReqUse / Math.max(1, bar.astProv));
+            var fT = getFtFactor(pPct, fS);
+            return { ptPct: pPct, fs: fS, ft: fT, allowLd: basicLd * fT, ok: actualLd <= basicLd * fT };
+        }
+        var dc = evalDefl(mainBar);
+        var deflAutoBumped = false;
+        var origMainLabel = mainBar.label;
+        // Auto-increase Main R/F (tighten spacing / step up dia) when deflection fails and user hasn't manually locked Main R/F
+        if (!dc.ok && !hasMainOverride) {
+            var cands = [];
+            var dPool = (settings.allowedDias && settings.allowedDias.length) ? settings.allowedDias : [8, 10, 12, 16];
+            var maxSpMain = Math.min(300, Math.round(3 * dEff));
+            dPool.forEach(function (db) {
+                if (db < (settings.minMainDia || 8)) return;
+                var ab = Math.PI * db * db * 0.25;
+                for (var sp = maxSpMain; sp >= 100; sp -= 25) {
+                    var astP = (ab * 1000) / sp;
+                    if (astP + 0.5 < mainReqUse || astP <= mainBar.astProv + 1) continue;
+                    // Cap steel % at 1.5% for practical economy in solid slabs
+                    if ((astP / (1000 * dEff)) * 100 > 1.5) continue;
+                    cands.push({ dia: db, spacing: sp, astProv: astP, label: db + ' @ ' + sp + ' c/c' });
+                }
+            });
+            // Sort by lowest Ast first (most economical solution that passes deflection!)
+            cands.sort(function (a, b) { return a.astProv - b.astProv || b.spacing - a.spacing; });
+            var bestFail = null, bestFailDc = dc;
+            for (var ci = 0; ci < cands.length; ci++) {
+                var tDc = evalDefl(cands[ci]);
+                if (tDc.ok) {
+                    mainBar = cands[ci];
+                    dc = tDc;
+                    deflAutoBumped = true;
+                    break;
+                }
+                if (tDc.allowLd > bestFailDc.allowLd) {
+                    bestFail = cands[ci];
+                    bestFailDc = tDc;
+                }
+            }
+            if (!dc.ok && bestFail) {
+                mainBar = bestFail;
+                dc = bestFailDc;
+                deflAutoBumped = true;
+            }
+        }
+        var ptPct = dc.ptPct, fs = dc.fs, ft = dc.ft, allowLd = dc.allowLd, deflOk = dc.ok;
 
         // Shear check (IS 456 Cl. 40.2.1.1)
         var vuN = (isCant ? wu * lx : wu * lx * 0.5) * 1000;
@@ -260,7 +304,7 @@
         var ok = flexOk && deflOk && shearOk && ovUnderReq.length === 0;
         var note = [];
         if (!flexOk) note.push('Increase thickness (Mu > Mu,lim)');
-        if (!deflOk) note.push('Deflection FAIL (L/d ' + actualLd.toFixed(1) + ' > ' + allowLd.toFixed(1) + ')');
+        if (!deflOk) note.push('Deflection FAIL (L/d ' + actualLd.toFixed(1) + ' > ' + allowLd.toFixed(1) + ') — increase slab thickness');
         if (!shearOk) note.push('Shear FAIL');
         if (ovUnderReq.length) note.push(ovUnderReq.join(', '));
 
