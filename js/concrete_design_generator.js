@@ -49,8 +49,10 @@
             colMinMainMm: null,    // Optional MINMAIN (mm, e.g. 12)
             colMaxMainMm: null,    // Optional MAXMAIN (mm, e.g. 32)
             colMinSecMm: null,     // Optional MINSEC (mm, e.g. 8)
-            // Beam design parameters
-            beamClearMm: 30,       // CLEAR (mm)
+            // Beam design parameters (separate clear covers for below-ground vs above-ground beams)
+            beamClearMm: 30,       // Legacy fallback CLEAR (mm)
+            beamClearBelowMm: 40,  // CLEAR (mm) for Below-Ground / Plinth / Tie-Below beams
+            beamClearAboveMm: 30,  // CLEAR (mm) for Above-Ground / Tie-Above / Floor / Roof beams
             beamRatioPct: 2.5,     // RATIO (% max steel)
             beamMinMainMm: null,   // Optional MINMAIN (mm, e.g. 12)
             beamMaxMainMm: null,   // Optional MAXMAIN (mm, e.g. 25)
@@ -138,12 +140,18 @@
         var lu = (project && project.lengthUnit) || 'METER';
         var fu = (project && project.forceUnit) || 'KN';
 
+        var legacyBeamClear = numVal(cfg.beamClearMm, 30);
+        var beamClearBelowMm = hasNum(cfg.beamClearBelowMm) ? Number(cfg.beamClearBelowMm) : legacyBeamClear;
+        var beamClearAboveMm = hasNum(cfg.beamClearAboveMm) ? Number(cfg.beamClearAboveMm) : legacyBeamClear;
+
         var conv = {
             fck: convertStressFromMpa(numVal(cfg.fckMpa, 25), fu, lu),
             fyMain: convertStressFromMpa(numVal(cfg.fyMainMpa, 500), fu, lu),
             fySec: convertStressFromMpa(numVal(cfg.fySecMpa, 500), fu, lu),
             colClear: convertLenFromMm(numVal(cfg.colClearMm, 40), lu),
-            beamClear: convertLenFromMm(numVal(cfg.beamClearMm, 30), lu),
+            beamClear: convertLenFromMm(beamClearAboveMm, lu),
+            beamClearBelow: convertLenFromMm(beamClearBelowMm, lu),
+            beamClearAbove: convertLenFromMm(beamClearAboveMm, lu),
             loadList: (cfg.loadList && String(cfg.loadList).trim()) ? String(cfg.loadList).trim().toUpperCase() : deriveStrengthLoadList(seisRes)
         };
 
@@ -153,6 +161,97 @@
         var colIds = colMembers.map(function (m) { return m.id; });
         var beamIds = beamMembers.map(function (m) { return m.id; });
         var plateIds = ((model && model.plates) || []).map(function (p) { return p.id; });
+
+        // Classify beams into ordered structural level groups + Below/Above Ground clear cover buckets
+        function buildBeamDesignGroups() {
+            var levelsList = (project && Array.isArray(project.levels)) ? project.levels : [];
+            var lvById = Object.create(null);
+            levelsList.forEach(function (lv) { if (lv && lv.id) lvById[lv.id] = lv; });
+            var nodeById = (model && model.nodeById) || {};
+            var toM = (lu === 'MILLIMETER') ? 0.001 : 1.0;
+            var tolM = 0.05;
+
+            // Reference ground/plinth elevation for classifying custom/untagged beams
+            var windGnd = project && project.loadings && project.loadings.wind && project.loadings.wind.calc
+                ? project.loadings.wind.calc.groundLevel : null;
+            var plinthLv = levelsList.find(function (l) { return l && l.category === 'plinth' && hasNum(l.elevation); });
+            var groundElevM = hasNum(windGnd)
+                ? (Number(windGnd) * toM)
+                : (plinthLv ? Number(plinthLv.elevation) * toM : 0.0);
+
+            var groupMap = Object.create(null);
+            var belowIds = [];
+            var aboveIds = [];
+
+            beamMembers.forEach(function (bm) {
+                var na = nodeById[bm.n1], nb = nodeById[bm.n2];
+                var avgYU = (na && nb) ? ((na.y + nb.y) * 0.5) : 0;
+                var avgYM = avgYU * toM;
+                var lvObj = bm.levelId ? lvById[bm.levelId] : null;
+                // Fallback match by elevation when levelId is custom/missing (e.g. cantilevers, custom beams)
+                if (!lvObj && levelsList.length > 0) {
+                    lvObj = levelsList.find(function (l) {
+                        return l && l.enabled !== false && hasNum(l.elevation) && Math.abs(Number(l.elevation) * toM - avgYM) <= tolM;
+                    }) || null;
+                }
+                var cat = lvObj ? lvObj.category : '';
+                var elevKey = roundN(avgYM, 3).toFixed(3);
+                var elevLabel = 'EL ' + (avgYM >= 0 ? '+' : '') + roundN(avgYM, 3).toFixed(3) + ' m';
+
+                var isBelow = false;
+                var gKey, gLabel, gOrder;
+                if (cat === 'tie_below') {
+                    isBelow = true;
+                    gKey = '1_tie_below_' + elevKey;
+                    gLabel = (bm.levelName || 'Tie Beams Below Ground') + ' (' + elevLabel + ')';
+                    gOrder = 1;
+                } else if (cat === 'plinth') {
+                    isBelow = true;
+                    gKey = '2_plinth_' + elevKey;
+                    gLabel = (bm.levelName || 'Plinth Beams') + ' (' + elevLabel + ')';
+                    gOrder = 2;
+                } else if (cat === 'tie_above') {
+                    isBelow = false;
+                    gKey = '3_tie_above_' + elevKey;
+                    gLabel = (bm.levelName || 'Tie Beams Above Ground') + ' (' + elevLabel + ')';
+                    gOrder = 3;
+                } else if (cat === 'floor') {
+                    isBelow = false;
+                    gKey = '4_floor_' + elevKey + '_' + (bm.levelId || '');
+                    gLabel = (lvObj && lvObj.name ? lvObj.name : (bm.levelName || 'Floor Beams')) + ' (' + elevLabel + ')';
+                    gOrder = 4;
+                } else if (cat === 'roof') {
+                    isBelow = false;
+                    var isOther = lvObj && lvObj.roofType === 'other';
+                    gKey = (isOther ? '6_other_roof_' : '5_roof_') + elevKey + '_' + (bm.levelId || '');
+                    gLabel = (lvObj && lvObj.name ? lvObj.name : (bm.levelName || 'Roof Beams')) + ' (' + elevLabel + ')';
+                    gOrder = isOther ? 6 : 5;
+                } else {
+                    isBelow = (avgYM <= groundElevM + tolM);
+                    var nm = bm.levelName || (isBelow ? 'Beams Below Ground' : 'Beams Above Ground');
+                    gKey = '7_other_' + elevKey + '_' + nm.toLowerCase().replace(/[^a-z0-9]/g, '');
+                    gLabel = nm + ' (' + elevLabel + ')';
+                    gOrder = 7;
+                }
+
+                if (isBelow) belowIds.push(bm.id);
+                else aboveIds.push(bm.id);
+
+                if (!groupMap[gKey]) {
+                    groupMap[gKey] = { key: gKey, label: gLabel, order: gOrder, elevM: avgYM, isBelow: isBelow, ids: [] };
+                }
+                groupMap[gKey].ids.push(bm.id);
+            });
+
+            var groups = Object.keys(groupMap).map(function (k) { return groupMap[k]; });
+            groups.sort(function (a, b) {
+                if (Math.abs(a.elevM - b.elevM) > 0.01) return a.elevM - b.elevM;
+                if (a.order !== b.order) return a.order - b.order;
+                return a.label.localeCompare(b.label);
+            });
+            return { groups: groups, belowIds: belowIds, aboveIds: aboveIds };
+        }
+        var beamGrpData = buildBeamDesignGroups();
 
         // Compute per-column ELY & ELZ using:
         //   effEL = baseEL * Actual Unbraced Length (no beam in that direction) / STAAD Length (node-to-node)
@@ -353,10 +452,17 @@
                 }
             }
 
-            // Beam parameters
+            // Beam parameters (separate clear cover for Below-Ground vs Above-Ground beams)
             if (beamIds.length > 0 && cfg.designBeams !== false) {
                 lines.push('* Beam Design Parameters');
-                wrapMembLine('CLEAR ' + conv.beamClear + ' MEMB', beamIds, '', 74).forEach(function (l) { lines.push(l); });
+                if (beamGrpData.belowIds.length > 0) {
+                    lines.push('* Below-Ground / Plinth / Tie-Below Beam CLEAR Cover (' + beamClearBelowMm + ' mm)');
+                    wrapMembLine('CLEAR ' + conv.beamClearBelow + ' MEMB', beamGrpData.belowIds, '', 74).forEach(function (l) { lines.push(l); });
+                }
+                if (beamGrpData.aboveIds.length > 0) {
+                    lines.push('* Above-Ground / Tie-Above / Floor / Roof Beam CLEAR Cover (' + beamClearAboveMm + ' mm)');
+                    wrapMembLine('CLEAR ' + conv.beamClearAbove + ' MEMB', beamGrpData.aboveIds, '', 74).forEach(function (l) { lines.push(l); });
+                }
                 wrapMembLine('RATIO ' + numVal(cfg.beamRatioPct, 2.5) + ' MEMB', beamIds, '', 74).forEach(function (l) { lines.push(l); });
                 if (hasNum(cfg.beamMinMainMm) && Number(cfg.beamMinMainMm) > 0) {
                     wrapMembLine('MINMAIN ' + roundN(cfg.beamMinMainMm, 1) + ' MEMB', beamIds, '', 74).forEach(function (l) { lines.push(l); });
@@ -373,7 +479,11 @@
                 wrapMembLine('DESIGN COLUMN', colIds, '', 74).forEach(function (l) { lines.push(l); });
             }
             if (beamIds.length > 0 && cfg.designBeams !== false) {
-                wrapMembLine('DESIGN BEAM', beamIds, '', 74).forEach(function (l) { lines.push(l); });
+                // Separate DESIGN BEAM command per structural level group
+                beamGrpData.groups.forEach(function (grp) {
+                    lines.push('* --- ' + grp.label + ' — ' + grp.ids.length + ' beam(s) [' + (grp.isBelow ? 'Below Ground' : 'Above Ground') + ' CLEAR] ---');
+                    wrapMembLine('DESIGN BEAM', grp.ids, '', 74).forEach(function (l) { lines.push(l); });
+                });
             }
             if (plateIds.length > 0 && cfg.designSlabs) {
                 wrapMembLine('DESIGN ELEMENT', plateIds, '', 74).forEach(function (l) { lines.push(l); });
@@ -388,7 +498,8 @@
             enabled: Boolean(cfg.enabled && errors.length === 0),
             errors: errors,
             converted: conv,
-            counts: { columns: colIds.length, beams: beamIds.length, plates: plateIds.length },
+            counts: { columns: colIds.length, beams: beamIds.length, beamsBelow: beamGrpData.belowIds.length, beamsAbove: beamGrpData.aboveIds.length, beamGroups: beamGrpData.groups.length, plates: plateIds.length },
+            beamGroups: beamGrpData.groups,
             elStats: { scaledCount: elData.scaledCount, maxEly: elData.maxEly, maxElz: elData.maxElz },
             elRows: elData.rows || [],
             lines: lines

@@ -212,20 +212,46 @@
         var slz = opts.slzCase || null;
         var sly = opts.slyCase || null;
         var hasSL = Boolean(slx && slz);
+        var tempCases = Array.isArray(opts.tempCases) ? opts.tempCases.filter(function (tc) { return tc && tc.num; }) : [];
         var upliftF = numVal(opts.seismicUpliftFactor, 1.0);
         var seq = 1;
-        function pushComb(title, kind, terms) {
-            list.push({ id: 'cmb_' + (seq++), num: cNum++, title: title, kind: kind || 'strength', terms: terms });
+        function formatCombWithTemp(title, tempFac, sign) {
+            var op = sign > 0 ? ' + ' : ' - ';
+            var f = roundN(Math.abs(tempFac), 3);
+            if (title.slice(-1) === ')' && /^\d+(?:\.\d+)?\*\(/.test(title)) {
+                return title.slice(0, -1) + op + 'TL)';
+            }
+            return title + op + f + 'TL';
+        }
+        function pushComb(title, kind, terms, tempFac) {
+            if (tempCases.length === 0) {
+                list.push({ id: 'cmb_' + (seq++), num: cNum++, title: title, kind: kind || 'strength', terms: terms });
+                return;
+            }
+            var tf = (isFinite(Number(tempFac)) && Number(tempFac) > 0) ? Number(tempFac) : 1.0;
+            tempCases.forEach(function (tc) {
+                [1, -1].forEach(function (sgn) {
+                    var tCopy = terms.slice();
+                    tCopy.push({ caseNum: tc.num, factor: roundN(sgn * tf, 3) });
+                    list.push({
+                        id: 'cmb_' + (seq++),
+                        num: cNum++,
+                        title: formatCombWithTemp(title, tf, sgn),
+                        kind: kind || 'strength',
+                        terms: tCopy
+                    });
+                });
+            });
         }
 
         // 1. 1.5 * (DL + LL)
-        pushComb('1.5*(DL + LL)', 'strength', [{ caseNum: dl, factor: 1.5 }, { caseNum: ll, factor: 1.5 }]);
+        pushComb('1.5*(DL + LL)', 'strength', [{ caseNum: dl, factor: 1.5 }, { caseNum: ll, factor: 1.5 }], 1.5);
 
         // 2. 1.2 * (DL + LL + WL)
         windCases.forEach(function (wc) {
             pushComb('1.2*(DL + LL + WL' + wc.dir + '(' + wc.cpiLbl + '))', 'strength', [
                 { caseNum: dl, factor: 1.2 }, { caseNum: ll, factor: 1.2 }, { caseNum: wc.num, factor: 1.2 }
-            ]);
+            ], 1.2);
         });
 
         // 3. 100/30/30 seismic block helper
@@ -252,7 +278,7 @@
                         terms.push({ caseNum: slx, factor: roundN(axX, 3) });
                         terms.push({ caseNum: slz, factor: roundN(axZ, 3) });
                         if (sly) terms.push({ caseNum: sly, factor: roundN(axY, 3) });
-                        pushComb(lbl, 'strength', terms);
+                        pushComb(lbl, 'strength', terms, mainFac);
                     });
                 });
             });
@@ -264,7 +290,7 @@
         windCases.forEach(function (wc) {
             pushComb('1.5*(DL + WL' + wc.dir + '(' + wc.cpiLbl + '))', 'strength', [
                 { caseNum: dl, factor: 1.5 }, { caseNum: wc.num, factor: 1.5 }
-            ]);
+            ], 1.5);
         });
 
         // 5. 1.5 * (DL +/- SL)
@@ -274,7 +300,7 @@
         windCases.forEach(function (wc) {
             pushComb('0.9DL + 1.5WL' + wc.dir + '(' + wc.cpiLbl + ')', 'strength', [
                 { caseNum: dl, factor: 0.9 }, { caseNum: wc.num, factor: 1.5 }
-            ]);
+            ], 1.5);
         });
 
         // 7. 0.9 * DL +/- upliftF * SL (Strength — overturning/stability)
@@ -285,18 +311,18 @@
             // 8a. 1.0*(DL + LL)
             pushComb('1.0*(DL + LL)', 'service', [
                 { caseNum: dl, factor: 1.0 }, { caseNum: ll, factor: 1.0 }
-            ]);
+            ], 1.0);
             // 8b. 1.0*(DL + WL)
             windCases.forEach(function (wc) {
                 pushComb('1.0*(DL + WL' + wc.dir + '(' + wc.cpiLbl + '))', 'service', [
                     { caseNum: dl, factor: 1.0 }, { caseNum: wc.num, factor: 1.0 }
-                ]);
+                ], 1.0);
             });
             // 8c. 1.0*(DL + 0.8LL + 0.8WL)
             windCases.forEach(function (wc) {
                 pushComb('1.0DL + 0.8LL + 0.8WL' + wc.dir + '(' + wc.cpiLbl + ')', 'service', [
                     { caseNum: dl, factor: 1.0 }, { caseNum: ll, factor: 0.8 }, { caseNum: wc.num, factor: 0.8 }
-                ]);
+                ], 0.8);
             });
             // 8d. Unfactored Seismic 100/30/30: 1.0DL +/- 1.0SL & 1.0DL + 0.8LL +/- 0.8SL
             function pushSLService(llFac, mainFac, secFac, titlePrefix) {
@@ -322,7 +348,7 @@
                             terms.push({ caseNum: slx, factor: roundN(axX, 3) });
                             terms.push({ caseNum: slz, factor: roundN(axZ, 3) });
                             if (sly) terms.push({ caseNum: sly, factor: roundN(axY, 3) });
-                            pushComb(lbl, 'service', terms);
+                            pushComb(lbl, 'service', terms, mainFac);
                         });
                     });
                 });
@@ -332,7 +358,7 @@
             // 8e. Sustained long-term deflection check: 1.0DL + 0.5LL
             pushComb('1.0DL + 0.5LL', 'service', [
                 { caseNum: dl, factor: 1.0 }, { caseNum: ll, factor: 0.5 }
-            ]);
+            ], 1.0);
         }
         return list;
     };
@@ -387,7 +413,7 @@
         return { lines: cLines, objects: objs, count: objs.length };
     };
 
-    SeismicLoadGenerator.generate = function (project, model, loadRes, windRes) {
+    SeismicLoadGenerator.generate = function (project, model, loadRes, windRes, tempRes) {
         var raw = (project && project.loadings && project.loadings.seismic && project.loadings.seismic.calc) || {};
         var cfg = Object.assign(SeismicLoadGenerator.createBlankConfig(), raw);
         var f = SeismicLoadGenerator.computeFactors(cfg);
@@ -439,11 +465,13 @@
         // Support custom editable Load Combinations (Load Combinations tab) with seamless fallback to auto IS 456/IS 1893 matrix
         var customCombs = (project && project.loadings && project.loadings.customCombs) || null;
         var windList = (windRes && windRes.enabled && Array.isArray(windRes.cases)) ? windRes.cases : [];
+        var tempList = (tempRes && tempRes.enabled && Array.isArray(tempRes.cases)) ? tempRes.cases : [];
         var autoObjs = SeismicLoadGenerator.buildLoadCombObjects({
             combStartNum: cfg.combStartNum || 20,
             deadCase: 1,
             liveCase: 2,
             windCases: windList,
+            tempCases: tempList,
             slxCase: slxCase,
             slzCase: slzCase,
             slyCase: slyCase,

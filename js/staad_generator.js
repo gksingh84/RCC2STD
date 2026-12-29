@@ -616,6 +616,7 @@
 
         var model = {
             grid: grid,
+            levelPlans: levelPlans,
             nodes: nodeRegistry.nodes,
             nodeById: nodeRegistry.byId,
             members: members,
@@ -1399,9 +1400,16 @@
             ? WindLoadGenerator.compute(project, model)
             : null;
         model.windSummary = windRes;
-        var seisRes = (typeof SeismicLoadGenerator !== 'undefined' && SeismicLoadGenerator.generate)
-            ? SeismicLoadGenerator.generate(project, model, loadRes, windRes)
+        var seisResPre = (typeof SeismicLoadGenerator !== 'undefined' && SeismicLoadGenerator.generate)
+            ? SeismicLoadGenerator.generate(project, model, loadRes, windRes, null)
             : null;
+        var tempRes = (typeof TemperatureLoadGenerator !== 'undefined' && TemperatureLoadGenerator.generate)
+            ? TemperatureLoadGenerator.generate(project, model, windRes, seisResPre ? seisResPre.cases : [])
+            : null;
+        model.temperatureSummary = tempRes;
+        var seisRes = (tempRes && tempRes.enabled && typeof SeismicLoadGenerator !== 'undefined' && SeismicLoadGenerator.generate)
+            ? SeismicLoadGenerator.generate(project, model, loadRes, windRes, tempRes)
+            : seisResPre;
         model.seismicSummary = seisRes;
 
         if (seisRes && Array.isArray(seisRes.refLines) && seisRes.refLines.length > 0) {
@@ -1410,7 +1418,20 @@
         }
         if (loadRes && Array.isArray(loadRes.lines) && loadRes.lines.length > 0) {
             mark('LOAD 1');
-            loadRes.lines.forEach(function (ll) { lines.push(ll); });
+            var stDlLines = (typeof StaircaseWizard !== 'undefined' && StaircaseWizard.buildStaadFlightLoadLines)
+                ? StaircaseWizard.buildStaadFlightLoadLines(project, model, 'DL') : [];
+            var stLlLines = (typeof StaircaseWizard !== 'undefined' && StaircaseWizard.buildStaadFlightLoadLines)
+                ? StaircaseWizard.buildStaadFlightLoadLines(project, model, 'LL') : [];
+            var dlInserted = false;
+            loadRes.lines.forEach(function (ll) {
+                if (!dlInserted && stDlLines.length > 0 && /^LOAD\s+2\b/i.test(String(ll).trim())) {
+                    stDlLines.forEach(function (sl) { lines.push(sl); });
+                    dlInserted = true;
+                }
+                lines.push(ll);
+            });
+            if (!dlInserted && stDlLines.length > 0) stDlLines.forEach(function (sl) { lines.push(sl); });
+            if (stLlLines.length > 0) stLlLines.forEach(function (sl) { lines.push(sl); });
         }
         if (windRes && windRes.enabled && Array.isArray(windRes.lines) && windRes.lines.length > 0) {
             mark('WIND');
@@ -1419,6 +1440,10 @@
         if (seisRes && Array.isArray(seisRes.specLines) && seisRes.specLines.length > 0) {
             mark('SEISMIC');
             seisRes.specLines.forEach(function (sl) { lines.push(sl); });
+        }
+        if (tempRes && tempRes.enabled && Array.isArray(tempRes.lines) && tempRes.lines.length > 0) {
+            mark('TEMP');
+            tempRes.lines.forEach(function (tl) { lines.push(tl); });
         }
         if (seisRes && Array.isArray(seisRes.combLines) && seisRes.combLines.length > 0) {
             mark('LOAD COMB');
@@ -1432,6 +1457,7 @@
         if ((seisRes && seisRes.performAnalysis) || (designRes && designRes.enabled)) {
             mark('ANALYSIS');
             lines.push('PERFORM ANALYSIS PRINT STATICS CHECK');
+            lines.push('PRINT SUPPORT REACTIONS');
         }
         if (designRes && designRes.enabled && Array.isArray(designRes.lines) && designRes.lines.length > 0) {
             mark('DESIGN');

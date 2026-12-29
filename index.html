@@ -61,8 +61,8 @@
             <li><button class="nav-item" data-tab="geometry"><span class="nav-num">3</span>Project Geometry<span class="nav-badge" id="badge-geometry"></span></button></li>
             <li><button class="nav-item" data-tab="loadings"><span class="nav-num">4</span>Loadings<span class="nav-badge" id="badge-loadings"></span></button></li>
             <li><button class="nav-item" data-tab="preview-3d"><span class="nav-num">5</span>3D Model Preview</button></li>
-            <li><button class="nav-item" data-tab="staad-preview"><span class="nav-num">6</span>STAAD Command Preview</button></li>
-            <li><button class="nav-item" data-tab="generate"><span class="nav-num">7</span>Generate STAAD File<span class="nav-badge" id="badge-generate"></span></button></li>
+            <li><button class="nav-item" data-tab="generate"><span class="nav-num">6</span>Generate STAAD File<span class="nav-badge" id="badge-generate"></span></button></li>
+            <li><button class="nav-item" data-tab="staad-preview"><span class="nav-num">7</span>STAAD Command Preview</button></li>
             <li><button class="nav-item" data-tab="design-summary"><span class="nav-num">8</span>Design Summary &amp; BOQ<span class="nav-badge" id="badge-design-summary"></span></button></li>
             <li><button class="nav-item" data-tab="drawings"><span class="nav-num">9</span>Generate AutoCAD Drawing</button></li>
             <li><button class="nav-item" data-tab="design-doc"><span class="nav-num">10</span>Generate Document</button></li>
@@ -215,14 +215,14 @@
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;padding:12px 14px;">
                                 <div>
                                     <strong style="font-size:13px;color:#1e3a8a;">Microsoft Word Template (.docx)</strong>
-                                    <div style="font-size:11.5px;color:#475569;margin-top:2px;">9 formatted tables covering Project, Grids, Levels, Sections, Materials, IS 456 Design, Dead, Live, Wind &amp; Seismic loads.</div>
+                                    <div style="font-size:11.5px;color:#475569;margin-top:2px;">12 formatted tables with built-in Word dropdowns covering Project, Grids, Levels/Other Roofs, Openings, Off-Grid Columns, Local Zones, IS 456 Design &amp; All Loads.</div>
                                 </div>
                                 <button type="button" class="btn btn-primary btn-sm" id="btn-dl-template-docx" style="white-space:nowrap;">⬇ Download .docx</button>
                             </div>
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:8px;padding:12px 14px;">
                                 <div>
                                     <strong style="font-size:13px;color:#166534;">Microsoft Excel Template (.xlsx)</strong>
-                                    <div style="font-size:11.5px;color:#475569;margin-top:2px;">3 styled sheets (<code>Geometry</code>, <code>Loads</code>, <code>Instructions</code>) with highlighted editable cells ready for direct upload.</div>
+                                    <div style="font-size:11.5px;color:#475569;margin-top:2px;">4 styled sheets (<code>Geometry</code>, <code>Openings &amp; Off-Grid</code>, <code>Loads</code>, <code>Instructions</code>) with native Excel dropdowns ready for direct upload.</div>
                                 </div>
                                 <button type="button" class="btn btn-success btn-sm" id="btn-dl-template-xlsx" style="white-space:nowrap;">⬇ Download .xlsx</button>
                             </div>
@@ -618,12 +618,23 @@
 
                 <div class="card">
                     <div class="card-header">
-                        <h3>Raised / Partial Level Framing (Beams &amp; Slabs Between Selected Columns)</h3>
-                        <button class="btn btn-sm btn-primary" id="btn-add-raised-zone">+ Add Beam / Slab Level</button>
+                        <h3>Local &amp; Off-Grid Framing Zones (Mid-Landings, Mezzanines &amp; Additional Columns)</h3>
+                        <button class="btn btn-sm btn-primary" id="btn-add-raised-zone">+ Add Local Framing Zone</button>
                     </div>
                     <div class="card-body">
-                        <p class="text-muted mb-2" style="font-size:12px;">Add intermediate landings or top roof beams &amp; slabs strictly between raised/additional columns (e.g. mumty roof at <code>11.5 m</code>, mid-landing at <code>9.5 m</code>, or mezzanine). Columns spanning past the elevation split automatically for exact FE connectivity.</p>
+                        <p class="text-muted mb-2" style="font-size:12px;">Use this for local beams &amp; slabs between <strong>off-grid / additional columns</strong> or <strong>intermediate mid-height landings / mezzanines</strong> (e.g. stair landing at <code>9.5 m</code>) with zone-specific sizes or meshing — passing columns split automatically. For standard grid-based floors, Mumty, or staircase roofs, use <strong>Structural Level Schedule</strong> above.</p>
                         <div id="raised-zones-list"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Staircase Wizard (Dog-Legged / Open-Well RCC Staircases)</h3>
+                        <button class="btn btn-sm btn-primary" id="btn-add-staircase">+ Staircase Wizard...</button>
+                    </div>
+                    <div class="card-body">
+                        <p class="text-muted mb-2" style="font-size:12px;">Auto-calculates risers, treads, going, waist-slab dead load &amp; flight reactions. Choose <strong>Geometry Mode</strong> (adds mid-landing framing zone, landing beam &amp; splits passing columns) or <strong>Reactions Mode</strong> (applies equivalent DL/LL line UDLs directly in STAAD.Pro).</p>
+                        <div id="staircases-list"></div>
                     </div>
                 </div>
 
@@ -693,7 +704,7 @@
                 <div class="card">
                     <div class="card-header"><h3>Elevation Profile Schematic (Vertical Y-Axis)</h3></div>
                     <div class="card-body">
-                        <div class="plan-svg-wrap" id="elevation-svg" style="min-height:200px;"></div>
+                        <div class="plan-svg-wrap" id="elevation-svg" style="min-height:360px;overflow-x:auto;"></div>
                     </div>
                 </div>
             </div>
@@ -1257,6 +1268,7 @@
                         <button class="subtab-btn" data-load-tab="live">Live Load</button>
                         <button class="subtab-btn" data-load-tab="wind">Wind Load</button>
                         <button class="subtab-btn" data-load-tab="seismic">Seismic Load</button>
+                        <button class="subtab-btn" data-load-tab="temperature">Temperature Load</button>
                         <button class="subtab-btn" data-load-tab="equipment">Equipment Load</button>
                         <button class="subtab-btn" data-load-tab="crane">Crane Load</button>
                         <button class="subtab-btn" data-load-tab="other">Any Other Load</button>
@@ -1996,7 +2008,79 @@
                     </div>
                 </div>
 
-                <!-- 4E. Equipment Load (moved after Seismic Load) -->
+                <!-- 4E. Temperature Load (Optional) -->
+                <div class="subtab-pane load-main-pane" id="load-pane-temperature">
+                    <div class="section-heading" style="margin-bottom:10px;">
+                        <div>
+                            <h3 style="margin:0;">Temperature Load Calculations (Optional)</h3>
+                            <p style="margin:2px 0 0;">Total temperature variation = 2/3 × max annual variation; design stress variation = 50% of total temperature variation. When enabled, emits <strong>one</strong> primary Temperature Load case (<code>TL</code>) and applies <code>+TL</code> (TEMP+) &amp; <code>−TL</code> (TEMP−) in Load Combinations.</p>
+                        </div>
+                        <div class="btn-group">
+                            <button class="btn btn-sm btn-primary" id="btn-temp-load-ref">Load Sheet Reference Values</button>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <h3>Temperature Load Settings</h3>
+                            <label class="checkbox-row" style="margin:0;font-weight:700;color:#1e3a8a;">
+                                <input type="checkbox" id="temp-enabled">
+                                <span>Include Temperature Load in STAAD.Pro &amp; Load Combinations</span>
+                            </label>
+                        </div>
+                        <div class="card-body">
+                            <div class="grid-3 mb-2">
+                                <div class="field">
+                                    <label>Highest Ever Temperature Recorded, T<sub>max</sub> (°C)</label>
+                                    <input type="number" step="0.1" id="temp-tmax" value="40.8" style="background:#fef9c3;border-color:#eab308;font-weight:700;color:#b91c1c;">
+                                </div>
+                                <div class="field">
+                                    <label>Lowest Ever Temperature Recorded, T<sub>min</sub> (°C)</label>
+                                    <input type="number" step="0.1" id="temp-tmin" value="8.2" style="background:#fef9c3;border-color:#eab308;font-weight:700;color:#b91c1c;">
+                                </div>
+                                <div class="field">
+                                    <label>Starting Load Case No. (auto-bumps past Wind/Seismic)</label>
+                                    <input type="number" step="1" min="1" id="temp-start-case" value="15">
+                                </div>
+                            </div>
+                            <div class="grid-3 mb-2">
+                                <div class="field">
+                                    <label>Total Variation Factor (default 2/3 = 0.6667)</label>
+                                    <input type="number" step="0.0001" min="0" max="2" id="temp-total-fac" value="0.6667">
+                                </div>
+                                <div class="field">
+                                    <label>Design Variation Factor (default 50% = 0.50)</label>
+                                    <input type="number" step="0.05" min="0" max="2" id="temp-design-fac" value="0.5">
+                                </div>
+                                <div class="field">
+                                    <label>Apply Temperature Load To</label>
+                                    <select id="temp-scope">
+                                        <option value="all_beams" selected>All Beams</option>
+                                        <option value="above_ground_beams">Above-Ground Beams Only (excl. Plinth/Tie Below)</option>
+                                        <option value="all_members">All Members (Beams + Columns)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <label class="checkbox-row mb-2" style="font-size:12px;">
+                                <input type="checkbox" id="temp-include-slabs">
+                                <span>Also apply <code>TEMP ±ΔT</code> to Slab Plate Elements (optional)</span>
+                            </label>
+
+                            <table class="data-table" style="font-size:12.5px;">
+                                <thead><tr><th>Calculation Step</th><th>Formula</th><th style="width:160px;text-align:right;">Value</th></tr></thead>
+                                <tbody>
+                                    <tr><td>Maximum annual variation in temperature</td><td><code>T<sub>max</sub> − T<sub>min</sub></code></td><td style="text-align:right;"><strong id="temp-out-annual">32.6 Deg C</strong></td></tr>
+                                    <tr><td>Total temperature variation</td><td id="temp-fml-total"><code>2/3 × 32.6</code></td><td style="text-align:right;"><strong id="temp-out-total">21.733 Deg C</strong></td></tr>
+                                    <tr style="background:#eff6ff;"><td><strong>Design temperature variation (ΔT)</strong></td><td id="temp-fml-design"><code>50% of 21.733</code></td><td style="text-align:right;color:#1d4ed8;font-size:13.5px;"><strong id="temp-out-design">10.87 Deg C</strong></td></tr>
+                                </tbody>
+                            </table>
+
+                            <div id="temp-live-summary" class="mt-2"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4F. Equipment Load (moved after Seismic Load) -->
                 <div class="subtab-pane load-main-pane" id="load-pane-equipment">
                     <div class="card">
                         <div class="card-header">
@@ -2357,20 +2441,24 @@
                                 <input type="checkbox" id="opt-delete-col-stack">
                                 <span>Remove full column stack (all stories)</span>
                             </label>
+                            <button class="btn btn-sm btn-primary" id="btn-change-col-size" disabled style="width:100%;" title="Change cross-section shape/size of all selected column(s) together (rectangular or circular, optional full stack)">⇿ Change Size of Selected Column(s)...</button>
                             <button class="btn btn-sm btn-primary" id="btn-add-zone-from-sel" disabled style="width:100%;">+ Add Beams / Slab Between Selected Cols</button>
                             <button class="btn btn-sm" id="btn-merge-cols" disabled style="width:100%;" title="Merge 2 or more collinear touching vertical columns (with no beam/slab at the split node) into one continuous column">↕ Merge Selected Columns</button>
-                            <button class="btn btn-sm btn-success" id="btn-add-cantilever-beam" style="width:100%;" title="Create cantilever beam(s) projecting from the outer face of selected column(s) or node(s) up to a specified distance">+ Add Cantilever Beam (Col Face)...</button>
-                            <div style="font-size:10.5px;color:#64748b;margin-top:2px;">Tip: Select 2+ columns to frame a raised zone or merge touching vertical segments.</div>
+                            <button class="btn btn-sm btn-success" id="btn-add-cantilever-beam" style="width:100%;" title="Create cantilever beam(s) projecting from the outer face of one or multiple columns up to a specified distance">+ Add Cantilever Beams (1 or Multiple Cols)...</button>
+                            <button class="btn btn-sm" id="btn-resize-cantilever-col" style="width:100%;" title="Increase, reduce, or set exact length of existing cantilever beam(s) (auto-moves connected tip edge beams)">↔ Increase / Reduce Cantilever Length...</button>
+                            <div style="font-size:10.5px;color:#64748b;margin-top:2px;">Tip: Select 2+ columns to frame a raised zone, add multiple cantilevers, or merge touching vertical segments.</div>
                         </div>
 
                         <!-- Card 3: Beam & Secondary Beam Tools -->
                         <div class="vtp-card" data-vtp-group="beams" id="panel-beam-tools">
                             <h5 style="color:#b45309;">Beam &amp; Secondary Beam Tools</h5>
                             <div id="sel-ctx-beam" style="display:flex;flex-direction:column;gap:5px;">
+                                <button class="btn btn-sm btn-primary" id="btn-change-beam-size" disabled style="width:100%;" title="Change width and depth (W × D mm) of all selected beam(s) together">⇿ Change Size of Selected Beam(s)...</button>
                                 <button class="btn btn-sm btn-primary" id="btn-add-sec-between" disabled style="width:100%;">+ Add Sec. Beam Between Beams...</button>
                                 <button class="btn btn-sm btn-success" id="btn-add-tertiary-beam" disabled style="width:100%;" title="Select 1 Main + 1 Secondary beam, OR 2 parallel Secondary beams at the same level, to add perpendicular tertiary beam(s) with automatic FE node splitting">+ Add Tertiary Beam (Main↔Sec / Sec↔Sec)...</button>
                                 <button class="btn btn-sm" id="btn-split-beam-nodes" disabled style="width:100%;" title="Insert node(s) along selected beam(s) so secondary beams can be connected">⊕ Split / Add Node(s) in Beam...</button>
                                 <button class="btn btn-sm" id="btn-change-beam-nodes" disabled style="width:100%;" title="Move a selected beam to new Start / End Node IDs (splits receiving beams/columns, adjusts slabs &amp; auto-merges vacated main beams)">⇄ Change Start / End Nodes...</button>
+                                <button class="btn btn-sm" id="btn-resize-cantilever-beam" style="width:100%;" title="Increase, reduce, or set exact length of cantilever beam(s) (auto-moves connected tip edge beams)">↔ Increase / Reduce Cantilever Length...</button>
                                 <button class="btn btn-sm" id="btn-offset-beams-face" disabled style="width:100%;" title="Flush selected beam(s) to the inner or outer face of their supporting columns (adds STAAD MEMBER OFFSET, updates 3D preview &amp; DXF)">⇥ Offset to Column Face...</button>
                                 <button class="btn btn-sm" id="btn-merge-beams" disabled style="width:100%;" title="Merge 2 or more collinear touching beams into one continuous beam">⇢ Merge Selected Beams</button>
                             </div>
@@ -2430,7 +2518,7 @@
             <section class="tab-panel" id="tab-staad-preview">
                 <div class="section-heading">
                     <div>
-                        <h2>6. STAAD.Pro Command Preview (.STD)</h2>
+                        <h2>7. STAAD.Pro Command Preview (.STD)</h2>
                         <p>Inspect, search, verify, and copy the complete generated STAAD.Pro input commands before downloading.</p>
                     </div>
                     <div class="btn-group">
@@ -2468,7 +2556,7 @@
             <section class="tab-panel" id="tab-generate">
                 <div class="section-heading">
                     <div>
-                        <h2>7. Validation Report &amp; Generate STAAD File</h2>
+                        <h2>6. Validation Report &amp; Generate STAAD File</h2>
                         <p>Review all Errors, Warnings, and Engineering Information before exporting the final STAAD.Pro <code>.STD</code> file.</p>
                     </div>
                     <div class="btn-group">
@@ -2556,8 +2644,9 @@
                                     <strong style="font-size:12.5px;color:#0f172a;">Beam &amp; Slab Design Parameters</strong>
                                     <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="cd-design-beams" checked><span><code>DESIGN BEAM</code></span></label>
                                 </div>
-                                <div class="grid-2 mb-1">
-                                    <div class="field"><label>Beam CLEAR Cover (mm)</label><input type="number" step="5" min="15" id="cd-beam-clear" value="30"></div>
+                                <div class="grid-3 mb-1">
+                                    <div class="field"><label>Beams Below Ground CLEAR (mm)</label><input type="number" step="5" min="15" id="cd-beam-clear-below" value="40" title="Clear cover for Tie Beams Below Ground, Plinth Beams &amp; beams below ground level"></div>
+                                    <div class="field"><label>Beams Above Ground CLEAR (mm)</label><input type="number" step="5" min="15" id="cd-beam-clear-above" value="30" title="Clear cover for Tie Beams Above Ground, Floor Beams, Roof Beams &amp; raised beams"></div>
                                     <div class="field"><label>Beam RATIO Max Steel (%)</label><input type="number" step="0.1" min="0.5" max="4" id="cd-beam-ratio" value="2.5"></div>
                                 </div>
                                 <div class="grid-3 mb-1">
@@ -2631,6 +2720,9 @@
                         <button type="button" class="btn btn-sm" id="btn-ds-goto-dwg" disabled>Update Drawings →</button>
                         <button type="button" class="btn btn-sm btn-primary" id="btn-ds-recalc">Recalculate</button>
                         <button type="button" class="btn btn-sm" id="btn-ds-export-csv" disabled>Export Active CSV</button>
+                        <button type="button" class="btn btn-sm" id="btn-ds-export-bbs-xlsx" title="Download multi-sheet Excel BBS (Beams, Columns, Footings & Slabs)">Export BBS (.xlsx)</button>
+                        <button type="button" class="btn btn-sm" id="btn-ds-export-calc-xlsx" title="Download detailed IS 456 sample calculation sheets for Foundation & Slab (live Excel formulas)">Export Calc Sheet (.xlsx)</button>
+                        <button type="button" class="btn btn-sm" id="btn-ds-export-bbs-csv" title="Download combined CSV BBS">Export BBS (.csv)</button>
                         <button type="button" class="btn btn-sm btn-success" id="btn-ds-export-report" disabled>Export Report (HTML / PDF)</button>
                     </div>
                 </div>
@@ -2793,7 +2885,10 @@
                             <button type="button" class="ds-subtab" data-ds-tab="columns">Column Design Summary</button>
                             <button type="button" class="ds-subtab" data-ds-tab="stations">Detailed Station R/F</button>
                             <button type="button" class="ds-subtab" data-ds-tab="bbs">BBS (Bar Bending)</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="footings">Footings (IS 456)</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="slabs">Slabs (Annex D)</button>
                             <button type="button" class="ds-subtab" data-ds-tab="boq">BOQ Summary</button>
+                            <button type="button" class="ds-subtab" data-ds-tab="compliance">IS 1893 / 13920 Checks</button>
                             <button type="button" class="ds-subtab" data-ds-tab="warnings">Diagnostics &amp; Warnings</button>
                         </div>
 
@@ -2856,6 +2951,11 @@
                                 <select id="dwg-plan-type">
                                     <option value="framing" selected>Framing Plan (Columns + Beams + Slabs)</option>
                                     <option value="columns">Column Layout Plan Only (No Beams)</option>
+                                    <option value="beam_summary">Beam R/F Summary Sheet (Table + Typ. Elev. &amp; Sections)</option>
+                                    <option value="column_schedule">Column Schedule (TABLE-B)</option>
+                                    <option value="foundation_plan">Foundation Plan + Schedule (1:1 w/ Fouling Check)</option>
+                                    <option value="footing_schedule">Foundation Schedule &amp; Layout Plan (TABLE-C)</option>
+                                    <option value="notes_titleblock">General Notes &amp; Office Title Block</option>
                                 </select>
                             </div>
                             <div class="field">
@@ -2877,9 +2977,22 @@
                             <label class="checkbox-row" style="margin:0;font-size:12px;"><input type="checkbox" id="dwg-opt-slabs" checked><span>Slab Outlines &amp; Thickness Tags</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;"><input type="checkbox" id="dwg-opt-use-design"><span>Use Finalised Design Marks (<code>MB</code> / <code>C</code>)</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:5px;"><input type="checkbox" id="dwg-opt-beam-sections"><span>Include Beam Cross-Sections</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#fef3c7;border:1px solid #fde68a;border-radius:5px;"><input type="checkbox" id="dwg-opt-beam-summary"><span>Include Beam R/F Summary (Table + Typ. Detail)</span></label>
                             <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:5px;"><input type="checkbox" id="dwg-opt-col-sections"><span>Include Column Cross-Sections</span></label>
+                            <label class="checkbox-row" style="margin:0;font-size:12px;padding:3px 8px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:5px;"><input type="checkbox" id="dwg-opt-titleblock" checked><span>Include Title Block &amp; General Notes</span></label>
                         </div>
                         <div id="dwg-design-link-status" class="text-muted mb-2" style="font-size:11.5px;">Design Summary not finalised yet — drawings show generic geometry marks (<code>FB</code> / <code>SB</code> / size).</div>
+                        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 10px;margin-bottom:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;">
+                            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                                <label class="checkbox-row" style="margin:0;font-size:12px;font-weight:600;color:#0f172a;"><input type="checkbox" id="dwg-opt-use-template" checked><span>Use DXF Template</span></label>
+                                <span id="dwg-template-status" style="font-size:11.5px;color:#334155;">Built-in default: <code>TEMPLATE.dxf</code></span>
+                            </div>
+                            <div style="display:flex;gap:6px;align-items:center;">
+                                <input type="file" id="dwg-template-file-input" accept=".dxf" style="display:none;">
+                                <button type="button" class="btn btn-sm" id="btn-dwg-template-upload">Upload Custom .DXF...</button>
+                                <button type="button" class="btn btn-sm" id="btn-dwg-template-reset" style="display:none;">Reset to Default</button>
+                            </div>
+                        </div>
                         <div class="btn-group mb-2">
                             <button type="button" class="btn btn-primary" id="btn-dwg-dl-one">Download Selected Level (.DXF)</button>
                             <button type="button" class="btn btn-success" id="btn-dwg-dl-all">Download ALL Levels Combined (.DXF)</button>
@@ -3075,6 +3188,7 @@
 <script src="js/loading_generator.js"></script>
 <script src="js/wind_load_generator.js"></script>
 <script src="js/seismic_load_generator.js"></script>
+<script src="js/temperature_load_generator.js"></script>
 <script src="js/concrete_design_generator.js"></script>
 <script src="js/input_manager.js"></script>
 <script src="js/docx_import.js"></script>
@@ -3089,6 +3203,13 @@
 <script src="js/std_sync.js"></script>
 <script src="js/design_summary.js"></script>
 <script src="js/design_summary_ui.js"></script>
+<script src="js/dxf_template_data.js"></script>
+<script src="js/footing_design.js"></script>
+<script src="js/slab_design.js"></script>
+<script src="js/staircase_wizard.js"></script>
+<script src="js/compliance_checks.js"></script>
+<script src="js/bbs_xlsx_export.js"></script>
+<script src="js/detailed_calc_xlsx.js"></script>
 <script src="js/dxf_generator.js"></script>
 <script src="js/design_doc_generator.js"></script>
 <script src="js/user_manual.js"></script>

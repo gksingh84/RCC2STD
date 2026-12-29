@@ -900,7 +900,10 @@
                 length: Geometry.round(len, 4),
                 source: data.source || '',
                 fromMerge: Boolean(data.fromMerge),
-                preferredId: (data.preferredId && isFinite(Number(data.preferredId)) && Number(data.preferredId) > 0) ? Number(data.preferredId) : null
+                preferredId: (data.preferredId && isFinite(Number(data.preferredId)) && Number(data.preferredId) > 0) ? Number(data.preferredId) : null,
+                cbId: data.cbId || '',
+                isCantilever: Boolean(data.isCantilever),
+                isCantileverEdge: Boolean(data.isCantileverEdge)
             };
             members.push(mem);
             return mem;
@@ -1530,7 +1533,9 @@
                 }
                 if (typeof keepPerimFn === 'function') {
                     for (var pk = minIdx; pk < maxIdx; pk++) {
-                        if (keepPerimFn(pk)) addSeg(pk, pk + 1);
+                        if (!keepPerimFn(pk)) continue;
+                        var alreadyCovered = segs.some(function (s) { return s.i1 <= pk && s.i2 >= pk + 1; });
+                        if (!alreadyCovered) addSeg(pk, pk + 1);
                     }
                 }
                 segs.sort(function (u, v) { return u.i1 - v.i1 || u.i2 - v.i2; });
@@ -1888,8 +1893,228 @@
                     }
                     return false;
                 }
-                for (var bi = 0; bi < plan.bayPlans.length; bi++) {
-                    var bpl = plan.bayPlans[bi];
+                function hasFullMainEdgeX(zVal, x1, x2) {
+                    var cov = [];
+                    for (var i = 0; i < lvMainXSegs.length; i++) {
+                        var s = lvMainXSegs[i];
+                        if (Math.abs(s.z - zVal) <= secSupTol && s.x2 >= x1 - secSupTol && s.x1 <= x2 + secSupTol) {
+                            cov.push([Math.max(x1, s.x1), Math.min(x2, s.x2)]);
+                        }
+                    }
+                    if (cov.length === 0) return false;
+                    cov.sort(function (a, b) { return a[0] - b[0]; });
+                    var curEnd = cov[0][1];
+                    if (cov[0][0] > x1 + secSupTol) return false;
+                    for (var ci = 1; ci < cov.length; ci++) {
+                        if (cov[ci][0] > curEnd + secSupTol) return false;
+                        if (cov[ci][1] > curEnd) curEnd = cov[ci][1];
+                    }
+                    return curEnd >= x2 - secSupTol;
+                }
+                function hasFullMainEdgeZ(xVal, z1, z2) {
+                    var cov = [];
+                    for (var i = 0; i < lvMainZSegs.length; i++) {
+                        var s = lvMainZSegs[i];
+                        if (Math.abs(s.x - xVal) <= secSupTol && s.z2 >= z1 - secSupTol && s.z1 <= z2 + secSupTol) {
+                            cov.push([Math.max(z1, s.z1), Math.min(z2, s.z2)]);
+                        }
+                    }
+                    if (cov.length === 0) return false;
+                    cov.sort(function (a, b) { return a[0] - b[0]; });
+                    var curEnd = cov[0][1];
+                    if (cov[0][0] > z1 + secSupTol) return false;
+                    for (var ci = 1; ci < cov.length; ci++) {
+                        if (cov[ci][0] > curEnd + secSupTol) return false;
+                        if (cov[ci][1] > curEnd) curEnd = cov[ci][1];
+                    }
+                    return curEnd >= z2 - secSupTol;
+                }
+                function splitLvMainBeamAt(xCoord, zCoord) {
+                    if (opt.splitMainAtSecondary === false) return;
+                    var endTol = (grid.unit === 'MILLIMETER') ? 0.5 : 1e-4;
+                    var ndMid = null;
+                    // First snap any near-miss stale main_beam endpoint (e.g. 0.1 mm rounding difference from raw mesh lines)
+                    for (var si = 0; si < members.length; si++) {
+                        var sm = members[si];
+                        if (!sm || sm.kind !== 'main_beam') continue;
+                        var sa = nodeRegistry.getById(sm.n1), sb = nodeRegistry.getById(sm.n2);
+                        if (!sa || !sb) continue;
+                        if (Math.abs(sa.y - lv.elevation) > secSupTol || Math.abs(sb.y - lv.elevation) > secSupTol) continue;
+                        var saNear = Math.abs(sa.x - xCoord) <= secSupTol && Math.abs(sa.z - zCoord) <= secSupTol &&
+                                     (Math.abs(sa.x - xCoord) > endTol || Math.abs(sa.z - zCoord) > endTol);
+                        var sbNear = Math.abs(sb.x - xCoord) <= secSupTol && Math.abs(sb.z - zCoord) <= secSupTol &&
+                                     (Math.abs(sb.x - xCoord) > endTol || Math.abs(sb.z - zCoord) > endTol);
+                        if (saNear || sbNear) {
+                            if (!ndMid) ndMid = nodeRegistry.getOrCreate(xCoord, lv.elevation, zCoord, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
+                            var staleId = saNear ? sa.id : sb.id;
+                            if (staleId === ndMid.id) continue;
+                            for (var ri = 0; ri < members.length; ri++) {
+                                var rm = members[ri];
+                                if (!rm || rm.kind !== 'main_beam') continue;
+                                if (rm.n1 !== staleId && rm.n2 !== staleId) continue;
+                                var oldRK = (rm.n1 < rm.n2) ? (rm.n1 + '-' + rm.n2) : (rm.n2 + '-' + rm.n1);
+                                delete usedPairKeys[oldRK];
+                                if (rm.n1 === staleId) rm.n1 = ndMid.id;
+                                if (rm.n2 === staleId) rm.n2 = ndMid.id;
+                                var ra = nodeRegistry.getById(rm.n1), rb = nodeRegistry.getById(rm.n2);
+                                rm.geomKey = MemberGenerator.memberGeomKey(ra, rb, grid.unit);
+                                rm.length = Geometry.round(Geometry.dist3D(ra, rb), 4);
+                                var newRK = (rm.n1 < rm.n2) ? (rm.n1 + '-' + rm.n2) : (rm.n2 + '-' + rm.n1);
+                                usedPairKeys[newRK] = true;
+                            }
+                            return;
+                        }
+                    }
+                    for (var mi = 0; mi < members.length; mi++) {
+                        var mm = members[mi];
+                        if (!mm || mm.kind !== 'main_beam') continue;
+                        var ma = nodeRegistry.getById(mm.n1), mb = nodeRegistry.getById(mm.n2);
+                        if (!ma || !mb) continue;
+                        if (Math.abs(ma.y - lv.elevation) > secSupTol || Math.abs(mb.y - lv.elevation) > secSupTol) continue;
+                        var onX = Math.abs(ma.z - zCoord) <= secSupTol && Math.abs(mb.z - zCoord) <= secSupTol &&
+                                  xCoord > Math.min(ma.x, mb.x) + endTol && xCoord < Math.max(ma.x, mb.x) - endTol;
+                        var onZ = Math.abs(ma.x - xCoord) <= secSupTol && Math.abs(mb.x - xCoord) <= secSupTol &&
+                                  zCoord > Math.min(ma.z, mb.z) + endTol && zCoord < Math.max(ma.z, mb.z) - endTol;
+                        if (!onX && !onZ) continue;
+                        if (!ndMid) ndMid = nodeRegistry.getOrCreate(xCoord, lv.elevation, zCoord, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
+                        if (ndMid.id === mm.n1 || ndMid.id === mm.n2) continue;
+                        // Replace mm with (ma -> ndMid) and (ndMid -> mb)
+                        var oldKey = (mm.n1 < mm.n2) ? (mm.n1 + '-' + mm.n2) : (mm.n2 + '-' + mm.n1);
+                        delete usedPairKeys[oldKey];
+                        var origLenNodeB = mb;
+                        mm.n2 = ndMid.id;
+                        mm.geomKey = MemberGenerator.memberGeomKey(ma, ndMid, grid.unit);
+                        mm.length = Geometry.round(Geometry.dist3D(ma, ndMid), 4);
+                        var k1 = (mm.n1 < mm.n2) ? (mm.n1 + '-' + mm.n2) : (mm.n2 + '-' + mm.n1);
+                        usedPairKeys[k1] = true;
+                        addMember(ndMid, origLenNodeB, {
+                            kind: mm.kind,
+                            levelId: mm.levelId,
+                            levelName: mm.levelName,
+                            direction: mm.direction,
+                            gridInfo: mm.gridInfo,
+                            widthMm: mm.widthMm,
+                            depthMm: mm.depthMm,
+                            beta: mm.beta,
+                            source: mm.source
+                        });
+                        break;
+                    }
+                }
+
+                // Build TRUE structural panels bounded by ACTUAL emitted main beams:
+                // Merge adjacent raw grid.bays cells whenever their shared interior edge has NO emitted main beam!
+                var effBayPlans = plan.bayPlans.map(function (bpl) {
+                    return {
+                        bay: Object.assign({}, bpl.bay),
+                        bayKey: bpl.bayKey,
+                        sec: bpl.sec,
+                        meshXs: bpl.meshXs,
+                        meshZs: bpl.meshZs,
+                        doSlab: Boolean(bpl.doSlab),
+                        merged: false,
+                        locked: Boolean((bpl.sec && bpl.sec.isCustom) || (opt.baySecDirOverrides && opt.baySecDirOverrides[bpl.bayKey]))
+                    };
+                });
+                var anyBayMerged = false;
+                if (autoSecOnLv) {
+                    var didMerge = true, mGuard = 0;
+                    while (didMerge && mGuard < 200) {
+                        didMerge = false;
+                        mGuard++;
+                        for (var pa = 0; pa < effBayPlans.length && !didMerge; pa++) {
+                            var A = effBayPlans[pa];
+                            if (A.locked) continue;
+                            for (var pb = pa + 1; pb < effBayPlans.length; pb++) {
+                                var B = effBayPlans[pb];
+                                if (B.locked) continue;
+                                if (Boolean(A.doSlab) !== Boolean(B.doSlab)) continue;
+                                var ba = A.bay, bb = B.bay;
+                                // Merge along Z (shared horizontal X-running edge with NO main beam)
+                                var sameX = Math.abs(ba.x1 - bb.x1) <= secSupTol && Math.abs(ba.x2 - bb.x2) <= secSupTol;
+                                if (sameX && Math.abs(ba.z2 - bb.z1) <= secSupTol && !hasFullMainEdgeX(ba.z2, ba.x1, ba.x2)) {
+                                    ba.z2 = bb.z2; ba.dz = Geometry.round(ba.z2 - ba.z1, dec);
+                                    A.merged = true; anyBayMerged = true; effBayPlans.splice(pb, 1); didMerge = true; break;
+                                }
+                                if (sameX && Math.abs(bb.z2 - ba.z1) <= secSupTol && !hasFullMainEdgeX(bb.z2, ba.x1, ba.x2)) {
+                                    ba.z1 = bb.z1; ba.dz = Geometry.round(ba.z2 - ba.z1, dec);
+                                    A.merged = true; anyBayMerged = true; effBayPlans.splice(pb, 1); didMerge = true; break;
+                                }
+                                // Merge along X (shared vertical Z-running edge with NO main beam)
+                                var sameZ = Math.abs(ba.z1 - bb.z1) <= secSupTol && Math.abs(ba.z2 - bb.z2) <= secSupTol;
+                                if (sameZ && Math.abs(ba.x2 - bb.x1) <= secSupTol && !hasFullMainEdgeZ(ba.x2, ba.z1, ba.z2)) {
+                                    ba.x2 = bb.x2; ba.dx = Geometry.round(ba.x2 - ba.x1, dec);
+                                    A.merged = true; anyBayMerged = true; effBayPlans.splice(pb, 1); didMerge = true; break;
+                                }
+                                if (sameZ && Math.abs(bb.x2 - ba.x1) <= secSupTol && !hasFullMainEdgeZ(bb.x2, ba.z1, ba.z2)) {
+                                    ba.x1 = bb.x1; ba.dx = Geometry.round(ba.x2 - ba.x1, dec);
+                                    A.merged = true; anyBayMerged = true; effBayPlans.splice(pb, 1); didMerge = true; break;
+                                }
+                            }
+                        }
+                    }
+                    // Recompute equal-spaced secondary beams AND matching slab mesh lines on every merged true panel!
+                    var lvSecCntEff = MemberGenerator.resolveSecCountForLevel(lv, opt);
+                    var doSlabMeshLv = Boolean(!isTieLv && !isPlinthLv && lv.hasSlab && slabs.mode === 'plates' && Number(slabs.meshSize) > 0);
+                    var meshSizeLv = Number(slabs.meshSize) || 0;
+                    var resolvedOpeningsLv = MemberGenerator.resolveSlabOpenings(project, grid);
+                    var opTolLv = (grid.unit === 'MILLIMETER') ? 1.0 : 1e-3;
+                    effBayPlans.forEach(function (ep) {
+                        if (!ep.merged) return;
+                        // Recompute bayKey for the TRUE merged panel so baySecOverrides / baySecDirOverrides apply cleanly!
+                        var mergedKey = MemberGenerator.bayKey(lv.elevation, ep.bay.x1, ep.bay.z1, ep.bay.x2, ep.bay.z2, grid.unit);
+                        ep.bayKey = mergedKey;
+                        var mOvDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[mergedKey]) || null;
+                        var mBayOv = (opt.baySecOverrides && opt.baySecOverrides[mergedKey]) || null;
+                        var mAuto = (opt.beamArrangement === 'sec_auto_is456' && !mBayOv)
+                            ? MemberGenerator.evaluateAutoSecondaryBay(ep.bay, lv, project, grid.unit)
+                            : null;
+                        ep.sec = getBaySecondaryPlan(ep.bay, opt.beamArrangement, lvSecCntEff, dec, mOvDir, mBayOv, grid.unit, mAuto);
+                        var mXs = [ep.bay.x1, ep.bay.x2].concat(ep.sec.xStations || []).concat(ep.sec.crossSplitX || []);
+                        var mZs = [ep.bay.z1, ep.bay.z2].concat(ep.sec.zStations || []).concat(ep.sec.crossSplitZ || []);
+                        resolvedOpeningsLv.forEach(function (op) {
+                            if (!MemberGenerator.levelMatchesOpening(lv, op)) return;
+                            if (op.xMax <= ep.bay.x1 + opTolLv || op.xMin >= ep.bay.x2 - opTolLv ||
+                                op.zMax <= ep.bay.z1 + opTolLv || op.zMin >= ep.bay.z2 - opTolLv) return;
+                            if (op.xMin > ep.bay.x1 + opTolLv && op.xMin < ep.bay.x2 - opTolLv) mXs.push(op.xMin);
+                            if (op.xMax > ep.bay.x1 + opTolLv && op.xMax < ep.bay.x2 - opTolLv) mXs.push(op.xMax);
+                            if (op.zMin > ep.bay.z1 + opTolLv && op.zMin < ep.bay.z2 - opTolLv) mZs.push(op.zMin);
+                            if (op.zMax > ep.bay.z1 + opTolLv && op.zMax < ep.bay.z2 - opTolLv) mZs.push(op.zMax);
+                        });
+                        if (doSlabMeshLv && meshSizeLv > 0) {
+                            var baseX = uniqueSorted(mXs, dec);
+                            var baseZ = uniqueSorted(mZs, dec);
+                            var subX = [], subZ = [];
+                            for (var ixM = 0; ixM < baseX.length - 1; ixM++) {
+                                subdivideSpan(baseX[ixM], baseX[ixM + 1], meshSizeLv, dec).forEach(function (v) { subX.push(v); });
+                            }
+                            for (var izM = 0; izM < baseZ.length - 1; izM++) {
+                                subdivideSpan(baseZ[izM], baseZ[izM + 1], meshSizeLv, dec).forEach(function (v) { subZ.push(v); });
+                            }
+                            ep.meshXs = uniqueSorted(subX, dec);
+                            ep.meshZs = uniqueSorted(subZ, dec);
+                        } else {
+                            ep.meshXs = uniqueSorted(mXs, dec);
+                            ep.meshZs = uniqueSorted(mZs, dec);
+                        }
+                    });
+                    // Keep plan.bayPlans in exact sync so PlateGenerator & UI see the merged true panels (zero stale mesh lines!)
+                    if (anyBayMerged) {
+                        plan.bayPlans = effBayPlans.map(function (ep) {
+                            return {
+                                bay: ep.bay,
+                                bayKey: ep.bayKey,
+                                sec: ep.sec,
+                                meshXs: ep.meshXs,
+                                meshZs: ep.meshZs,
+                                doSlab: ep.doSlab
+                            };
+                        });
+                    }
+                }
+
+                for (var bi = 0; bi < effBayPlans.length; bi++) {
+                    var bpl = effBayPlans[bi];
                     var bay = bpl.bay;
                     var sec = bpl.sec;
                     if (!sec.dir) continue;
@@ -1898,9 +2123,21 @@
 
                     if (sec.dir === 'X') {
                         var ptsXBase = splitAtMesh ? bpl.meshXs : uniqueSorted([bay.x1, bay.x2].concat(sec.crossSplitX || []), dec);
+                        if (bpl.merged && splitAtMesh) {
+                            bpl.meshZs.forEach(function (mzv) {
+                                if (mzv > bay.z1 + secSupTol && mzv < bay.z2 - secSupTol) {
+                                    splitLvMainBeamAt(bay.x1, mzv);
+                                    splitLvMainBeamAt(bay.x2, mzv);
+                                }
+                            });
+                        }
                         sec.zStations.forEach(function (zv, idx) {
                             // Never emit a floating secondary beam if either boundary main beam is missing (e.g. deleted columns)
                             if (!sec.isCustom && (!hasSupportAtX(bay.x1, zv) || !hasSupportAtX(bay.x2, zv))) return;
+                            if (bpl.merged) {
+                                splitLvMainBeamAt(bay.x1, zv);
+                                splitLvMainBeamAt(bay.x2, zv);
+                            }
                             for (var p = 0; p < ptsXBase.length - 1; p++) {
                                 var nA = nodeRegistry.getOrCreate(ptsXBase[p], lv.elevation, zv, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
                                 var nB = nodeRegistry.getOrCreate(ptsXBase[p + 1], lv.elevation, zv, { kind: 'secondary', levelId: lv.id, levelName: lv.name });
@@ -1925,9 +2162,21 @@
                         });
                     } else if (sec.dir === 'Z') {
                         var ptsZBase = splitAtMesh ? bpl.meshZs : uniqueSorted([bay.z1, bay.z2].concat(sec.crossSplitZ || []), dec);
+                        if (bpl.merged && splitAtMesh) {
+                            bpl.meshXs.forEach(function (mxv) {
+                                if (mxv > bay.x1 + secSupTol && mxv < bay.x2 - secSupTol) {
+                                    splitLvMainBeamAt(mxv, bay.z1);
+                                    splitLvMainBeamAt(mxv, bay.z2);
+                                }
+                            });
+                        }
                         sec.xStations.forEach(function (xv, idx) {
                             // Never emit a floating secondary beam if either boundary main beam is missing (e.g. deleted columns)
                             if (!sec.isCustom && (!hasSupportAtZ(bay.z1, xv) || !hasSupportAtZ(bay.z2, xv))) return;
+                            if (bpl.merged) {
+                                splitLvMainBeamAt(xv, bay.z1);
+                                splitLvMainBeamAt(xv, bay.z2);
+                            }
                             for (var pz = 0; pz < ptsZBase.length - 1; pz++) {
                                 var nAz = nodeRegistry.getOrCreate(xv, lv.elevation, ptsZBase[pz], { kind: 'secondary', levelId: lv.id, levelName: lv.name });
                                 var nBz = nodeRegistry.getOrCreate(xv, lv.elevation, ptsZBase[pz + 1], { kind: 'secondary', levelId: lv.id, levelName: lv.name });
@@ -2136,7 +2385,10 @@
                     gridInfo: cbLabel,
                     beta: Number(cb.beta) || 0,
                     source: 'Custom 2-Node ' + (cbKind === 'column' ? 'Column' : 'Beam') + ': ' + cbLabel,
-                    preferredId: (cb.preferredId && isFinite(Number(cb.preferredId)) && Number(cb.preferredId) > 0) ? Number(cb.preferredId) : null
+                    preferredId: (cb.preferredId && isFinite(Number(cb.preferredId)) && Number(cb.preferredId) > 0) ? Number(cb.preferredId) : null,
+                    cbId: cb.id || '',
+                    isCantilever: Boolean(cb.isCantilever),
+                    isCantileverEdge: Boolean(cb.isCantileverEdge)
                 };
                 if (cbKind === 'column') {
                     cbData.shape = (cb.shape === 'circular') ? 'circular' : 'rectangular';

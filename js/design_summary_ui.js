@@ -12,11 +12,16 @@
         geomMode: 'active',       // 'active' | 'std'
         extGeom: null,            // parsed external .STD geometry
         anlFiles: [],             // [{ name, parsed }]
-        activeSubtab: 'beams',    // 'beams' | 'columns' | 'stations' | 'bbs' | 'boq' | 'warnings'
+        activeSubtab: 'beams',    // 'beams' | 'columns' | 'stations' | 'bbs' | 'boq' | 'footings' | 'slabs' | 'compliance' | 'warnings'
         page: 1,
         finalised: false,
         overrides: { beams: Object.create(null), columns: Object.create(null) },
         lastResult: null,
+        footingSettings: null,
+        footingOverrides: Object.create(null),
+        footingRes: null,
+        slabRes: null,
+        complianceRes: null,
         initialized: false
     };
 
@@ -153,6 +158,8 @@
                 '<div class="ds-kpi"><div class="ds-kpi-val">—</div><div class="ds-kpi-lbl">Est. Rebar</div></div>' +
                 '<div class="ds-kpi"><div class="ds-kpi-val">0</div><div class="ds-kpi-lbl">Active Overrides</div></div>' +
                 '<div class="ds-kpi"><div class="ds-kpi-val">—</div><div class="ds-kpi-lbl">Errors / Review</div></div>';
+            var emptyBadge = $('badge-design-summary');
+            if (emptyBadge) { emptyBadge.textContent = ''; emptyBadge.className = 'nav-badge'; }
             return;
         }
         var k = res.kpis;
@@ -201,6 +208,10 @@
 
         if (!_ui.anlFiles.length) {
             _ui.lastResult = null;
+            _ui.footingOverrides = Object.create(null);
+            _ui.footingRes = null;
+            _ui.slabRes = null;
+            _ui.complianceRes = null;
             _ui.finalised = false;
             renderKpis(null);
             populateLevelFilter(null);
@@ -237,7 +248,117 @@
         else if (tab === 'columns') rows = res.columnRows;
         else if (tab === 'stations') rows = res.detailedStations;
         else if (tab === 'bbs') rows = res.bbs;
-        else if (tab === 'boq') rows = res.boq;
+        else if (tab === 'boq') {
+            if (!_ui.footingRes || !_ui.slabRes) { try { runExtendedModules(); } catch (e) {} }
+            var frBoq = _ui.footingRes;
+            var srBoq = _ui.slabRes;
+            var hasFdn = Boolean(frBoq && frBoq.hasAnlReactions && frBoq.boq);
+            var hasSlab = Boolean(srBoq && srBoq.panels && srBoq.panels.length > 0 && srBoq.boq);
+            var baseBoq = res.boq || [];
+
+            function r3(v) { return Math.round(Number(v || 0) * 1000) / 1000; }
+            function r2(v) { return Math.round(Number(v || 0) * 100) / 100; }
+            function r1(v) { return Math.round(Number(v || 0) * 10) / 10; }
+
+            function diaWiseRows(category, bbsList, basisText) {
+                var map = Object.create(null);
+                (bbsList || []).forEach(function (b) {
+                    var d = Number(b.dia || b.diaMm || 0);
+                    if (!d) return;
+                    if (!map[d]) map[d] = { dia: d, lenM: 0, wtKg: 0 };
+                    map[d].lenM += Number(b.totalLenM || b.totalLengthM || 0);
+                    map[d].wtKg += Number(b.weightKg || b.totalWtKg || 0);
+                });
+                return Object.keys(map).map(Number).sort(function (a, b) { return a - b; }).map(function (d) {
+                    var g = map[d];
+                    return {
+                        category: category,
+                        item: category.replace(/\s*Steel$/i, '') + ' Steel — ' + d + ' mm Ø',
+                        unit: 'kg',
+                        quantity: r1(g.wtKg),
+                        mt: r3(g.wtKg / 1000),
+                        lengthM: r2(g.lenM),
+                        basis: basisText
+                    };
+                });
+            }
+
+            var earthRows = [];
+            var concRows = [];
+            var shutRows = [];
+            var steelRows = [];
+
+            // Separate existing Frame BOQ into Concrete vs Steel (skip old subtotals — we emit unified totals!)
+            var frameConcM3 = 0, frameSteelKg = 0, frameLenM = 0;
+            baseBoq.forEach(function (r) {
+                if (r.category === 'Concrete') {
+                    if (/^Total\s+/i.test(String(r.item))) return;
+                    concRows.push(r);
+                    frameConcM3 += Number(r.quantity) || 0;
+                } else if (/Steel$/i.test(String(r.category))) {
+                    steelRows.push(r);
+                    frameSteelKg += Number(r.quantity) || 0;
+                    frameLenM += Number(r.lengthM) || 0;
+                }
+            });
+
+            // Add Earthwork, PCC, Concrete, Shuttering & Dia-wise Steel for Slabs & Footings
+            var slabConcM3 = hasSlab ? Number(srBoq.boq.concM3 || 0) : 0;
+            var slabSteelKg = hasSlab ? Number(srBoq.boq.steelKg || 0) : 0;
+            var fdnConcM3 = hasFdn ? Number(frBoq.boq.rccVolM3 || 0) : 0;
+            var fdnSteelKg = hasFdn ? Number(frBoq.boq.steelKg || 0) : 0;
+
+            if (hasFdn) {
+                var fb = frBoq.boq;
+                var fCfg = frBoq.settings || {};
+                var fMeta = 'IS 456 (' + frBoq.summary.isolated + ' Iso, ' + frBoq.summary.combined + ' Comb; SBC ' + (fCfg.sbcKnM2 || 180) + ' kN/m²)';
+                earthRows.push({ category: 'Earthwork & PCC', item: 'Excavation in Foundation', unit: 'm³', quantity: fb.excVolM3, basis: fMeta });
+                earthRows.push({ category: 'Earthwork & PCC', item: 'PCC Blinding (1:4:8)', unit: 'm³', quantity: fb.pccVolM3, basis: (fCfg.pccThkMm || 100) + ' mm thk below footings' });
+                concRows.push({ category: 'Concrete', item: 'Footing Concrete (M' + (fCfg.fck || 25) + ')', unit: 'm³', quantity: r3(fdnConcM3), basis: fMeta });
+                shutRows.push({ category: 'Shuttering', item: 'Footing Shuttering / Formwork', unit: 'm²', quantity: fb.shutAreaM2, basis: 'Perimeter side formwork' });
+                diaWiseRows('Footing Steel', frBoq.bbsRows, 'IS 456 Foundation BBS (Fe' + (fCfg.fy || 500) + ')').forEach(function (dr) {
+                    steelRows.push(dr);
+                    frameLenM += Number(dr.lengthM) || 0;
+                });
+            } else {
+                earthRows.push({ category: 'Earthwork & PCC', item: 'Foundation BOQ (Pending Support Reactions)', unit: '-', quantity: '—', basis: 'Re-run STAAD with PRINT SUPPORT REACTIONS & upload .ANL' });
+            }
+
+            if (hasSlab) {
+                var sb = srBoq.boq;
+                var sCfg = srBoq.settings || {};
+                var sMeta = 'IS 456 Annex D (' + srBoq.summary.total + ' panel(s): ' + srBoq.summary.oneWay + ' 1-Way, ' + srBoq.summary.twoWay + ' 2-Way)';
+                concRows.push({ category: 'Concrete', item: 'Slab Concrete (M' + (sCfg.fck || 25) + ')', unit: 'm³', quantity: r3(slabConcM3), basis: sMeta });
+                shutRows.push({ category: 'Shuttering', item: 'Slab Shuttering / Formwork', unit: 'm²', quantity: sb.shutM2, basis: 'Soffit area of designed slab panels' });
+                diaWiseRows('Slab Steel', srBoq.bbsRows, 'IS 456 Annex D (Main + Dist + Top Extra, Fe' + (sCfg.fy || 500) + ')').forEach(function (dr) {
+                    steelRows.push(dr);
+                    frameLenM += Number(dr.lengthM) || 0;
+                });
+            }
+
+            // Unified totals — Concrete with Concrete, R/F with R/F!
+            var totalConcM3 = frameConcM3 + slabConcM3 + fdnConcM3;
+            concRows.push({
+                category: 'Summary',
+                item: 'Total RCC Concrete (Cols + Beams' + (hasSlab ? ' + Slabs' : '') + (hasFdn ? ' + Footings' : '') + ')',
+                unit: 'm³',
+                quantity: r3(totalConcM3),
+                basis: 'Excl. PCC blinding'
+            });
+
+            var totalSteelKg = frameSteelKg + slabSteelKg + fdnSteelKg;
+            steelRows.push({
+                category: 'Summary',
+                item: 'Total Reinforcement Steel (Cols + Beams' + (hasSlab ? ' + Slabs' : '') + (hasFdn ? ' + Footings' : '') + ')',
+                unit: 'kg',
+                quantity: r1(totalSteelKg),
+                mt: r3(totalSteelKg / 1000),
+                lengthM: r2(frameLenM),
+                basis: 'Overall avg ≈ ' + (totalConcM3 > 0 ? r1(totalSteelKg / totalConcM3) : 0) + ' kg/m³'
+            });
+
+            rows = earthRows.concat(concRows, shutRows, steelRows);
+        }
         else if (tab === 'warnings') rows = res.warnings;
 
         var lv = $('ds-filter-level') ? $('ds-filter-level').value : '';
@@ -301,11 +422,25 @@
         if ($('ds-pg-next')) $('ds-pg-next').onclick = function () { _ui.page++; renderActiveTable(); };
     }
 
+    function updateToolbarVisibility(tab) {
+        var showLevel = (tab === 'beams' || tab === 'stations');
+        var showStatus = (tab === 'beams' || tab === 'columns' || tab === 'stations' || tab === 'warnings');
+        var showSearch = (tab === 'beams' || tab === 'columns' || tab === 'stations' || tab === 'bbs' || tab === 'boq' || tab === 'warnings');
+        if ($('ds-filter-level')) $('ds-filter-level').style.display = showLevel ? '' : 'none';
+        if ($('ds-filter-status')) $('ds-filter-status').style.display = showStatus ? '' : 'none';
+        if ($('ds-search')) $('ds-search').style.display = showSearch ? '' : 'none';
+    }
+
     function renderActiveTable() {
         var wrap = $('ds-table-wrap');
         var meta = $('ds-row-meta');
-        if (!wrap || !_ui.lastResult) return;
+        if (!wrap) return;
         var tab = _ui.activeSubtab;
+        updateToolbarVisibility(tab);
+        if (tab === 'footings') { renderFootingsTab(wrap, meta); return; }
+        if (tab === 'slabs') { renderSlabsTab(wrap, meta); return; }
+        if (tab === 'compliance') { renderComplianceTab(wrap, meta); return; }
+        if (!_ui.lastResult) return;
 
         var all = getFilteredRows();
         if (meta) meta.textContent = all.length + ' row(s)';
@@ -551,6 +686,299 @@
         reader.readAsText(file);
     }
 
+    function getConcatAnlRaw() {
+        return _ui.anlFiles.map(function (f) { return f.raw || ''; }).join('\n');
+    }
+
+    function runExtendedModules() {
+        var st = _ctx && _ctx.getState ? _ctx.getState() : null;
+        if ((!st || !st.lastResult || !st.lastResult.model) && _ui.geomMode === 'active' && _ctx && _ctx.ensureModelGenerated) {
+            try { _ctx.ensureModelGenerated(); } catch (e) {}
+            st = _ctx.getState ? _ctx.getState() : st;
+        }
+        var geom = null;
+        try { geom = getActiveGeometry(); } catch (e) { geom = null; }
+        var rawAnl = getConcatAnlRaw();
+        if (typeof FootingDesign !== 'undefined') {
+            try {
+                var fDef = FootingDesign.defaultSettings();
+                if (!_ui.footingSettings) {
+                    var mat = (st && st.project && st.project.materials) || {};
+                    fDef.fck = parseInt(String(mat.concreteGrade || 'M25').replace(/[^0-9]/g, ''), 10) || 25;
+                    fDef.fy = parseInt(String(mat.rebarGrade || 'Fe500').replace(/[^0-9]/g, ''), 10) || 500;
+                    _ui.footingSettings = fDef;
+                }
+                _ui.footingRes = FootingDesign.runDesign(geom, rawAnl, _ui.footingSettings, _ui.footingOverrides);
+            } catch (errF) {
+                console.error('FootingDesign error:', errF);
+                _ui.footingRes = { error: errF.message, hasAnlReactions: false, items: [], schedule: [], summary: { total: 0 } };
+            }
+        }
+        if (typeof SlabDesign !== 'undefined' && st && st.project && st.lastResult && st.lastResult.grid && st.lastResult.model) {
+            try {
+                _ui.slabRes = SlabDesign.runDesign(st.project, st.lastResult.grid, st.lastResult.model, null, null);
+            } catch (errS) {
+                console.error('SlabDesign error:', errS);
+                _ui.slabRes = { error: errS.message, panels: [], schedule: [], summary: { total: 0 } };
+            }
+        } else {
+            _ui.slabRes = null;
+        }
+        if (typeof ComplianceChecks !== 'undefined') {
+            try {
+                _ui.complianceRes = ComplianceChecks.runAll(geom, rawAnl, _ui.lastResult);
+            } catch (errC) {
+                console.error('ComplianceChecks error:', errC);
+                _ui.complianceRes = {
+                    error: errC.message,
+                    drift: { available: false, status: 'N/A', rows: [], message: errC.message },
+                    modal: { available: false, status: 'N/A', modes: [], message: errC.message },
+                    scwb: { available: false, status: 'N/A', rows: [], message: errC.message }
+                };
+            }
+        }
+    }
+
+    function renderFootingsTab(wrap, meta) {
+        if (typeof FootingDesign === 'undefined') { wrap.innerHTML = '<div class="ds-empty">Footing module unavailable.</div>'; return; }
+        runExtendedModules();
+        var fr = _ui.footingRes;
+        var fs = _ui.footingSettings || FootingDesign.defaultSettings();
+        if ($('ds-pager')) $('ds-pager').style.display = 'none';
+        if (meta) meta.textContent = fr ? (fr.summary.total + ' footing(s) · ' + fr.schedule.length + ' mark(s)') : '—';
+        var ctrl = '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;padding:8px 10px;margin-bottom:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;">' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">SBC (kN/m²)</label><input type="number" id="fd-sbc" value="' + fs.sbcKnM2 + '" min="20" max="2000" step="10" style="width:82px;"></div>' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">Depth (m)</label><input type="number" id="fd-depth" value="' + fs.footingDepthM + '" min="0.6" max="8" step="0.1" style="width:70px;"></div>' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">Cover (mm)</label><input type="number" id="fd-cover" value="' + fs.coverMm + '" min="40" max="75" step="5" style="width:65px;"></div>' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">Pedestal H (mm)</label><input type="number" id="fd-ped-h" value="' + fs.pedestalHeightMm + '" min="0" max="3000" step="50" style="width:85px;"></div>' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">Reactions Mode</label><select id="fd-lc-mode"><option value="auto"' + (fs.loadCaseMode === 'auto' ? ' selected' : '') + '>Auto (Factored/1.5)</option><option value="service"' + (fs.loadCaseMode === 'service' ? ' selected' : '') + '>Service (×1.5)</option><option value="factored"' + (fs.loadCaseMode === 'factored' ? ' selected' : '') + '>Factored (÷1.5)</option></select></div>' +
+            '<div><label style="display:block;font-size:10.5px;color:#475569;">Combine Pairs (e.g. 1-2)</label><input type="text" id="fd-pairs" value="' + esc(fs.manualPairs || '') + '" placeholder="1-2, 5-6" style="width:105px;"></div>' +
+            '<label style="display:flex;align-items:center;gap:4px;margin:0;padding-bottom:4px;"><input type="checkbox" id="fd-auto-comb"' + (fs.autoCombineOverlap ? ' checked' : '') + '>Auto-combine overlap</label>' +
+            '<button type="button" class="btn btn-sm btn-primary" id="btn-fd-run">Design Footings</button>' +
+            '</div>';
+        if (!fr || !fr.hasAnlReactions) {
+            var fErrMsg = (fr && fr.error) ? ('<div style="color:#b91c1c;margin-bottom:6px;"><strong>Error:</strong> ' + esc(fr.error) + '</div>') : '';
+            wrap.innerHTML = ctrl + '<div class="ds-empty">' + fErrMsg + 'No <code>SUPPORT REACTIONS</code> table found in uploaded <code>.ANL</code>. Add <code>PRINT SUPPORT REACTIONS</code> in STAAD.Pro and upload the <code>.ANL</code> in Section 2 above to auto-size Isolated &amp; Combined Footings + BOQ.</div>';
+        } else if (fr.onlyPrimaryLoads) {
+            wrap.innerHTML = ctrl + '<div class="ds-empty" style="color:#b45309;">Found <code>SUPPORT REACTIONS</code> only for <strong>Primary Load Cases (&lt; 100)</strong>. Foundation design checks <strong>Load Combinations (&ge; 100) only</strong> and excludes primary loads. Add STAAD <code>LOAD COMB</code> cases and re-run analysis.</div>';
+        } else {
+            var fpList = Array.isArray(fr.foulingPairs) ? fr.foulingPairs : [];
+            var foulHtml = '';
+            if (fpList.length > 0) {
+                var suggested = fpList.map(function (fp) { return fp.pairKey; }).filter(Boolean);
+                var uniqPairs = suggested.filter(function (v, idx) { return suggested.indexOf(v) === idx; });
+                foulHtml = '<div style="padding:8px 10px;margin-bottom:8px;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;font-size:12px;color:#991b1b;">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">' +
+                    '<strong>⚠ ' + fpList.length + ' Footing Fouling / Clearance Warning(s) Detected!</strong>' +
+                    (uniqPairs.length ? '<button type="button" class="btn btn-sm btn-danger" id="btn-fd-combine-fouling">Combine Fouling Pair(s): ' + esc(uniqPairs.join(', ')) + '</button>' : '') +
+                    '</div><ul style="margin:2px 0 0 18px;padding:0;">' +
+                    fpList.map(function (fp) { return '<li>' + esc(fp.message) + '</li>'; }).join('') +
+                    '</ul></div>';
+            }
+            var boqBar = '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;padding:7px 10px;margin-bottom:8px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;font-size:12px;">' +
+                '<div style="display:flex;flex-wrap:wrap;gap:14px;">' +
+                '<span><strong>Footings:</strong> ' + fr.summary.total + ' (' + fr.summary.isolated + ' Iso, ' + fr.summary.combined + ' Comb)</span>' +
+                '<span><strong>Excav.:</strong> ' + fr.boq.excVolM3 + ' m³</span>' +
+                '<span><strong>PCC:</strong> ' + fr.boq.pccVolM3 + ' m³</span>' +
+                '<span><strong>RCC:</strong> ' + fr.boq.rccVolM3 + ' m³</span>' +
+                '<span><strong>Shuttering:</strong> ' + fr.boq.shutAreaM2 + ' m²</span>' +
+                '<span><strong>Steel:</strong> ' + fr.boq.steelKg + ' kg</span>' +
+                '</div><button type="button" class="btn btn-sm btn-success" id="btn-fd-export-calc">↓ Sample Calc (.xlsx)</button></div>';
+            var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Node(s)</th><th>Type</th><th>Col</th><th>L (m) × B (m) × D (mm) ✎</th><th>Crit. L/C</th><th>P serv (kN)</th><th>q max (kN/m²)</th><th>Top X (≥0.12%) ✎</th><th>Top Z (≥0.12%) ✎</th><th>Bot X (≥0.17%) ✎</th><th>Bot Z (≥0.17%) ✎</th><th>1-Way τv/τc</th><th>Punch τvp/τcp</th><th>Steel (kg)</th><th>Status</th><th>Notes / Reset</th></tr></thead><tbody>';
+            fr.items.forEach(function (it) {
+                var rc = it.status === 'FAIL' ? 'ds-row-err' : (it.status === 'WARN' ? 'ds-row-warn' : (it.isOverride ? 'ds-row-override' : ''));
+                var nidKey = String(it.nodeId);
+                var lcTip = 'Checked ' + (it.comboCount || 1) + ' L/C(s) — SBC: L/C ' + (it.critLcSbc || it.lc) + ' | Flex: L/C ' + (it.critLcFlex || it.lc) + ' | Shear: L/C ' + (it.critLcShear || it.lc);
+                function inpF(fld, val, req) {
+                    var ok = val && (val.astProv + 0.5 >= req);
+                    return '<input type="text" data-fov="' + fld + '" data-fnid="' + esc(nidKey) + '" value="' + esc(val ? val.label : '') + '" title="Min Ast = ' + req + ' mm²/m (e.g. 12 @ 150 c/c)" style="width:94px;font-size:11px;padding:2px 4px;border:1px solid ' + (ok ? '#cbd5e1' : '#dc2626') + ';border-radius:4px;' + (ok ? '' : 'background:#fef2f2;color:#991b1b;font-weight:700;') + '">';
+                }
+                function inpSz(fld, val, step, w, ttl) {
+                    return '<input type="number" step="' + step + '" data-fov-sz="' + fld + '" data-fnid="' + esc(nidKey) + '" value="' + val + '" title="' + ttl + '" style="width:' + w + 'px;font-size:11px;padding:2px 3px;border:1px solid #cbd5e1;border-radius:4px;text-align:right;">';
+                }
+                tbl += '<tr class="' + rc + '"><td><strong>' + esc(it.mark) + '</strong></td><td>' + esc(it.nodeId) + '</td><td>' + esc(it.type) + '</td><td>' + esc(it.colLabel) + '</td>' +
+                    '<td style="white-space:nowrap;">' + inpSz('L', it.lengthM.toFixed(2), '0.05', 50, 'Footing Length L (m)') + '×' + inpSz('B', it.widthM.toFixed(2), '0.05', 50, 'Footing Width B (m)') + '×' + inpSz('D', it.depthMm, '50', 48, 'Footing Depth D (mm)') + '</td>' +
+                    '<td title="' + esc(lcTip) + '"><strong>L/C ' + esc(it.lc) + '</strong></td>' +
+                    '<td>' + it.pServKn.toFixed(0) + '</td><td>' + it.qMaxKnM2.toFixed(1) + '/' + it.sbcKnM2 + '</td>' +
+                    '<td>' + inpF('topX', it.barsTopX, it.astTopXReq) + '</td>' +
+                    '<td>' + inpF('topZ', it.barsTopZ, it.astTopZReq) + '</td>' +
+                    '<td>' + inpF('botX', it.barsX, it.astXReq) + '</td>' +
+                    '<td>' + inpF('botZ', it.barsZ, it.astZReq) + '</td>' +
+                    '<td>' + it.tauV1 + '/' + it.tauC1 + '</td><td>' + it.tauVp + '/' + it.tauCp + '</td>' +
+                    '<td><strong>' + it.steelKg.toFixed(1) + '</strong></td><td><strong>' + esc(it.status) + '</strong></td>' +
+                    '<td class="left">' + esc(it.notes) + (it.isOverride ? ' <button type="button" class="btn btn-sm" data-fov-rst="' + esc(nidKey) + '" style="padding:1px 5px;font-size:10px;">↺</button>' : '') + '</td></tr>';
+            });
+            tbl += '</tbody></table>';
+            wrap.innerHTML = ctrl + foulHtml + boqBar + tbl;
+            wrap.querySelectorAll('[data-fov-sz]').forEach(function (el) {
+                el.onchange = function () {
+                    var nid = el.getAttribute('data-fnid');
+                    var fld = el.getAttribute('data-fov-sz');
+                    var v = Number(el.value);
+                    if (!isFinite(v) || v <= 0) { renderFootingsTab(wrap, meta); return; }
+                    if (!_ui.footingOverrides[nid]) _ui.footingOverrides[nid] = {};
+                    _ui.footingOverrides[nid][fld] = v;
+                    renderFootingsTab(wrap, meta);
+                    toast('Updated footing ' + fld + ' & recalculated bearing, shear, steel, BOQ & fouling checks.', 'info');
+                };
+            });
+            wrap.querySelectorAll('[data-fov]').forEach(function (el) {
+                el.onchange = function () {
+                    var nid = el.getAttribute('data-fnid');
+                    var fld = el.getAttribute('data-fov');
+                    if (!_ui.footingOverrides[nid]) _ui.footingOverrides[nid] = {};
+                    _ui.footingOverrides[nid][fld] = el.value.trim();
+                    if (!el.value.trim()) delete _ui.footingOverrides[nid][fld];
+                    renderFootingsTab(wrap, meta);
+                    toast('Updated footing R/F & recalculated BOQ/BBS.', 'info');
+                };
+            });
+            wrap.querySelectorAll('[data-fov-rst]').forEach(function (btn) {
+                btn.onclick = function () {
+                    delete _ui.footingOverrides[btn.getAttribute('data-fov-rst')];
+                    renderFootingsTab(wrap, meta);
+                };
+            });
+            if ($('btn-fd-export-calc')) $('btn-fd-export-calc').onclick = exportDetailedCalcXlsx;
+            if ($('btn-fd-combine-fouling')) {
+                $('btn-fd-combine-fouling').onclick = function () {
+                    var existing = (fs.manualPairs || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+                    fpList.forEach(function (fp) { if (fp.pairKey && existing.indexOf(fp.pairKey) === -1) existing.push(fp.pairKey); });
+                    _ui.footingSettings = Object.assign({}, fs, { manualPairs: existing.join(', ') });
+                    renderFootingsTab(wrap, meta);
+                    toast('Combined fouling footing pair(s): ' + existing.join(', '), 'success');
+                };
+            }
+        }
+        if ($('btn-fd-run')) $('btn-fd-run').onclick = function () {
+            _ui.footingSettings = Object.assign({}, fs, {
+                sbcKnM2: Number($('fd-sbc').value) || 180,
+                footingDepthM: Number($('fd-depth').value) || 1.8,
+                coverMm: Number($('fd-cover').value) || 50,
+                pedestalHeightMm: Math.max(0, Number($('fd-ped-h').value) || 0),
+                loadCaseMode: $('fd-lc-mode').value || 'auto',
+                manualPairs: $('fd-pairs').value || '',
+                autoCombineOverlap: Boolean($('fd-auto-comb').checked)
+            });
+            renderFootingsTab(wrap, meta);
+            toast('Footing design recalculated (' + (_ui.footingRes ? _ui.footingRes.summary.total : 0) + ' footings).', 'success');
+        };
+    }
+
+    function renderSlabsTab(wrap, meta) {
+        if (typeof SlabDesign === 'undefined') { wrap.innerHTML = '<div class="ds-empty">Slab design module unavailable.</div>'; return; }
+        runExtendedModules();
+        var sr = _ui.slabRes;
+        if ($('ds-pager')) $('ds-pager').style.display = 'none';
+        if (!sr || !sr.panels.length) {
+            if (meta) meta.textContent = '0 panels';
+            wrap.innerHTML = '<div class="ds-empty">Generate the active RCC building model (Tab 3 / Tab 5) to automatically design all One-Way &amp; Two-Way slab panels (IS 456 Annex D).</div>';
+            return;
+        }
+        if (meta) meta.textContent = sr.summary.total + ' panel(s) · ' + sr.schedule.length + ' mark(s)';
+        var boqBar = '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;padding:7px 10px;margin-bottom:8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;font-size:12px;">' +
+            '<div style="display:flex;flex-wrap:wrap;gap:14px;">' +
+            '<span><strong>Panels:</strong> ' + sr.summary.total + ' (' + sr.summary.oneWay + ' One-Way, ' + sr.summary.twoWay + ' Two-Way)</span>' +
+            '<span><strong>Area:</strong> ' + sr.boq.areaM2 + ' m²</span>' +
+            '<span><strong>Concrete:</strong> ' + sr.boq.concM3 + ' m³</span>' +
+            '<span><strong>Shuttering:</strong> ' + sr.boq.shutM2 + ' m²</span>' +
+            '<span><strong>Steel:</strong> ' + sr.boq.steelKg + ' kg</span>' +
+            '<span><strong>PASS/WARN/FAIL:</strong> ' + sr.summary.pass + ' / ' + sr.summary.warn + ' / ' + sr.summary.fail + '</span>' +
+            '</div><button type="button" class="btn btn-sm btn-primary" id="btn-sd-export-calc">↓ Sample Calc (.xlsx)</button></div>';
+        var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Level</th><th>Panel</th><th>Type</th><th>Edge Case</th><th>lx×ly (m)</th><th>Thk (mm)</th><th>wu (kN/m²)</th><th>Mx+/Mx-</th><th>Main Short</th><th>Dist Long</th><th>Top Extra X</th><th>L/d (Act/Allow)</th><th>Steel (kg)</th><th>Status</th></tr></thead><tbody>';
+        sr.panels.forEach(function (p) {
+            var rc = p.status === 'FAIL' ? 'ds-row-err' : (p.status === 'WARN' ? 'ds-row-warn' : '');
+            tbl += '<tr class="' + rc + '"><td><strong>' + esc(p.mark) + '</strong></td><td class="left">' + esc(p.levelName) + '</td><td class="left">' + esc(p.panelName) + '</td>' +
+                '<td>' + esc(p.type) + '</td><td class="left">' + esc(p.edgeLabel) + '</td>' +
+                '<td>' + p.lxM.toFixed(2) + '×' + p.lyM.toFixed(2) + '</td><td>' + p.thkMm + '</td><td>' + p.wuKnM2.toFixed(2) + '</td>' +
+                '<td>' + p.mxPosKnM.toFixed(1) + '/' + p.mxNegKnM.toFixed(1) + '</td>' +
+                '<td>' + esc(p.mainBar.label) + '</td><td>' + esc(p.distBar.label) + '</td><td>' + esc(p.topExtraX ? p.topExtraX.label : '-') + '</td>' +
+                '<td>' + p.actualLd + '/' + p.allowLd + '</td><td>' + p.steelKg.toFixed(1) + '</td><td><strong>' + esc(p.status) + '</strong></td></tr>';
+        });
+        tbl += '</tbody></table>';
+        wrap.innerHTML = boqBar + tbl;
+        if ($('btn-sd-export-calc')) $('btn-sd-export-calc').onclick = exportDetailedCalcXlsx;
+    }
+
+    function renderComplianceTab(wrap, meta) {
+        if (typeof ComplianceChecks === 'undefined') { wrap.innerHTML = '<div class="ds-empty">Compliance module unavailable.</div>'; return; }
+        runExtendedModules();
+        var cr = _ui.complianceRes;
+        if ($('ds-pager')) $('ds-pager').style.display = 'none';
+        if (meta) meta.textContent = 'IS 1893:2016 & IS 13920:2016';
+        function pill(st) {
+            var bg = st === 'OK' ? '#dcfce7;color:#166534' : (st === 'FAIL' ? '#fee2e2;color:#991b1b' : '#f1f5f9;color:#475569');
+            return '<span style="padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;background:' + bg + ';">' + esc(st) + '</span>';
+        }
+        var d = cr.drift, m = cr.modal, sc = cr.scwb;
+        var html = '<div style="display:flex;flex-direction:column;gap:12px;">';
+        // 1. Storey Drift
+        html += '<div style="border:1px solid #cbd5e1;border-radius:6px;padding:10px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong>1. Storey Drift Check (IS 1893:2016 Cl. 7.11.1 — Limit 0.004 × h)</strong>' + pill(d.status) + '</div>' +
+            '<div style="font-size:11.5px;color:#475569;margin-bottom:6px;">' + esc(d.message) + '</div>';
+        if (d.available) {
+            html += '<table class="ds-table"><thead><tr><th>Storey</th><th>h (m)</th><th>Max X (mm)</th><th>Drift X (mm)</th><th>ΔX/h</th><th>Max Z (mm)</th><th>Drift Z (mm)</th><th>ΔZ/h</th><th>Allow (mm)</th><th>Status</th></tr></thead><tbody>' +
+                d.rows.map(function (r) {
+                    return '<tr class="' + (r.status === 'FAIL' ? 'ds-row-err' : '') + '"><td>' + esc(r.storey) + '</td><td>' + r.heightM + '</td><td>' + r.dispXMm + '</td><td>' + r.driftXMm + '</td><td>' + r.ratioX + '</td><td>' + r.dispZMm + '</td><td>' + r.driftZMm + '</td><td>' + r.ratioZ + '</td><td>' + r.allowMm + '</td><td><strong>' + r.status + '</strong></td></tr>';
+                }).join('') + '</tbody></table>';
+        }
+        html += '</div>';
+        // 2. Modal Mass
+        html += '<div style="border:1px solid #cbd5e1;border-radius:6px;padding:10px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong>2. Modal Mass Participation (IS 1893:2016 Cl. 7.7.5.2 — ≥ 90%)</strong>' + pill(m.status) + '</div>' +
+            '<div style="font-size:11.5px;color:#475569;margin-bottom:6px;">' + esc(m.message) + '</div>';
+        if (m.available) {
+            html += '<div style="font-size:12px;"><strong>Modes Parsed:</strong> ' + m.modeCount + ' &nbsp;|&nbsp; <strong>ΣMx:</strong> ' + m.sumX + '% &nbsp;|&nbsp; <strong>ΣMy:</strong> ' + m.sumY + '% &nbsp;|&nbsp; <strong>ΣMz:</strong> ' + m.sumZ + '%</div>';
+        }
+        html += '</div>';
+        // 3. SCWB
+        html += '<div style="border:1px solid #cbd5e1;border-radius:6px;padding:10px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong>3. Strong-Column / Weak-Beam Check (IS 13920:2016 Cl. 7.2.1 — ΣMc ≥ 1.4 ΣMb)</strong>' + pill(sc.status) + '</div>' +
+            '<div style="font-size:11.5px;color:#475569;margin-bottom:6px;">' + esc(sc.message) + '</div>';
+        if (sc.available) {
+            html += '<table class="ds-table"><thead><tr><th>Node</th><th>Cols</th><th>Beams</th><th>ΣMc (kNm)</th><th>ΣMb (kNm)</th><th>Ratio ΣMc/ΣMb</th><th>Req.</th><th>Status</th></tr></thead><tbody>' +
+                sc.rows.slice(0, 40).map(function (r) {
+                    return '<tr class="' + (r.status === 'FAIL' ? 'ds-row-err' : (r.status === 'WARN' ? 'ds-row-warn' : '')) + '"><td>N' + r.nodeId + '</td><td>' + r.colCount + '</td><td>' + r.beamCount + '</td><td>' + r.sumMcKnM + '</td><td>' + r.sumMbKnM + '</td><td><strong>' + r.ratio + '</strong></td><td>' + r.required + '</td><td><strong>' + r.status + '</strong></td></tr>';
+                }).join('') + '</tbody></table>';
+        }
+        html += '</div></div>';
+        wrap.innerHTML = html;
+    }
+
+    function exportDetailedCalcXlsx() {
+        if (typeof DetailedCalcXlsx === 'undefined') { toast('Detailed calculation exporter unavailable.', 'error'); return; }
+        runExtendedModules();
+        var st = _ctx && _ctx.getState ? _ctx.getState() : null;
+        var pObj = st && st.project ? st.project : null;
+        var pName = (pObj && pObj.projectName) ? pObj.projectName : 'RCC2STD';
+        var base = pName.replace(/[^a-zA-Z0-9_-]+/g, '_');
+        var bytes = DetailedCalcXlsx.buildXlsxBytes(pName, pObj, _ui.lastResult, _ui.footingRes, _ui.slabRes);
+        var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a'); a.href = url; a.download = base + '_Foundation_Slab_Calculations.xlsx';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        toast('Exported detailed Foundation & Slab calculation sheet (.xlsx) with live Excel formulas!', 'success');
+    }
+
+    function exportStandaloneBbs(format) {
+        if (typeof BbsXlsxExport === 'undefined') { toast('BBS export module unavailable.', 'error'); return; }
+        runExtendedModules();
+        var st = _ctx && _ctx.getState ? _ctx.getState() : null;
+        var pName = (st && st.project && st.project.projectName) ? st.project.projectName : 'RCC2STD';
+        var base = pName.replace(/[^a-zA-Z0-9_-]+/g, '_');
+        if (format === 'csv') {
+            var csv = BbsXlsxExport.buildCsv(pName, _ui.lastResult, _ui.footingRes, _ui.slabRes);
+            downloadText(base + '_BBS.csv', csv, 'text/csv;charset=utf-8');
+            toast('Exported standalone BBS CSV.', 'success');
+        } else {
+            var bytes = BbsXlsxExport.buildXlsxBytes(pName, _ui.lastResult, _ui.footingRes, _ui.slabRes);
+            var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a'); a.href = url; a.download = base + '_BBS.xlsx';
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+            toast('Exported multi-sheet Excel BBS (.xlsx).', 'success');
+        }
+    }
+
     function handleAnlFiles(fileList) {
         var files = Array.prototype.slice.call(fileList || []);
         if (!files.length) return;
@@ -561,8 +989,8 @@
                 try {
                     var parsed = DesignSummary.parseAnl(reader.result, file.name);
                     var existIdx = _ui.anlFiles.findIndex(function (f) { return f.name === file.name; });
-                    if (existIdx >= 0) _ui.anlFiles[existIdx] = { name: file.name, parsed: parsed };
-                    else _ui.anlFiles.push({ name: file.name, parsed: parsed });
+                    if (existIdx >= 0) _ui.anlFiles[existIdx] = { name: file.name, parsed: parsed, raw: reader.result };
+                    else _ui.anlFiles.push({ name: file.name, parsed: parsed, raw: reader.result });
                     toast('Parsed ' + file.name + ': ' + parsed.columns.length + ' col, ' + parsed.beams.length + ' beam blocks.', 'success');
                 } catch (err) {
                     toast('Failed to parse ' + file.name + ': ' + err.message, 'error');
@@ -653,6 +1081,9 @@
                 toast('Synced finalised MB/C marks & R/F cross-sections to Tab 9 AutoCAD Drawing.', 'success');
             };
             if ($('btn-ds-export-csv')) $('btn-ds-export-csv').onclick = exportActiveCsv;
+            if ($('btn-ds-export-bbs-xlsx')) $('btn-ds-export-bbs-xlsx').onclick = function () { exportStandaloneBbs('xlsx'); };
+            if ($('btn-ds-export-calc-xlsx')) $('btn-ds-export-calc-xlsx').onclick = exportDetailedCalcXlsx;
+            if ($('btn-ds-export-bbs-csv')) $('btn-ds-export-bbs-csv').onclick = function () { exportStandaloneBbs('csv'); };
             if ($('btn-ds-export-report')) $('btn-ds-export-report').onclick = exportReport;
             if ($('btn-ds-clear-anl')) $('btn-ds-clear-anl').onclick = function () {
                 if (!_ui.anlFiles.length) return;
@@ -691,6 +1122,7 @@
             }
 
             renderKpis(null);
+            updateToolbarVisibility(_ui.activeSubtab);
             updateSourceInfo();
         },
         onActivate: function () {
@@ -723,6 +1155,10 @@
             _ui.finalised = false;
             _ui.overrides = { beams: Object.create(null), columns: Object.create(null) };
             _ui.lastResult = null;
+            _ui.footingOverrides = Object.create(null);
+            _ui.footingRes = null;
+            _ui.slabRes = null;
+            _ui.complianceRes = null;
             if ($('ds-geom-active')) $('ds-geom-active').checked = true;
             if ($('ds-std-file-status')) $('ds-std-file-status').innerHTML = '';
             if ($('btn-ds-view-3d')) $('btn-ds-view-3d').style.display = 'none';
@@ -738,6 +1174,7 @@
             renderAnlFileList();
             renderKpis(null);
             populateLevelFilter(null);
+            updateToolbarVisibility(_ui.activeSubtab);
             updateSourceInfo();
             var wrap = $('ds-table-wrap');
             if (wrap) wrap.innerHTML = '<div class="ds-empty">Upload a STAAD.Pro <code>.ANL</code> / <code>.OUT</code> design output file above to generate Beam &amp; Column Design Summaries, BBS, and BOQ.</div>';
@@ -746,6 +1183,7 @@
             if (_ctx && _ctx.onDesignUpdated) _ctx.onDesignUpdated(false, null);
         },
         getDesignMap: function () {
+            if (!_ui.footingRes) { try { runExtendedModules(); } catch (e) {} }
             var res = _ui.lastResult;
             if (!res) return null;
             var beamMarkByMemberId = Object.create(null);
@@ -773,8 +1211,12 @@
                 beamMarkByMemberId: beamMarkByMemberId,
                 beamDetailsByMark: beamDetailsByMark,
                 colMarkByMemberId: colMarkByMemberId,
-                colDetailsByMemberId: colDetailsByMemberId
+                colDetailsByMemberId: colDetailsByMemberId,
+                footingData: _ui.footingRes || null
             };
-        }
+        },
+        getFootingResult: function () { if (!_ui.footingRes) { try { runExtendedModules(); } catch (e) {} } return _ui.footingRes; },
+        getSlabResult: function () { if (!_ui.slabRes) { try { runExtendedModules(); } catch (e) {} } return _ui.slabRes; },
+        getComplianceResult: function () { return _ui.complianceRes; }
     };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -6,10 +6,10 @@
 
     var TAB_ORDER = [
         'new-project', 'import-docx', 'geometry', 'loadings',
-        'preview-3d', 'staad-preview', 'generate', 'design-summary', 'drawings', 'design-doc', 'save-load', 'user-manual'
+        'preview-3d', 'generate', 'staad-preview', 'design-summary', 'drawings', 'design-doc', 'save-load', 'user-manual'
     ];
     var GEOM_SUBTABS = ['grids', 'levels', 'properties', 'options'];
-    var LOAD_SUBTABS = ['dead', 'live', 'wind', 'seismic', 'equipment', 'crane', 'other', 'combs'];
+    var LOAD_SUBTABS = ['dead', 'live', 'wind', 'seismic', 'temperature', 'equipment', 'crane', 'other', 'combs'];
     var LS_KEY = 'staad_model_generator_snapshot_v1';
     var _autosaveTimer = null;
     var _isRestoring = false;
@@ -17,6 +17,7 @@
     var _renderLiveLoadCalc = null;
     var _renderWindLoadCalc = null;
     var _renderSeismicLoadCalc = null;
+    var _renderTemperatureLoadCalc = null;
     var _renderLoadCombs = null;
     var _renderConcreteDesign = null;
 
@@ -189,6 +190,7 @@
         if (subId === 'live' && typeof _renderLiveLoadCalc === 'function') _renderLiveLoadCalc();
         if (subId === 'wind' && typeof _renderWindLoadCalc === 'function') _renderWindLoadCalc();
         if (subId === 'seismic' && typeof _renderSeismicLoadCalc === 'function') _renderSeismicLoadCalc();
+        if (subId === 'temperature' && typeof _renderTemperatureLoadCalc === 'function') _renderTemperatureLoadCalc();
         if (subId === 'combs' && typeof _renderLoadCombs === 'function') _renderLoadCombs();
         scheduleAutosave();
     }
@@ -1055,7 +1057,7 @@
         var uShort = Geometry.unitShort(state.project.lengthUnit);
         var list = (state.project.options && state.project.options.raisedZones) || [];
         if (list.length === 0) {
-            wrap.innerHTML = '<div class="text-muted" style="text-align:center;font-size:12.5px;padding:16px;border:1px dashed var(--border);border-radius:var(--radius-sm);">No raised / partial framing zones added. Click <strong>+ Add Beam / Slab Level</strong> above or select raised columns in <strong>3D Model Preview</strong>.</div>';
+            wrap.innerHTML = '<div class="text-muted" style="text-align:center;font-size:12.5px;padding:16px;border:1px dashed var(--border);border-radius:var(--radius-sm);">No local / off-grid framing zones added. Click <strong>+ Add Local Framing Zone</strong> above or select columns in <strong>3D Model Preview</strong>.</div>';
             return;
         }
         list.forEach(function (rz, idx) {
@@ -2262,10 +2264,71 @@
         var minY = levels[0].elevation;
         var maxY = levels[levels.length - 1].elevation;
         var range = Math.max(maxY - minY, 1);
-        var W = 560, H = 220, topPad = 24, botPad = 28;
+
+        // Build full labels first so viewBox width fits the longest label with zero clipping
+        var levelItems = levels.map(function (lv) {
+            var isOtherRoof = (lv.category === 'roof' && lv.roofType === 'other');
+            var rTag = lv.category === 'roof' ? (isOtherRoof ? ' [Other Roof]' : ' [Main Roof]') : '';
+            var shpTag = (lv.shapeMode === 'polygon' && ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length > 0) || (Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3))) || (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0)
+                ? ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length >= 2) ? (' [' + lv.rangePolygons.length + ' Shapes]') : ' [Zig-Zag]')
+                : '';
+            var text = lv.name + rTag + shpTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '');
+            return { lv: lv, isOtherRoof: isOtherRoof, text: text };
+        });
+
+        var maxLabelChars = levelItems.reduce(function (mx, it) { return Math.max(mx, it.text.length); }, 20);
+        var colX1 = 100, colX2 = 340; // frame zone X span
+        var leftElevX = colX1 - 10;
+        var rightLblX = colX2 + 16;
+        var estRightW = Math.max(360, Math.ceil(maxLabelChars * 6.9) + 28);
+        var W = rightLblX + estRightW;
+
+        // Generous dynamic height so every floor and close tie/co-planar level stays readable
+        var minGap = 20;
+        var H = Math.max(380, levelItems.length * 42 + 64);
+        var topPad = 32, botPad = 36;
         var scaleY = (H - topPad - botPad) / range;
 
-        var svg = ['<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="max-width:600px;font-family:monospace;">'];
+        // Assign true elevation Y positions & resolve label overlap cleanly (co-planar & close levels)
+        var elevTol = (state.project.lengthUnit === 'MILLIMETER') ? 1.0 : 1e-4;
+        var rightLabels = levelItems.map(function (it) {
+            var yPx = H - botPad - (it.lv.elevation - minY) * scaleY;
+            return { item: it, yPx: yPx, labelY: yPx, color: it.lv.hasBeams ? (it.isOtherRoof ? '#5b21b6' : '#334155') : '#b91c1c' };
+        });
+        // Sort bottom-to-top (largest yPx first) and push upward if closer than minGap
+        rightLabels.sort(function (a, b) {
+            if (Math.abs(b.yPx - a.yPx) > 0.01) return b.yPx - a.yPx;
+            return (a.item.isOtherRoof ? 1 : 0) - (b.item.isOtherRoof ? 1 : 0);
+        });
+        for (var ri = 1; ri < rightLabels.length; ri++) {
+            var prevL = rightLabels[ri - 1], curL = rightLabels[ri];
+            if (prevL.labelY - curL.labelY < minGap) {
+                curL.labelY = prevL.labelY - minGap;
+            }
+        }
+        // If pushed above top margin, expand SVG height downward cleanly via shift
+        var shiftDown = 0;
+        if (rightLabels.length > 0 && rightLabels[rightLabels.length - 1].labelY < 20) {
+            shiftDown = 20 - rightLabels[rightLabels.length - 1].labelY;
+            H += shiftDown;
+            rightLabels.forEach(function (rl) { rl.yPx += shiftDown; rl.labelY += shiftDown; });
+        }
+
+        // Deduplicate left elevation labels for co-planar levels (e.g. Floor & Other Roof both @ 9.4 m)
+        var leftElevGroups = [];
+        levelItems.forEach(function (it) {
+            var yPx = H - botPad - (it.lv.elevation - minY) * scaleY;
+            var hit = leftElevGroups.find(function (g) { return Math.abs(g.elev - it.lv.elevation) <= elevTol; });
+            if (!hit) leftElevGroups.push({ elev: it.lv.elevation, yPx: yPx, labelY: yPx });
+        });
+        leftElevGroups.sort(function (a, b) { return b.yPx - a.yPx; });
+        for (var li = 1; li < leftElevGroups.length; li++) {
+            if (leftElevGroups[li - 1].labelY - leftElevGroups[li].labelY < minGap) {
+                leftElevGroups[li].labelY = leftElevGroups[li - 1].labelY - minGap;
+            }
+        }
+
+        var svg = ['<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '" style="max-width:' + Math.max(820, W) + 'px;min-height:' + Math.min(H, 380) + 'px;font-family:monospace;">'];
         var topPx = H - botPad - (maxY - minY) * scaleY;
         var botPx = H - botPad;
         var mainRoofLv = null;
@@ -2276,25 +2339,40 @@
         });
         var mainRoofTopPx = mainRoofLv ? (H - botPad - (mainRoofLv.elevation - minY) * scaleY) : topPx;
         var hasHigherOtherRoof = Boolean(mainRoofLv && maxY > mainRoofLv.elevation + 1e-5);
+
         // Columns line representation: outer columns stop at Main Roof if higher Other Roofs exist
-        [150, 270, 390].forEach(function (cx, cIdx) {
+        [colX1 + 26, (colX1 + colX2) / 2, colX2 - 26].forEach(function (cx, cIdx) {
             var colTopPx = (hasHigherOtherRoof && cIdx !== 1) ? mainRoofTopPx : topPx;
             svg.push('<line x1="' + cx + '" y1="' + colTopPx + '" x2="' + cx + '" y2="' + botPx + '" stroke="#3b82f6" stroke-width="4"/>');
         });
-        levels.forEach(function (lv) {
+
+        // Draw structural level lines (Main/Floor first, Other Roof purple bar on top so co-planar levels both show clearly)
+        var drawOrder = levelItems.slice().sort(function (a, b) { return (a.isOtherRoof ? 1 : 0) - (b.isOtherRoof ? 1 : 0); });
+        drawOrder.forEach(function (it) {
+            var lv = it.lv;
             var yPx = H - botPad - (lv.elevation - minY) * scaleY;
-            var isOtherRoof = (lv.category === 'roof' && lv.roofType === 'other');
-            var stroke = lv.hasBeams ? (isOtherRoof ? '#7c3aed' : '#f59e0b') : '#ef4444';
-            var x1 = isOtherRoof ? 210 : 120;
-            var x2 = isOtherRoof ? 330 : 420;
-            var rTag = lv.category === 'roof' ? (isOtherRoof ? ' [Other Roof]' : ' [Main Roof]') : '';
-            var shpTag = (lv.shapeMode === 'polygon' && ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length > 0) || (Array.isArray(lv.rangePolygon) && lv.rangePolygon.length >= 3))) || (lv.shapeMode === 'bays' && Array.isArray(lv.rangeBays) && lv.rangeBays.length > 0)
-                ? ((Array.isArray(lv.rangePolygons) && lv.rangePolygons.length >= 2) ? (' [' + lv.rangePolygons.length + ' Shapes]') : ' [Zig-Zag]')
-                : '';
-            svg.push('<line x1="' + x1 + '" y1="' + yPx + '" x2="' + x2 + '" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
-            svg.push('<text x="112" y="' + (yPx + 4) + '" text-anchor="end" font-size="10" font-weight="bold" fill="#0f172a">' + lv.elevation + ' ' + u + '</text>');
-            svg.push('<text x="428" y="' + (yPx + 4) + '" text-anchor="start" font-size="10" fill="#334155">' + escHtml(lv.name) + rTag + shpTag + (lv.hasSlab && lv.category !== 'plinth' ? ' [Slab]' : '') + '</text>');
+            var stroke = lv.hasBeams ? (it.isOtherRoof ? '#7c3aed' : '#f59e0b') : '#ef4444';
+            var x1 = it.isOtherRoof ? (colX1 + 75) : colX1;
+            var x2 = it.isOtherRoof ? (colX2 - 75) : colX2;
+            svg.push('<line x1="' + x1 + '" y1="' + yPx + '" x2="' + x2 + '" y2="' + yPx + '" stroke="' + stroke + '" stroke-width="' + (lv.hasBeams ? 3.5 : 2) + '"' + (lv.hasBeams ? '' : ' stroke-dasharray="5 3"') + '/>');
         });
+
+        // Left elevation text (deduplicated, with subtle leader if shifted)
+        leftElevGroups.forEach(function (g) {
+            if (Math.abs(g.labelY - g.yPx) > 2) {
+                svg.push('<line x1="' + (leftElevX + 2) + '" y1="' + g.labelY + '" x2="' + (colX1 - 2) + '" y2="' + g.yPx + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2 2"/>');
+            }
+            svg.push('<text x="' + leftElevX + '" y="' + (g.labelY + 4) + '" text-anchor="end" font-size="11" font-weight="bold" fill="#0f172a">' + g.elev + ' ' + u + '</text>');
+        });
+
+        // Right level labels (anti-overlapped, with crisp leader line when offset from beam line)
+        rightLabels.forEach(function (rl) {
+            if (Math.abs(rl.labelY - rl.yPx) > 2) {
+                svg.push('<line x1="' + (colX2 + 2) + '" y1="' + rl.yPx + '" x2="' + (rightLblX - 4) + '" y2="' + rl.labelY + '" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2"/>');
+            }
+            svg.push('<text x="' + rightLblX + '" y="' + (rl.labelY + 4) + '" text-anchor="start" font-size="11" fill="' + rl.color + '">' + escHtml(rl.item.text) + '</text>');
+        });
+
         svg.push('</svg>');
         wrap.innerHTML = svg.join('');
     }
@@ -2772,6 +2850,133 @@
         if (ThreePreview.initialized) ThreePreview.updateModel(state.project, state.lastResult, true);
         refreshInspectorForGeomKey('Member', focusKey);
         showToast('Reset member size to default. (Ctrl+Z to undo)', 'info');
+    }
+
+    function openChangeMemberSizeModal(isCol, preselected) {
+        ensureModelGenerated();
+        var model = state.lastResult && state.lastResult.model;
+        if (!model || !model.members) {
+            showToast('Generate a model first.', 'warning');
+            return;
+        }
+        var rawSel = Array.isArray(preselected) && preselected.length > 0
+            ? preselected
+            : (ThreePreview.initialized && ThreePreview.getSelectedMembers ? ThreePreview.getSelectedMembers() : []);
+        var sel = rawSel.filter(function (ent) {
+            return ent && ent.geomKey && (isCol ? ent.kind === 'column' : ent.kind !== 'column');
+        });
+        if (sel.length === 0) {
+            showToast('Select one or more ' + (isCol ? 'columns' : 'beams') + ' in the 3D view first (use Multi-Select or Ctrl+Click).', 'warning');
+            return;
+        }
+        var firstEnt = sel[0];
+        var firstMem = model.members.find(function (m) { return m.id === firstEnt.id || m.geomKey === firstEnt.geomKey; }) || firstEnt;
+        var hasAnyOv = sel.some(function (e) { return Boolean(e.hasSizeOverride); });
+
+        var defShape = (isCol && firstMem.shape === 'circular') ? 'circular' : 'rectangular';
+        var defV1 = isCol
+            ? (defShape === 'circular' ? (Number(firstMem.diaMm || firstMem.dimXMm) || 400) : (Number(firstMem.dimXMm) || 400))
+            : (Number(firstMem.widthMm) || 300);
+        var defV2 = isCol ? (Number(firstMem.dimZMm) || 600) : (Number(firstMem.depthMm) || 600);
+        var stackDefault = Boolean(isCol && $('opt-delete-col-stack') && $('opt-delete-col-stack').checked);
+
+        var summaryRows = sel.slice(0, 40).map(function (ent) {
+            var mm = model.members.find(function (m) { return m.id === ent.id || m.geomKey === ent.geomKey; }) || ent;
+            var curSz = isCol
+                ? (mm.shape === 'circular' ? ('Ø' + (mm.diaMm || mm.dimXMm || 0)) : ((mm.dimXMm || 0) + '×' + (mm.dimZMm || 0)))
+                : ((mm.widthMm || 0) + '×' + (mm.depthMm || 0));
+            return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:1px 0;">' +
+                '<span><strong>#' + mm.id + '</strong> ' + escHtml(mm.gridInfo || mm.kind || '') + (mm.levelName ? (' · ' + escHtml(mm.levelName)) : '') + '</span>' +
+                '<span style="color:#475569;">' + curSz + ' mm' + (mm.hasSizeOverride ? ' *' : '') + '</span>' +
+            '</div>';
+        }).join('');
+        if (sel.length > 40) {
+            summaryRows += '<div style="font-size:11px;color:#64748b;padding-top:2px;">...and ' + (sel.length - 40) + ' more selected.</div>';
+        }
+
+        var bodyHtml =
+            '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
+                '<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;">' +
+                    '<div style="font-weight:700;color:#1e3a8a;margin-bottom:4px;">Selected ' + (isCol ? 'Column(s)' : 'Beam(s)') + ': ' + sel.length + '</div>' +
+                    '<div style="max-height:130px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:5px;padding:4px 8px;">' + summaryRows + '</div>' +
+                '</div>' +
+                (isCol
+                    ? ('<div class="field" style="margin:0;"><label>Column Shape</label>' +
+                        '<select id="cms-shape" style="width:100%;font-size:12px;">' +
+                            '<option value="rectangular"' + (defShape === 'rectangular' ? ' selected' : '') + '>Rectangular (Dim X × Dim Z)</option>' +
+                            '<option value="circular"' + (defShape === 'circular' ? ' selected' : '') + '>Circular (Diameter Ø)</option>' +
+                        '</select></div>')
+                    : '') +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+                    '<div class="field" style="margin:0;">' +
+                        '<label id="cms-l1">' + (isCol ? (defShape === 'circular' ? 'Diameter Ø (mm)' : 'Dim X (mm)') : 'Width W (mm)') + '</label>' +
+                        '<input type="number" id="cms-v1" min="50" step="10" value="' + defV1 + '" style="width:100%;font-size:12px;">' +
+                    '</div>' +
+                    '<div class="field" id="cms-v2-wrap" style="margin:0;' + (isCol && defShape === 'circular' ? 'display:none;' : '') + '">' +
+                        '<label>' + (isCol ? 'Dim Z (mm)' : 'Depth D (mm)') + '</label>' +
+                        '<input type="number" id="cms-v2" min="50" step="10" value="' + defV2 + '" style="width:100%;font-size:12px;">' +
+                    '</div>' +
+                '</div>' +
+                (isCol
+                    ? ('<label class="checkbox-row" style="font-size:11.5px;margin:0;">' +
+                        '<input type="checkbox" id="cms-col-stack"' + (stackDefault ? ' checked' : '') + '>' +
+                        '<span>Apply to full column stack (all stories at the same grid location)</span>' +
+                       '</label>')
+                    : '') +
+                '<div style="font-size:11px;color:#64748b;">Updates 3D Preview, STAAD.Pro properties, and DXF export immediately. Use <strong>Ctrl+Z</strong> to undo.</div>' +
+            '</div>';
+
+        var btns = [{ label: 'Cancel', cls: 'btn' }];
+        if (hasAnyOv) {
+            btns.push({
+                label: 'Reset to Default',
+                cls: 'btn',
+                onClick: function () {
+                    var toReset = sel.slice();
+                    if (isCol && $('cms-col-stack') && $('cms-col-stack').checked) {
+                        var grids = Object.create(null);
+                        sel.forEach(function (e) { if (e.gridInfo) grids[e.gridInfo] = true; });
+                        model.members.forEach(function (m) {
+                            if (m.kind === 'column' && m.gridInfo && grids[m.gridInfo]) toReset.push(m);
+                        });
+                    }
+                    resetMemberSizeOverride(toReset, firstEnt.geomKey);
+                }
+            });
+        }
+        btns.push({
+            label: 'Apply Size to ' + sel.length + (isCol ? ' Column(s)' : ' Beam(s)'),
+            cls: 'btn btn-primary',
+            onClick: function () {
+                var sh = isCol && $('cms-shape') ? $('cms-shape').value : 'rectangular';
+                var v1 = Number($('cms-v1') ? $('cms-v1').value : 0);
+                var v2 = (isCol && sh === 'circular') ? v1 : Number($('cms-v2') ? $('cms-v2').value : 0);
+                if (!(v1 > 0) || (!(v2 > 0) && sh !== 'circular')) {
+                    showToast('Enter positive dimension(s) in mm.', 'warning');
+                    return;
+                }
+                var prevStackChk = $('opt-delete-col-stack') ? $('opt-delete-col-stack').checked : false;
+                if (isCol && $('opt-delete-col-stack') && $('cms-col-stack')) {
+                    $('opt-delete-col-stack').checked = $('cms-col-stack').checked;
+                }
+                try {
+                    applyMemberSizeOverride(sel, isCol, Math.round(v1), Math.round(v2), firstEnt.geomKey, sh);
+                } finally {
+                    if (isCol && $('opt-delete-col-stack')) {
+                        $('opt-delete-col-stack').checked = prevStackChk;
+                    }
+                }
+            }
+        });
+
+        showModal('Change Size — ' + sel.length + (isCol ? ' Column(s)' : ' Beam(s)'), bodyHtml, btns);
+        if (isCol && $('cms-shape')) {
+            $('cms-shape').addEventListener('change', function () {
+                var isC = ($('cms-shape').value === 'circular');
+                if ($('cms-l1')) $('cms-l1').textContent = isC ? 'Diameter Ø (mm)' : 'Dim X (mm)';
+                if ($('cms-v2-wrap')) $('cms-v2-wrap').style.display = isC ? 'none' : '';
+            });
+        }
     }
 
     function applyPlateThicknessOverride(selected, thkMm, focusKey) {
@@ -3788,14 +3993,85 @@
             : (initNodeIds.length > 0 && model.nodeById[initNodeIds[0]] ? Geometry.round(model.nodeById[initNodeIds[0]].y, dec) : 0);
         var nextIdx = ((state.project.options && state.project.options.customNodeBeams) || []).length + 1;
 
+        // Build catalog of ALL columns in model for multi-column checkbox picker
+        var allModelCols = [];
+        var colByIdMap = Object.create(null);
+        var topElevMap = Object.create(null);
+        (model.members || []).forEach(function (cm) {
+            if (!cm || cm.kind !== 'column') return;
+            var ca = model.nodeById[cm.n1], cb = model.nodeById[cm.n2];
+            if (!ca || !cb) return;
+            var botNd = (ca.y <= cb.y) ? ca : cb;
+            var topNd = (ca.y <= cb.y) ? cb : ca;
+            var topYM = Geometry.round(topNd.y * toM, 3);
+            var botYM = Geometry.round(botNd.y * toM, 3);
+            var elevKey = topYM.toFixed(3);
+            topElevMap[elevKey] = topYM;
+            var entry = {
+                id: cm.id,
+                mem: cm,
+                botNd: botNd,
+                topNd: topNd,
+                topId: topNd.id,
+                botId: botNd.id,
+                xM: Geometry.round(topNd.x * toM, 3),
+                zM: Geometry.round(topNd.z * toM, 3),
+                botYM: botYM,
+                topYM: topYM,
+                elevKey: elevKey,
+                gridLbl: topNd.gridLabel || cm.gridInfo || ('Col #' + cm.id),
+                sizeTxt: (cm.shape === 'circular')
+                    ? ('Ø' + (cm.diaMm || cm.dimXMm))
+                    : (cm.dimXMm + '×' + cm.dimZMm)
+            };
+            allModelCols.push(entry);
+            colByIdMap[cm.id] = entry;
+        });
+        allModelCols.sort(function (a, b) {
+            if (Math.abs(a.topYM - b.topYM) > 0.01) return b.topYM - a.topYM;
+            if (Math.abs(a.zM - b.zM) > 0.01) return a.zM - b.zM;
+            return a.xM - b.xM;
+        });
+        var elevKeys = Object.keys(topElevMap).sort(function (a, b) { return Number(b) - Number(a); });
+        var defaultElevFilter = (selectedColRefs.length > 0)
+            ? Geometry.round(selectedColRefs[0].topNd.y * toM, 3).toFixed(3)
+            : (elevKeys.length > 0 ? elevKeys[0] : 'ALL');
+        var elevOptsHtml = '<option value="ALL">All Column Tops (' + allModelCols.length + ')</option>' +
+            elevKeys.map(function (ek) {
+                var cntAt = allModelCols.filter(function (c) { return c.elevKey === ek; }).length;
+                return '<option value="' + ek + '"' + (ek === defaultElevFilter ? ' selected' : '') + '>Top EL ' + (Number(ek) >= 0 ? '+' : '') + ek + ' m (' + cntAt + ' cols)</option>';
+            }).join('');
+
+        // Track checked columns explicitly by column ID (seeded from 3D selection)
+        var checkedColIds = Object.create(null);
+        selectedColRefs.forEach(function (ref) { checkedColIds[ref.mem.id] = true; });
+        var usingManualNodes = (selectedColRefs.length === 0 && initNodeIds.length > 0);
+
         var bodyHtml =
-            '<div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">' +
-                '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;color:#334155;line-height:1.45;">' +
-                    'In STAAD.Pro, cantilever beams must connect to a node on the column centerline. When <strong>From Face of Column</strong> is chosen, RCC2STD adds the exact half-column face offset (shape, size &amp; BETA). If placed at an intermediate depth/elevation along a column, the column is <strong>automatically split</strong> to create a shared FE node.' +
+            '<div style="display:flex;flex-direction:column;gap:9px;font-size:12px;">' +
+                '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 10px;color:#334155;line-height:1.4;font-size:11.5px;">' +
+                    'Select <strong>one or multiple columns</strong> below (or pre-select in 3D via Multi-Select). When <strong>From Face of Column</strong> is chosen, RCC2STD adds each column\'s exact half-face offset (shape, size &amp; BETA). Placing at an intermediate depth automatically splits the column.' +
                 '</div>' +
-                '<div class="field">' +
-                    '<label>Support Node ID(s) <span class="req-star">*</span> <span style="font-weight:400;color:#64748b;">(comma-separated, pre-filled from selected column / node)</span></label>' +
-                    '<input type="text" id="cant-nodes" value="' + escHtml(initNodeIds.join(', ')) + '" placeholder="e.g. 45 or 45, 46, 47" style="width:100%;font-size:12px;">' +
+                '<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;">' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;">' +
+                        '<div style="display:flex;align-items:center;gap:6px;font-weight:700;color:#1e3a8a;">' +
+                            '<span>Columns (<span id="cant-sel-col-cnt">0</span> selected)</span>' +
+                            '<select id="cant-col-elev-filter" style="font-size:11.5px;padding:2px 6px;font-weight:400;">' + elevOptsHtml + '</select>' +
+                        '</div>' +
+                        '<div style="display:flex;flex-wrap:wrap;gap:4px;">' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-all" style="padding:2px 6px;font-size:11px;">All Shown</button>' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-none" style="padding:2px 6px;font-size:11px;">None</button>' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-edge-px" style="padding:2px 6px;font-size:11px;" title="Select all outer columns on max-X edge &amp; set direction +X">Edge +X</button>' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-edge-nx" style="padding:2px 6px;font-size:11px;" title="Select all outer columns on min-X edge &amp; set direction -X">Edge -X</button>' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-edge-pz" style="padding:2px 6px;font-size:11px;" title="Select all outer columns on max-Z edge &amp; set direction +Z">Edge +Z</button>' +
+                            '<button type="button" class="btn btn-sm" id="cant-pick-edge-nz" style="padding:2px 6px;font-size:11px;" title="Select all outer columns on min-Z edge &amp; set direction -Z">Edge -Z</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div id="cant-col-list" style="max-height:130px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:5px;padding:4px 6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 8px;"></div>' +
+                    '<div class="field" style="margin:0;">' +
+                        '<label style="font-size:11px;color:#475569;">Support Node ID(s) <span style="font-weight:400;color:#64748b;">(auto-synced with checkboxes above, or enter comma-separated Node IDs)</span></label>' +
+                        '<input type="text" id="cant-nodes" value="' + escHtml(initNodeIds.join(', ')) + '" placeholder="e.g. 45 or 45, 46, 47" style="width:100%;font-size:11.5px;padding:4px 6px;">' +
+                    '</div>' +
                 '</div>' +
                 '<div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;">' +
                     '<div class="field" style="margin:0;"><label>Attachment Position Along Column</label>' +
@@ -3844,8 +4120,80 @@
                     '<div class="field"><label>Label Prefix</label><input type="text" id="cant-label" value="CANT" style="width:100%;font-size:12px;"></div>' +
                 '</div>' +
                 '<label class="checkbox-row" style="font-size:11.5px;"><input type="checkbox" id="cant-edge-beam"><span>Connect cantilever tip nodes with edge beam (when 2+ cantilevers added)</span></label>' +
-                '<div id="cant-preview" style="font-size:11.5px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;max-height:140px;overflow-y:auto;color:#1e3a8a;line-height:1.45;"></div>' +
+                '<div id="cant-preview" style="font-size:11.5px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;max-height:130px;overflow-y:auto;color:#1e3a8a;line-height:1.45;"></div>' +
             '</div>';
+
+        function getFilteredCols() {
+            var ef = $('cant-col-elev-filter') ? $('cant-col-elev-filter').value : 'ALL';
+            return (ef === 'ALL') ? allModelCols : allModelCols.filter(function (c) { return c.elevKey === ef; });
+        }
+
+        function syncNodesInputFromCols() {
+            var ids = [], seen = Object.create(null);
+            allModelCols.forEach(function (c) {
+                if (checkedColIds[c.id] && !seen[c.topId]) { seen[c.topId] = true; ids.push(c.topId); }
+            });
+            if ($('cant-nodes')) $('cant-nodes').value = ids.join(', ');
+            usingManualNodes = false;
+            updateColCountBadge();
+        }
+
+        function updateColCountBadge() {
+            var cntEl = $('cant-sel-col-cnt');
+            if (!cntEl) return;
+            var n = 0;
+            Object.keys(checkedColIds).forEach(function (k) { if (checkedColIds[k]) n++; });
+            cntEl.textContent = usingManualNodes ? parseNodeIds().length : n;
+        }
+
+        function renderColChecklist() {
+            var box = $('cant-col-list');
+            if (!box) return;
+            var shown = getFilteredCols();
+            if (shown.length === 0) {
+                box.innerHTML = '<div style="color:#64748b;font-size:11px;padding:4px;">No columns found for this filter.</div>';
+                return;
+            }
+            box.innerHTML = shown.map(function (c) {
+                var chk = checkedColIds[c.id] ? ' checked' : '';
+                return '<label style="display:flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;padding:2px 3px;border-radius:3px;">' +
+                    '<input type="checkbox" class="cant-col-chk" data-col-id="' + c.id + '"' + chk + ' style="margin:0;">' +
+                    '<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><strong>Col #' + c.id + '</strong> ' +
+                        escHtml(c.gridLbl) + ' <span style="color:#64748b;">(' + c.sizeTxt + ', EL ' + Geometry.fmtNum(c.botYM, 2) + '→' + Geometry.fmtNum(c.topYM, 2) + 'm)</span></span>' +
+                '</label>';
+            }).join('');
+            box.querySelectorAll('.cant-col-chk').forEach(function (el) {
+                el.addEventListener('change', function () {
+                    var cid = parseInt(el.getAttribute('data-col-id'), 10);
+                    if (el.checked) checkedColIds[cid] = true;
+                    else delete checkedColIds[cid];
+                    syncNodesInputFromCols();
+                    refreshPreview();
+                });
+            });
+            updateColCountBadge();
+        }
+
+        function selectOuterEdgeCols(edgeDir) {
+            var shown = getFilteredCols();
+            if (shown.length === 0) return;
+            var tol = 0.05;
+            var targetVal;
+            if (edgeDir === '+X') targetVal = Math.max.apply(null, shown.map(function (c) { return c.xM; }));
+            else if (edgeDir === '-X') targetVal = Math.min.apply(null, shown.map(function (c) { return c.xM; }));
+            else if (edgeDir === '+Z') targetVal = Math.max.apply(null, shown.map(function (c) { return c.zM; }));
+            else targetVal = Math.min.apply(null, shown.map(function (c) { return c.zM; }));
+
+            checkedColIds = Object.create(null);
+            shown.forEach(function (c) {
+                var coord = (edgeDir === '+X' || edgeDir === '-X') ? c.xM : c.zM;
+                if (Math.abs(coord - targetVal) <= tol) checkedColIds[c.id] = true;
+            });
+            if ($('cant-dir')) $('cant-dir').value = edgeDir;
+            syncNodesInputFromCols();
+            renderColChecklist();
+            refreshPreview();
+        }
 
         function parseNodeIds() {
             var raw = ($('cant-nodes') ? $('cant-nodes').value : '');
@@ -3859,7 +4207,8 @@
 
         function computePlan() {
             var ids = parseNodeIds();
-            var useSelCols = (selectedColRefs.length > 0 && ids.join(',') === initNodeKey);
+            var checkedArr = allModelCols.filter(function (c) { return checkedColIds[c.id]; });
+            var useSelCols = (!usingManualNodes && checkedArr.length > 0);
             var posMode = $('cant-pos-mode') ? $('cant-pos-mode').value : 'top';
             var posValU = Number($('cant-pos-val') ? $('cant-pos-val').value : 0);
             var posValM = posValU * toM;
@@ -3873,7 +4222,7 @@
             var rows = [];
 
             var targets = useSelCols
-                ? selectedColRefs.map(function (ref) { return { id: ref.topId, nd: ref.topNd, col: ref.mem, botNd: ref.botNd, topNd: ref.topNd }; })
+                ? checkedArr.map(function (c) { return { id: c.topId, nd: c.topNd, col: c.mem, botNd: c.botNd, topNd: c.topNd }; })
                 : ids.map(function (nid) {
                     var nd = model.nodeById[nid];
                     if (!nd) return { id: nid, missing: true };
@@ -4019,12 +4368,6 @@
             pv.innerHTML = lines.join('');
         }
 
-                    var splitColCount = 0;
-                    Object.keys(colSplitMap).forEach(function (gk) {
-                        var cs = colSplitMap[gk];
-                        if (splitColumnAtElevations(model, cs.col, cs.botNd, cs.topNd, cs.ys)) splitColCount++;
-                    });
-
         showModal('Add Cantilever Beam(s) from Column Face', bodyHtml, [
             { label: 'Cancel', cls: 'btn' },
             {
@@ -4035,7 +4378,7 @@
                     var badRows = allRows.filter(function (r) { return !r.missing && r.colErr; });
                     var rows = allRows.filter(function (r) { return !r.missing && !r.colErr; });
                     if (rows.length === 0) {
-                        showToast(badRows.length > 0 ? badRows[0].colErr : 'Enter at least one valid support Node ID.', 'warning');
+                        showToast(badRows.length > 0 ? badRows[0].colErr : 'Select at least one column or enter a valid support Node ID.', 'warning');
                         return;
                     }
                     if (badRows.length > 0) {
@@ -4076,20 +4419,28 @@
                         if (splitColumnAtElevations(cs.col, cs.botNd, cs.topNd, cs.ys)) splitColCount++;
                     });
 
+                    var groupId = InputManager.uid('cgrp');
                     var createdTips = [];
                     rows.forEach(function (r, idx) {
                         var lbl = prefix + '-' + (nextIdx + idx);
+                        var cbId = InputManager.uid('cb');
                         state.project.options.customNodeBeams.push({
-                            id: InputManager.uid('cb'),
+                            id: cbId,
                             label: lbl,
                             kind: kind,
                             widthMm: w,
                             depthMm: d,
                             beta: 0,
                             n1M: r.n1M,
-                            n2M: r.n2M
+                            n2M: r.n2M,
+                            isCantilever: true,
+                            cantileverGroupId: groupId,
+                            cantileverDir: { ux: r.ux, uz: r.uz },
+                            cantileverFaceOffsetM: Geometry.round(r.faceOffsetM, 4),
+                            cantileverClearLenM: Geometry.round(r.projM, 4),
+                            cantileverRootM: r.n1M
                         });
-                        createdTips.push({ n2M: r.n2M, ux: r.ux, uz: r.uz, y: r.n2M.y });
+                        createdTips.push({ cbId: cbId, n2M: r.n2M, ux: r.ux, uz: r.uz, y: r.n2M.y });
                     });
 
                     // Optional edge / facia beam connecting cantilever tips sorted along perpendicular axis
@@ -4114,8 +4465,11 @@
                                 widthMm: w,
                                 depthMm: d,
                                 beta: 0,
-                                n1M: ta.n2M,
-                                n2M: tb.n2M
+                                n1M: { x: ta.n2M.x, y: ta.n2M.y, z: ta.n2M.z },
+                                n2M: { x: tb.n2M.x, y: tb.n2M.y, z: tb.n2M.z },
+                                isCantileverEdge: true,
+                                cantileverGroupId: groupId,
+                                cantileverEdgeOf: [ta.cbId, tb.cbId]
                             });
                         }
                     }
@@ -4137,6 +4491,61 @@
             }
         ]);
 
+        if ($('cant-col-elev-filter')) {
+            $('cant-col-elev-filter').addEventListener('change', function () {
+                renderColChecklist();
+                refreshPreview();
+            });
+        }
+        if ($('cant-pick-all')) {
+            $('cant-pick-all').addEventListener('click', function () {
+                getFilteredCols().forEach(function (c) { checkedColIds[c.id] = true; });
+                syncNodesInputFromCols();
+                renderColChecklist();
+                refreshPreview();
+            });
+        }
+        if ($('cant-pick-none')) {
+            $('cant-pick-none').addEventListener('click', function () {
+                checkedColIds = Object.create(null);
+                if ($('cant-nodes')) $('cant-nodes').value = '';
+                usingManualNodes = false;
+                renderColChecklist();
+                refreshPreview();
+            });
+        }
+        ['px', 'nx', 'pz', 'nz'].forEach(function (code) {
+            var btn = $('cant-pick-edge-' + code);
+            if (!btn) return;
+            var dirMap = { px: '+X', nx: '-X', pz: '+Z', nz: '-Z' };
+            btn.addEventListener('click', function () { selectOuterEdgeCols(dirMap[code]); });
+        });
+        if ($('cant-nodes')) {
+            $('cant-nodes').addEventListener('input', function () {
+                var ids = parseNodeIds();
+                var idSet = Object.create(null);
+                ids.forEach(function (id) { idSet[id] = true; });
+                // Sync checkboxes if user types top node IDs matching columns
+                var newChecked = Object.create(null);
+                var matchedAll = (ids.length > 0);
+                var matchedAny = false;
+                allModelCols.forEach(function (c) {
+                    if (idSet[c.topId]) { newChecked[c.id] = true; matchedAny = true; }
+                });
+                ids.forEach(function (id) {
+                    if (!allModelCols.some(function (c) { return c.topId === id; })) matchedAll = false;
+                });
+                if (matchedAll && matchedAny) {
+                    checkedColIds = newChecked;
+                    usingManualNodes = false;
+                } else {
+                    checkedColIds = newChecked;
+                    usingManualNodes = true;
+                }
+                renderColChecklist();
+                refreshPreview();
+            });
+        }
         if ($('cant-pos-mode')) {
             $('cant-pos-mode').addEventListener('change', function () {
                 var m = $('cant-pos-mode').value;
@@ -4147,11 +4556,429 @@
                 refreshPreview();
             });
         }
-        ['cant-nodes', 'cant-pos-val', 'cant-dir', 'cant-ref', 'cant-len', 'cant-angle'].forEach(function (id) {
+        ['cant-pos-val', 'cant-dir', 'cant-ref', 'cant-len', 'cant-angle'].forEach(function (id) {
             var el = $(id);
             if (!el) return;
             el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', refreshPreview);
         });
+        renderColChecklist();
+        refreshPreview();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3D Model Preview: Increase / Reduce Length of Cantilever Beam(s)
+    // -------------------------------------------------------------------------
+    function collectCantileverCandidates(model) {
+        if (!model || !model.members) return [];
+        var isMM = state.project.lengthUnit === 'MILLIMETER';
+        var toM = isMM ? 0.001 : 1.0;
+        var cBeams = Array.isArray(state.project.options && state.project.options.customNodeBeams)
+            ? state.project.options.customNodeBeams : [];
+        var cbById = Object.create(null);
+        cBeams.forEach(function (cb) { if (cb && cb.id) cbById[cb.id] = cb; });
+
+        // Count node connectivity across all members (and supports)
+        var nodeDeg = Object.create(null);
+        var nodeHasCol = Object.create(null);
+        model.members.forEach(function (m) {
+            if (!m) return;
+            nodeDeg[m.n1] = (nodeDeg[m.n1] || 0) + 1;
+            nodeDeg[m.n2] = (nodeDeg[m.n2] || 0) + 1;
+            if (m.kind === 'column') {
+                nodeHasCol[m.n1] = true;
+                nodeHasCol[m.n2] = true;
+            }
+        });
+        var supSet = Object.create(null);
+        (model.supports || []).forEach(function (sp) { if (sp && sp.nodeId) supSet[sp.nodeId] = true; });
+
+        var list = [];
+        model.members.forEach(function (m) {
+            if (!m || m.kind === 'column') return;
+            var na = model.nodeById[m.n1], nb = model.nodeById[m.n2];
+            if (!na || !nb) return;
+            var cb = (m.cbId && cbById[m.cbId]) ? cbById[m.cbId] : null;
+            var isTagCant = Boolean(cb && cb.isCantilever);
+            var n1Free = (nodeDeg[m.n1] === 1 && !supSet[m.n1]);
+            var n2Free = (nodeDeg[m.n2] === 1 && !supSet[m.n2]);
+            var isFreeEnd = (n1Free !== n2Free); // exactly 1 free unsupported tip
+            if (!isTagCant && !isFreeEnd) return;
+
+            var rootNd, tipNd;
+            if (isTagCant && cb && cb.cantileverRootM) {
+                var d1 = Math.hypot(na.x * toM - cb.cantileverRootM.x, na.y * toM - cb.cantileverRootM.y, na.z * toM - cb.cantileverRootM.z);
+                var d2 = Math.hypot(nb.x * toM - cb.cantileverRootM.x, nb.y * toM - cb.cantileverRootM.y, nb.z * toM - cb.cantileverRootM.z);
+                if (d1 <= d2) { rootNd = na; tipNd = nb; } else { rootNd = nb; tipNd = na; }
+            } else if (n2Free) {
+                rootNd = na; tipNd = nb;
+            } else if (n1Free) {
+                rootNd = nb; tipNd = na;
+            } else if (nodeHasCol[m.n1] && !nodeHasCol[m.n2]) {
+                rootNd = na; tipNd = nb;
+            } else {
+                rootNd = nb; tipNd = na;
+            }
+
+            var rx = rootNd.x * toM, ry = rootNd.y * toM, rz = rootNd.z * toM;
+            var tx = tipNd.x * toM, ty = tipNd.y * toM, tz = tipNd.z * toM;
+            var dx = tx - rx, dy = ty - ry, dz = tz - rz;
+            var curLenM = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (curLenM < 1e-4) return;
+            var ux = dx / curLenM, uy = dy / curLenM, uz = dz / curLenM;
+
+            // Compute face offset if tagged cantilever, or detect attached column at root
+            var faceOffM = (cb && isFinite(Number(cb.cantileverFaceOffsetM)) && Number(cb.cantileverFaceOffsetM) >= 0)
+                ? Number(cb.cantileverFaceOffsetM) : 0;
+
+            list.push({
+                mem: m,
+                id: m.id,
+                cbId: cb ? cb.id : null,
+                cbRef: cb,
+                isTagged: isTagCant,
+                label: m.gridInfo || (cb && cb.label) || ('Beam #' + m.id),
+                kind: m.kind,
+                levelName: m.levelName || '',
+                rootNd: rootNd,
+                tipNd: tipNd,
+                rootM: { x: Geometry.round(rx, 4), y: Geometry.round(ry, 4), z: Geometry.round(rz, 4) },
+                tipM: { x: Geometry.round(tx, 4), y: Geometry.round(ty, 4), z: Geometry.round(tz, 4) },
+                dir: { ux: ux, uy: uy, uz: uz },
+                curLenM: Geometry.round(curLenM, 4),
+                faceOffM: Geometry.round(faceOffM, 4),
+                curClearM: Geometry.round(Math.max(0, curLenM - faceOffM), 4),
+                widthMm: m.widthMm || 0,
+                depthMm: m.depthMm || 0,
+                beta: m.beta || 0,
+                groupId: (cb && cb.cantileverGroupId) || ''
+            });
+        });
+        list.sort(function (a, b) {
+            if (a.isTagged !== b.isTagged) return a.isTagged ? -1 : 1;
+            return a.id - b.id;
+        });
+        return list;
+    }
+
+    function openResizeCantileverLengthModal(preselectedEntities) {
+        ensureModelGenerated();
+        var model = state.lastResult && state.lastResult.model;
+        if (!model || !model.members || model.members.length === 0) {
+            showToast('Generate a model first before resizing cantilever beams.', 'warning');
+            return;
+        }
+        var isMM = state.project.lengthUnit === 'MILLIMETER';
+        var toM = isMM ? 0.001 : 1.0;
+        var u = isMM ? 'mm' : 'm';
+        var dec = isMM ? 0 : 3;
+
+        var candidates = collectCantileverCandidates(model);
+        if (candidates.length === 0) {
+            showToast('No cantilever or free-end beams found in the current model.', 'info');
+            return;
+        }
+
+        // Pre-check selected cantilever(s) in 3D, or all tagged cantilevers if none selected
+        var preIds = Object.create(null);
+        var srcSel = Array.isArray(preselectedEntities) && preselectedEntities.length > 0
+            ? preselectedEntities
+            : (ThreePreview.initialized && ThreePreview.getSelectedMembers ? ThreePreview.getSelectedMembers() : []);
+        srcSel.forEach(function (e) { if (e && e.id) preIds[e.id] = true; });
+
+        var checkedMap = Object.create(null);
+        var matchedSel = 0;
+        candidates.forEach(function (c) {
+            if (preIds[c.id]) { checkedMap[c.id] = true; matchedSel++; }
+        });
+        if (matchedSel === 0) {
+            var anyTag = candidates.some(function (c) { return c.isTagged; });
+            candidates.forEach(function (c) {
+                if (anyTag ? c.isTagged : true) checkedMap[c.id] = true;
+            });
+        }
+
+        var firstChecked = candidates.find(function (c) { return checkedMap[c.id]; }) || candidates[0];
+        var defDeltaU = isMM ? 500 : 0.5;
+        var defSetLenU = isMM ? Math.round(firstChecked.curClearM * 1000) : Geometry.round(firstChecked.curClearM, 3);
+        var defSetCLU = isMM ? Math.round(firstChecked.curLenM * 1000) : Geometry.round(firstChecked.curLenM, 3);
+        var nudgeSmall = isMM ? 100 : 0.1;
+        var nudgeBig = isMM ? 500 : 0.5;
+
+        var bodyHtml =
+            '<div style="display:flex;flex-direction:column;gap:9px;font-size:12px;">' +
+                '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 10px;color:#334155;font-size:11.5px;line-height:1.4;">' +
+                    'Select cantilever / free-end beam(s) below to <strong>increase or reduce</strong> their length. Positive Δ increases length; negative Δ reduces length. Connected tip edge / facia beams move automatically.' +
+                '</div>' +
+                '<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+                        '<strong style="color:#1e3a8a;">Cantilever / Free-End Beams (<span id="rcant-sel-cnt">0</span> selected)</strong>' +
+                        '<div style="display:flex;gap:4px;">' +
+                            '<button type="button" class="btn btn-sm" id="rcant-pick-all" style="padding:2px 6px;font-size:11px;">All</button>' +
+                            '<button type="button" class="btn btn-sm" id="rcant-pick-tagged" style="padding:2px 6px;font-size:11px;">Cantilevers Only</button>' +
+                            '<button type="button" class="btn btn-sm" id="rcant-pick-none" style="padding:2px 6px;font-size:11px;">None</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div id="rcant-list" style="max-height:135px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:5px;padding:4px 6px;display:flex;flex-direction:column;gap:2px;"></div>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;align-items:end;">' +
+                    '<div class="field" style="margin:0;"><label>Length Edit Mode</label>' +
+                        '<select id="rcant-mode" style="width:100%;font-size:12px;">' +
+                            '<option value="delta" selected>Increase / Reduce by Δ (+ / −)</option>' +
+                            '<option value="clear">Set Clear Length (from Col Face)</option>' +
+                            '<option value="centerline">Set Centerline Length (C/L)</option>' +
+                        '</select></div>' +
+                    '<div class="field" style="margin:0;"><label id="rcant-val-lbl">Length Change Δ (' + u + ')</label>' +
+                        '<input type="number" id="rcant-val" step="' + (isMM ? '50' : '0.1') + '" value="' + defDeltaU + '" style="width:100%;font-size:12px;"></div>' +
+                '</div>' +
+                '<div id="rcant-nudge-row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                    '<span style="font-size:11px;color:#475569;font-weight:600;">Quick Δ:</span>' +
+                    '<button type="button" class="btn btn-sm" data-rcant-delta="-' + nudgeBig + '" style="padding:2px 8px;font-size:11px;">−' + nudgeBig + ' ' + u + '</button>' +
+                    '<button type="button" class="btn btn-sm" data-rcant-delta="-' + nudgeSmall + '" style="padding:2px 8px;font-size:11px;">−' + nudgeSmall + ' ' + u + '</button>' +
+                    '<button type="button" class="btn btn-sm" data-rcant-delta="' + nudgeSmall + '" style="padding:2px 8px;font-size:11px;">+' + nudgeSmall + ' ' + u + '</button>' +
+                    '<button type="button" class="btn btn-sm" data-rcant-delta="' + nudgeBig + '" style="padding:2px 8px;font-size:11px;">+' + nudgeBig + ' ' + u + '</button>' +
+                '</div>' +
+                '<label class="checkbox-row" style="font-size:11.5px;"><input type="checkbox" id="rcant-move-edge" checked><span>Auto-move connected tip edge / facia beam(s) to new cantilever tips</span></label>' +
+                '<div id="rcant-preview" style="font-size:11.5px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;max-height:135px;overflow-y:auto;color:#1e3a8a;line-height:1.45;"></div>' +
+            '</div>';
+
+        function fmtLenU(lenM) {
+            return isMM ? (Geometry.fmtNum(lenM * 1000, 0) + ' mm') : (Geometry.fmtNum(lenM, 3) + ' m');
+        }
+
+        function computeResizePlan() {
+            var mode = $('rcant-mode') ? $('rcant-mode').value : 'delta';
+            var valU = Number($('rcant-val') ? $('rcant-val').value : 0);
+            var valM = valU * toM;
+            var rows = [];
+            candidates.forEach(function (c) {
+                if (!checkedMap[c.id]) return;
+                var newLenM;
+                if (mode === 'delta') newLenM = c.curLenM + valM;
+                else if (mode === 'clear') newLenM = c.faceOffM + valM;
+                else newLenM = valM;
+                var newClearM = newLenM - c.faceOffM;
+                var err = null;
+                if (!isFinite(valM)) err = 'Enter a valid number.';
+                else if (newLenM <= 0.05) err = 'New centerline length (' + fmtLenU(newLenM) + ') must be > ' + (isMM ? '50 mm' : '0.050 m') + '.';
+                else if (c.faceOffM > 0 && newClearM < -1e-4) err = 'New length is inside column face (offset ' + fmtLenU(c.faceOffM) + ').';
+                var newTipM = {
+                    x: Geometry.round(c.rootM.x + c.dir.ux * newLenM, 4),
+                    y: Geometry.round(c.rootM.y + c.dir.uy * newLenM, 4),
+                    z: Geometry.round(c.rootM.z + c.dir.uz * newLenM, 4)
+                };
+                rows.push({
+                    cand: c,
+                    newLenM: Geometry.round(newLenM, 4),
+                    newClearM: Geometry.round(Math.max(0, newClearM), 4),
+                    deltaM: Geometry.round(newLenM - c.curLenM, 4),
+                    newTipM: newTipM,
+                    err: err
+                });
+            });
+            return rows;
+        }
+
+        function renderCandList() {
+            var box = $('rcant-list');
+            if (!box) return;
+            box.innerHTML = candidates.map(function (c) {
+                var chk = checkedMap[c.id] ? ' checked' : '';
+                var badge = c.isTagged
+                    ? '<span style="background:#dcfce7;color:#166534;padding:0 5px;border-radius:3px;font-size:10px;font-weight:700;">CANT</span>'
+                    : '<span style="background:#f1f5f9;color:#475569;padding:0 5px;border-radius:3px;font-size:10px;">Free-end</span>';
+                var offInfo = c.faceOffM > 0 ? (' · Clear ' + fmtLenU(c.curClearM)) : '';
+                return '<label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;padding:2px 4px;border-radius:3px;">' +
+                    '<input type="checkbox" class="rcant-chk" data-mid="' + c.id + '"' + chk + ' style="margin:0;">' +
+                    badge +
+                    '<span><strong>#' + c.id + ' ' + escHtml(c.label) + '</strong> · C/L ' + fmtLenU(c.curLenM) + offInfo +
+                        ' <span style="color:#64748b;">(' + (c.widthMm || '?') + '×' + (c.depthMm || '?') + ' mm, N' + c.rootNd.id + '→N' + c.tipNd.id + ')</span></span>' +
+                '</label>';
+            }).join('');
+            box.querySelectorAll('.rcant-chk').forEach(function (el) {
+                el.addEventListener('change', function () {
+                    var mid = parseInt(el.getAttribute('data-mid'), 10);
+                    if (el.checked) checkedMap[mid] = true;
+                    else delete checkedMap[mid];
+                    refreshPreview();
+                });
+            });
+        }
+
+        function refreshPreview() {
+            var mode = $('rcant-mode') ? $('rcant-mode').value : 'delta';
+            if ($('rcant-val-lbl')) {
+                if (mode === 'delta') $('rcant-val-lbl').textContent = 'Length Change Δ (' + u + ')';
+                else if (mode === 'clear') $('rcant-val-lbl').textContent = 'New Clear Length from Face (' + u + ')';
+                else $('rcant-val-lbl').textContent = 'New Centerline Length C/L (' + u + ')';
+            }
+            if ($('rcant-nudge-row')) $('rcant-nudge-row').style.display = (mode === 'delta') ? 'flex' : 'none';
+
+            var rows = computeResizePlan();
+            if ($('rcant-sel-cnt')) $('rcant-sel-cnt').textContent = rows.length;
+            var pv = $('rcant-preview');
+            if (!pv) return;
+            if (rows.length === 0) {
+                pv.innerHTML = 'Check one or more cantilever / free-end beam(s) above.';
+                return;
+            }
+            pv.innerHTML = rows.map(function (r) {
+                var c = r.cand;
+                if (r.err) {
+                    return '<div style="color:#991b1b;"><strong>#' + c.id + ' ' + escHtml(c.label) + '</strong>: ' + escHtml(r.err) + '</div>';
+                }
+                var dSign = r.deltaM >= 0 ? '+' : '';
+                var dCol = r.deltaM > 0 ? '#166534' : (r.deltaM < 0 ? '#b45309' : '#475569');
+                var clrTxt = c.faceOffM > 0 ? (' (Clear ' + fmtLenU(c.curClearM) + ' → <b>' + fmtLenU(r.newClearM) + '</b>)') : '';
+                return '<div><strong>#' + c.id + ' ' + escHtml(c.label) + '</strong>: C/L ' + fmtLenU(c.curLenM) + ' → <b>' + fmtLenU(r.newLenM) + '</b>' + clrTxt +
+                    ' <span style="color:' + dCol + ';font-weight:700;">[' + dSign + fmtLenU(r.deltaM) + ']</span></div>';
+            }).join('');
+        }
+
+        showModal('Increase / Reduce Cantilever Beam Length', bodyHtml, [
+            { label: 'Cancel', cls: 'btn' },
+            {
+                label: 'Apply New Length',
+                cls: 'btn btn-primary',
+                onClick: function () {
+                    var rows = computeResizePlan();
+                    if (rows.length === 0) {
+                        showToast('Select at least one cantilever beam to resize.', 'warning');
+                        return;
+                    }
+                    var bad = rows.find(function (r) { return Boolean(r.err); });
+                    if (bad) {
+                        showToast(bad.err, 'warning');
+                        return;
+                    }
+                    var moveEdge = Boolean($('rcant-move-edge') && $('rcant-move-edge').checked);
+                    if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
+                    if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
+                    var cBeams = state.project.options.customNodeBeams;
+
+                    push3DUndoSnapshot('Resize ' + rows.length + ' cantilever beam(s)');
+
+                    var tipMoves = []; // { cbId, oldTipM, newTipM }
+                    rows.forEach(function (r) {
+                        var c = r.cand;
+                        var oldTipM = { x: c.tipM.x, y: c.tipM.y, z: c.tipM.z };
+                        if (c.cbRef) {
+                            var d1 = Math.hypot(c.cbRef.n1M.x - c.rootM.x, c.cbRef.n1M.y - c.rootM.y, c.cbRef.n1M.z - c.rootM.z);
+                            var d2 = Math.hypot(c.cbRef.n2M.x - c.rootM.x, c.cbRef.n2M.y - c.rootM.y, c.cbRef.n2M.z - c.rootM.z);
+                            if (d1 <= d2) c.cbRef.n2M = { x: r.newTipM.x, y: r.newTipM.y, z: r.newTipM.z };
+                            else c.cbRef.n1M = { x: r.newTipM.x, y: r.newTipM.y, z: r.newTipM.z };
+                            if (c.cbRef.isCantilever) {
+                                c.cbRef.cantileverClearLenM = r.newClearM;
+                            }
+                            tipMoves.push({ cbId: c.cbRef.id, oldTipM: oldTipM, newTipM: r.newTipM });
+                        } else {
+                            // Non-custom free-end beam: exclude original & replace with customNodeBeams preserving ID
+                            if (c.mem.geomKey && !state.project.options.excludedMemberItems.some(function (ex) { return ex && ex.key === c.mem.geomKey; })) {
+                                state.project.options.excludedMemberItems.push({
+                                    key: c.mem.geomKey,
+                                    label: 'beam ' + c.label + ' (resized cantilever)'
+                                });
+                            }
+                            var newCbId = InputManager.uid('cb');
+                            cBeams.push({
+                                id: newCbId,
+                                label: c.label,
+                                kind: c.kind || 'additional_beam',
+                                widthMm: c.widthMm,
+                                depthMm: c.depthMm,
+                                beta: c.beta,
+                                preferredId: c.mem.id,
+                                n1M: { x: c.rootM.x, y: c.rootM.y, z: c.rootM.z },
+                                n2M: { x: r.newTipM.x, y: r.newTipM.y, z: r.newTipM.z },
+                                isCantilever: true,
+                                cantileverDir: { ux: c.dir.ux, uz: c.dir.uz },
+                                cantileverFaceOffsetM: c.faceOffM,
+                                cantileverClearLenM: r.newClearM,
+                                cantileverRootM: { x: c.rootM.x, y: c.rootM.y, z: c.rootM.z }
+                            });
+                            tipMoves.push({ cbId: newCbId, oldTipM: oldTipM, newTipM: r.newTipM });
+                        }
+                    });
+
+                    var movedEdgeCnt = 0;
+                    if (moveEdge && tipMoves.length > 0) {
+                        var movedCbIds = Object.create(null);
+                        rows.forEach(function (r) { if (r.cand.cbId) movedCbIds[r.cand.cbId] = true; });
+                        var edgeTol = 0.005;
+                        cBeams.forEach(function (cb) {
+                            if (!cb || cb.kind === 'column' || movedCbIds[cb.id]) return;
+                            var changed = false;
+                            tipMoves.forEach(function (tm) {
+                                var d1 = Math.hypot(cb.n1M.x - tm.oldTipM.x, cb.n1M.y - tm.oldTipM.y, cb.n1M.z - tm.oldTipM.z);
+                                var d2 = Math.hypot(cb.n2M.x - tm.oldTipM.x, cb.n2M.y - tm.oldTipM.y, cb.n2M.z - tm.oldTipM.z);
+                                if (d1 <= edgeTol) {
+                                    cb.n1M = { x: tm.newTipM.x, y: tm.newTipM.y, z: tm.newTipM.z };
+                                    changed = true;
+                                } else if (d2 <= edgeTol) {
+                                    cb.n2M = { x: tm.newTipM.x, y: tm.newTipM.y, z: tm.newTipM.z };
+                                    changed = true;
+                                }
+                            });
+                            if (changed) movedEdgeCnt++;
+                        });
+                    }
+
+                    ensureModelGenerated();
+                    renderOverviewStats();
+                    renderCustomBeamsList();
+                    if (ThreePreview.initialized) {
+                        ThreePreview.updateModel(state.project, state.lastResult, true);
+                    }
+                    showToast(
+                        'Resized ' + rows.length + ' cantilever beam(s)' +
+                        (movedEdgeCnt ? ' (updated ' + movedEdgeCnt + ' edge beam(s))' : '') +
+                        '. (Ctrl+Z to undo)',
+                        'success'
+                    );
+                }
+            }
+        ]);
+
+        if ($('rcant-mode')) {
+            $('rcant-mode').addEventListener('change', function () {
+                var m = $('rcant-mode').value;
+                if ($('rcant-val')) {
+                    if (m === 'delta') $('rcant-val').value = defDeltaU;
+                    else if (m === 'clear') $('rcant-val').value = defSetLenU;
+                    else $('rcant-val').value = defSetCLU;
+                }
+                refreshPreview();
+            });
+        }
+        if ($('rcant-val')) $('rcant-val').addEventListener('input', refreshPreview);
+        document.querySelectorAll('[data-rcant-delta]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if ($('rcant-val')) $('rcant-val').value = btn.getAttribute('data-rcant-delta');
+                refreshPreview();
+            });
+        });
+        if ($('rcant-pick-all')) {
+            $('rcant-pick-all').addEventListener('click', function () {
+                candidates.forEach(function (c) { checkedMap[c.id] = true; });
+                renderCandList();
+                refreshPreview();
+            });
+        }
+        if ($('rcant-pick-tagged')) {
+            $('rcant-pick-tagged').addEventListener('click', function () {
+                checkedMap = Object.create(null);
+                candidates.forEach(function (c) { if (c.isTagged) checkedMap[c.id] = true; });
+                renderCandList();
+                refreshPreview();
+            });
+        }
+        if ($('rcant-pick-none')) {
+            $('rcant-pick-none').addEventListener('click', function () {
+                checkedMap = Object.create(null);
+                renderCandList();
+                refreshPreview();
+            });
+        }
+        renderCandList();
         refreshPreview();
     }
 
@@ -4690,6 +5517,8 @@
         var canAddTertiary = (allSecHorizItems.length >= 2) || (allSecHorizItems.length >= 1 && mainHorizItems.length >= 1);
         // Inside the floating Structural Tools pop-up, keep ALL tool cards visible (disabled states reflect active selection)
         if ($('btn-apply-load-from-sel')) $('btn-apply-load-from-sel').disabled = (memCnt === 0 && plateCnt === 0);
+        if ($('btn-change-col-size')) $('btn-change-col-size').disabled = (colCnt === 0);
+        if ($('btn-change-beam-size')) $('btn-change-beam-size').disabled = (beamCnt === 0);
         if ($('btn-add-zone-from-sel')) $('btn-add-zone-from-sel').disabled = (colCnt < 2);
         if ($('btn-flip-sec-dir')) $('btn-flip-sec-dir').disabled = (secBeamCnt === 0);
         if ($('btn-split-beam-nodes')) $('btn-split-beam-nodes').disabled = (beamCnt === 0);
@@ -5504,7 +6333,12 @@
 
         var titleLbl = (isCol ? 'Column' : (mem.kind === 'secondary_beam' ? 'Secondary Beam' : (mem.kind === 'additional_beam' ? 'Additional Beam' : 'Main Beam'))) + ' #' + mem.id;
         var btns = [
-            { label: 'Close', cls: 'btn' }
+            { label: 'Close', cls: 'btn' },
+            {
+                label: '⇿ Change Size...',
+                cls: 'btn',
+                onClick: function () { openChangeMemberSizeModal(isCol, [entity]); }
+            }
         ];
         if (!isCol) {
             btns.push({
@@ -5512,6 +6346,14 @@
                 cls: 'btn btn-primary',
                 onClick: function () { if (typeof _openChangeBeamNodesModal === 'function') _openChangeBeamNodesModal(entity); }
             });
+            var isCantInspected = Boolean(mem.isCantilever) || collectCantileverCandidates(model).some(function (c) { return c.id === mem.id; });
+            if (isCantInspected) {
+                btns.push({
+                    label: '↔ Cantilever Length...',
+                    cls: 'btn',
+                    onClick: function () { openResizeCantileverLengthModal([entity]); }
+                });
+            }
         }
         btns.push({
             label: '+ Apply Load (DL / LL / WL)...',
@@ -5767,8 +6609,13 @@
                 break;
             }
         }
+        // Detect actual level category for accurate auto IS 456 evaluation (never hardcode 'floor')
+        var matchedLvObj = (state.lastResult && state.lastResult.grid && Array.isArray(state.lastResult.grid.activeLevels))
+            ? state.lastResult.grid.activeLevels.find(function (l) { return Math.abs(l.elevation - bInfo.elev) < (isMM ? 5 : 0.005); })
+            : null;
+        var lvForAuto = matchedLvObj || { id: '', name: '', category: 'floor', elevation: bInfo.elev, hasSlab: true };
         var autoEval = (arr === 'sec_auto_is456' && !bayOv && typeof MemberGenerator.evaluateAutoSecondaryBay === 'function')
-            ? MemberGenerator.evaluateAutoSecondaryBay(bayObj, { id: '', name: '', category: 'floor', elevation: bInfo.elev, hasSlab: true }, state.project, state.project.lengthUnit)
+            ? MemberGenerator.evaluateAutoSecondaryBay(bayObj, lvForAuto, state.project, state.project.lengthUnit)
             : null;
         var plan = MemberGenerator.getBaySecondaryPlan(bayObj, arr, cnt, dec, ovDir, bayOv, state.project.lengthUnit, autoEval);
         var dir = plan.dir || 'X';
@@ -5868,7 +6715,7 @@
                     '<div class="field"><label>How Many Beams</label><input type="number" id="sb-par-count" min="1" max="10" value="1"></div>' +
                     '<div class="field" style="flex:1;"><label>Exact ' + axis + ' Position (' + u + ', when count = 1 &amp; custom)</label><input type="number" step="0.01" id="sb-par-pos" value="' + defMidPos + '" disabled></div>' +
                 '</div>' +
-                '<label class="checkbox-row" style="font-size:11.5px;margin-top:6px;"><input type="checkbox" id="sb-par-equal" checked><span>Re-space all parallel secondary beams equally between the main grids</span></label>' +
+                '<label class="checkbox-row" style="font-size:11.5px;margin-top:6px;"><input type="checkbox" id="sb-par-equal"><span>Re-space all parallel secondary beams equally between the main grids (leave unchecked to keep existing beams fixed)</span></label>' +
                 '<div id="sb-par-preview" style="font-size:11px;color:#0f766e;font-weight:600;margin-top:4px;"></div>' +
             '</div>' +
             '<div class="rz-group-box mb-2" id="sb-cross-box" style="display:none;">' +
@@ -8740,9 +9587,25 @@
         $('btn-add-beam-2nodes').onclick = function () {
             openAddBeam2NodesModal(ThreePreview.initialized ? ThreePreview.getBeamNodes() : []);
         };
+        if ($('btn-change-col-size')) {
+            $('btn-change-col-size').onclick = function () { openChangeMemberSizeModal(true); };
+        }
+        if ($('btn-change-beam-size')) {
+            $('btn-change-beam-size').onclick = function () { openChangeMemberSizeModal(false); };
+        }
         if ($('btn-add-cantilever-beam')) {
             $('btn-add-cantilever-beam').onclick = function () {
                 openAddCantileverBeamModal();
+            };
+        }
+        if ($('btn-resize-cantilever-col')) {
+            $('btn-resize-cantilever-col').onclick = function () {
+                openResizeCantileverLengthModal();
+            };
+        }
+        if ($('btn-resize-cantilever-beam')) {
+            $('btn-resize-cantilever-beam').onclick = function () {
+                openResizeCantileverLengthModal();
             };
         }
         $('btn-clear-beam-nodes').onclick = function () {
@@ -9052,7 +9915,7 @@
             var dec = isMM ? 1 : 4;
             var u = Geometry.unitShort(state.project.lengthUnit);
 
-            // Group selected horizontal main beams by (elev, dir, fixedCoord)
+            // Group selected horizontal main beams by (elev, dir, fixedCoord) and keep exact Start/End nodes
             var lines = [];
             mainItems.forEach(function (it) {
                 var a = model.nodeById[it.n1], b = model.nodeById[it.n2];
@@ -9062,16 +9925,36 @@
                 if (!dir) return;
                 var elev = Geometry.round((a.y + b.y) / 2, dec);
                 var fixed = (dir === 'X') ? Geometry.round((a.z + b.z) / 2, dec) : Geometry.round((a.x + b.x) / 2, dec);
-                var spanA = (dir === 'X') ? Math.min(a.x, b.x) : Math.min(a.z, b.z);
-                var spanB = (dir === 'X') ? Math.max(a.x, b.x) : Math.max(a.z, b.z);
+                var aCoord = (dir === 'X') ? a.x : a.z;
+                var bCoord = (dir === 'X') ? b.x : b.z;
+                var loNd = (aCoord <= bCoord) ? a : b;
+                var hiNd = (aCoord <= bCoord) ? b : a;
+                var spanA = Math.min(aCoord, bCoord);
+                var spanB = Math.max(aCoord, bCoord);
                 var existing = lines.find(function (l) {
                     return l.dir === dir && Math.abs(l.elev - elev) < tol && Math.abs(l.fixed - fixed) < tol;
                 });
                 if (existing) {
-                    existing.spanMin = Math.min(existing.spanMin, spanA);
-                    existing.spanMax = Math.max(existing.spanMax, spanB);
+                    if (spanA < existing.spanMin - tol) {
+                        existing.spanMin = spanA;
+                        existing.startNode = loNd;
+                        existing.startBeamId = it.id;
+                    }
+                    if (spanB > existing.spanMax + tol) {
+                        existing.spanMax = spanB;
+                        existing.endNode = hiNd;
+                        existing.endBeamId = it.id;
+                    }
+                    if (it.id && existing.beamIds.indexOf(it.id) === -1) existing.beamIds.push(it.id);
                 } else {
-                    lines.push({ dir: dir, elev: elev, fixed: fixed, spanMin: spanA, spanMax: spanB, levelName: it.level || '' });
+                    lines.push({
+                        dir: dir, elev: elev, fixed: fixed,
+                        spanMin: spanA, spanMax: spanB,
+                        startNode: loNd, endNode: hiNd,
+                        startBeamId: it.id, endBeamId: it.id,
+                        beamIds: it.id ? [it.id] : [],
+                        levelName: it.level || ''
+                    });
                 }
             });
 
@@ -9093,13 +9976,23 @@
             var elev = pair[0].elev;
             var selSpanMid = ((pair[0].spanMin + pair[0].spanMax) / 2 + (pair[1].spanMin + pair[1].spanMax) / 2) / 2;
 
-            // Resolve enclosing bay from grid.bays first, else mark as direct non-grid custom secondary beam
+            var matchedLv = (grid.activeLevels || []).find(function (l) { return Math.abs(l.elevation - elev) < tol; });
+            // Resolve enclosing bay from TRUE merged levelPlans FIRST (so deleted-column / phantom-grid merged bays
+            // receive a proper baySecOverrides entry instead of piling customNodeBeams on top of auto beams!),
+            // then fall back to raw grid.bays.
             var spanLoInit = null, spanHiInit = null;
             var initLoPos = pair[0].fixed, initHiPos = pair[1].fixed;
             var initSpanAxis = beamDir;
             var matchedGridBay = null;
-            for (var bi = 0; bi < grid.bays.length; bi++) {
-                var gb = grid.bays[bi];
+            var trueBayCandidates = [];
+            if (matchedLv && model.levelPlans && model.levelPlans[matchedLv.id] && Array.isArray(model.levelPlans[matchedLv.id].bayPlans)) {
+                model.levelPlans[matchedLv.id].bayPlans.forEach(function (bp) {
+                    if (bp && bp.bay) trueBayCandidates.push(bp.bay);
+                });
+            }
+            var baySearchList = trueBayCandidates.concat(grid.bays || []);
+            for (var bi = 0; bi < baySearchList.length; bi++) {
+                var gb = baySearchList[bi];
                 if (beamDir === 'X') {
                     if (Math.abs(gb.z1 - initLoPos) < tol && Math.abs(gb.z2 - initHiPos) < tol && selSpanMid >= gb.x1 - tol && selSpanMid <= gb.x2 + tol) {
                         spanLoInit = gb.x1; spanHiInit = gb.x2; matchedGridBay = gb; break;
@@ -9138,6 +10031,34 @@
             var bz2 = (beamDir === 'X') ? initHiPos : spanHiInit;
             var bayKey = MemberGenerator.bayKey(elev, bx1, bz1, bx2, bz2, state.project.lengthUnit);
 
+            // Reference node & beam labels anchored to the ACTUAL selected Main Beam Start/End nodes (never first X/Z grid!)
+            var beamAStartNd = pair[0].startNode;
+            var beamAEndNd = pair[0].endNode;
+            var beamBStartNd = pair[1].startNode;
+            var beamAIdTxt = pair[0].beamIds.length > 0 ? ('Main Beam #' + pair[0].beamIds[0]) : 'Main Beam 1';
+            var beamBIdTxt = pair[1].beamIds.length > 0 ? ('Main Beam #' + pair[1].beamIds[0]) : 'Main Beam 2';
+            var selSpanLo = Geometry.round(Math.max(pair[0].spanMin, pair[1].spanMin), dec);
+            var selSpanHi = Geometry.round(Math.min(pair[0].spanMax, pair[1].spanMax), dec);
+            var hasOverlapSpan = (selSpanHi > selSpanLo + tol);
+            var refSpanLo = hasOverlapSpan ? selSpanLo : Geometry.round(pair[0].spanMin, dec);
+            var refSpanHi = hasOverlapSpan ? selSpanHi : Geometry.round(pair[0].spanMax, dec);
+            function findNodeIdAt(xCoord, zCoord) {
+                var hit = (model.nodes || []).find(function (nd) {
+                    return Math.abs(nd.y - elev) <= tol && Math.abs(nd.x - xCoord) <= tol && Math.abs(nd.z - zCoord) <= tol;
+                });
+                return hit ? hit.id : null;
+            }
+            var refSpanLoNdId = beamDir === 'X'
+                ? (findNodeIdAt(refSpanLo, initLoPos) || (beamAStartNd && beamAStartNd.id))
+                : (findNodeIdAt(initLoPos, refSpanLo) || (beamAStartNd && beamAStartNd.id));
+            var refSpanHiNdId = beamDir === 'X'
+                ? (findNodeIdAt(refSpanHi, initLoPos) || (beamAEndNd && beamAEndNd.id))
+                : (findNodeIdAt(initLoPos, refSpanHi) || (beamAEndNd && beamAEndNd.id));
+            var refSpanLoLbl = (refSpanLoNdId ? ('Start Node N' + refSpanLoNdId) : 'Start Node') + ' of ' + beamAIdTxt;
+            var refSpanHiLbl = (refSpanHiNdId ? ('End Node N' + refSpanHiNdId) : 'End Node') + ' of ' + beamAIdTxt;
+            var refParLoLbl = beamAIdTxt + (beamAStartNd ? (' (Start N' + beamAStartNd.id + ')') : '');
+            var refParHiLbl = beamBIdTxt + (beamBStartNd ? (' (Start N' + beamBStartNd.id + ')') : '');
+
             var gxLoLbl = findGridLabelAt(bx1, 'X') || ('X=' + bx1);
             var gxHiLbl = findGridLabelAt(bx2, 'X') || ('X=' + bx2);
             var gzLoLbl = findGridLabelAt(bz1, 'Z') || ('Z=' + bz1);
@@ -9146,24 +10067,58 @@
 
             function getDirGeom(dirChoice) {
                 if (dirChoice === 'X') {
+                    // If selected main beams run along X -> parallel (offset along Z between Beam 1 & Beam 2)
+                    // If selected main beams run along Z -> perpendicular (offset along Z from Start/End node of Main Beam 1!)
+                    if (beamDir === 'X') {
+                        return {
+                            beamDir: 'X', posAxis: 'Z', spanAxis: 'X',
+                            loPos: bz1, hiPos: bz2,
+                            loLbl: refParLoLbl, hiLbl: refParHiLbl,
+                            loShort: beamAStartNd ? ('N' + beamAStartNd.id) : beamAIdTxt,
+                            hiShort: beamBStartNd ? ('N' + beamBStartNd.id) : beamBIdTxt,
+                            spanLo: bx1, spanHi: bx2, spanLoLbl: gxLoLbl, spanHiLbl: gxHiLbl,
+                            clearSpan: Geometry.round(bz2 - bz1, dec),
+                            posHeader: 'Position Along Z Axis (Distance Between Selected Main Beams)'
+                        };
+                    }
                     return {
                         beamDir: 'X', posAxis: 'Z', spanAxis: 'X',
-                        loPos: bz1, hiPos: bz2, loLbl: gzLoLbl, hiLbl: gzHiLbl,
+                        loPos: refSpanLo, hiPos: refSpanHi,
+                        loLbl: refSpanLoLbl, hiLbl: refSpanHiLbl,
+                        loShort: refSpanLoNdId ? ('Start Node N' + refSpanLoNdId) : 'Start Node',
+                        hiShort: refSpanHiNdId ? ('End Node N' + refSpanHiNdId) : 'End Node',
                         spanLo: bx1, spanHi: bx2, spanLoLbl: gxLoLbl, spanHiLbl: gxHiLbl,
-                        clearSpan: Geometry.round(bz2 - bz1, dec)
+                        clearSpan: Geometry.round(refSpanHi - refSpanLo, dec),
+                        posHeader: 'Position Along Z Axis (Distance from Start Node of ' + beamAIdTxt + ')'
+                    };
+                }
+                // dirChoice === 'Z'
+                if (beamDir === 'Z') {
+                    return {
+                        beamDir: 'Z', posAxis: 'X', spanAxis: 'Z',
+                        loPos: bx1, hiPos: bx2,
+                        loLbl: refParLoLbl, hiLbl: refParHiLbl,
+                        loShort: beamAStartNd ? ('N' + beamAStartNd.id) : beamAIdTxt,
+                        hiShort: beamBStartNd ? ('N' + beamBStartNd.id) : beamBIdTxt,
+                        spanLo: bz1, spanHi: bz2, spanLoLbl: gzLoLbl, spanHiLbl: gzHiLbl,
+                        clearSpan: Geometry.round(bx2 - bx1, dec),
+                        posHeader: 'Position Along X Axis (Distance Between Selected Main Beams)'
                     };
                 }
                 return {
                     beamDir: 'Z', posAxis: 'X', spanAxis: 'Z',
-                    loPos: bx1, hiPos: bx2, loLbl: gxLoLbl, hiLbl: gxHiLbl,
+                    loPos: refSpanLo, hiPos: refSpanHi,
+                    loLbl: refSpanLoLbl, hiLbl: refSpanHiLbl,
+                    loShort: refSpanLoNdId ? ('Start Node N' + refSpanLoNdId) : 'Start Node',
+                    hiShort: refSpanHiNdId ? ('End Node N' + refSpanHiNdId) : 'End Node',
                     spanLo: bz1, spanHi: bz2, spanLoLbl: gzLoLbl, spanHiLbl: gzHiLbl,
-                    clearSpan: Geometry.round(bx2 - bx1, dec)
+                    clearSpan: Geometry.round(refSpanHi - refSpanLo, dec),
+                    posHeader: 'Position Along X Axis (Distance from Start Node of ' + beamAIdTxt + ')'
                 };
             }
             var initDG = getDirGeom(beamDir);
             var defDist = Geometry.round(initDG.clearSpan / 2, dec);
 
-            var matchedLv = (grid.activeLevels || []).find(function (l) { return Math.abs(l.elevation - elev) < tol; });
             var isTieLevel = Boolean(matchedLv && (matchedLv.category === 'tie_below' || matchedLv.category === 'tie_above'));
             var isPlinthBlocked = Boolean(matchedLv && matchedLv.category === 'plinth' && !state.project.options.includePlinthSecondaryBeams);
             var useDirectCustomSec = !matchedGridBay;
@@ -9193,10 +10148,10 @@
                     '</div>' +
                 '</div>' +
                 '<div class="rz-group-box mb-2">' +
-                    '<div class="rz-group-header"><span id="mb-pos-header">Position Along ' + initDG.posAxis + ' Axis (Distance from Main Grid)</span></div>' +
+                    '<div class="rz-group-header"><span id="mb-pos-header">' + escHtml(initDG.posHeader) + '</span></div>' +
                     '<div class="rz-fields-row">' +
                         '<div class="field"><label>How Many Beams</label><input type="number" id="mb-sec-count" min="1" max="10" value="1"></div>' +
-                        '<div class="field" style="flex:1.4;"><label>Measure Distance From</label>' +
+                        '<div class="field" style="flex:1.6;"><label>Measure Distance From</label>' +
                             '<select id="mb-ref-mode">' +
                                 '<option value="from_lo">From ' + escHtml(initDG.loLbl) + ' (' + initDG.posAxis + ' = ' + initDG.loPos + ' ' + u + ')</option>' +
                                 '<option value="from_hi">From ' + escHtml(initDG.hiLbl) + ' (' + initDG.posAxis + ' = ' + initDG.hiPos + ' ' + u + ')</option>' +
@@ -9206,6 +10161,7 @@
                         '<div class="field" style="flex:1;"><label id="mb-dist-label">' + initDG.posAxis + ' Distance (' + u + ')</label><input type="number" step="0.01" id="mb-dist-val" value="' + defDist + '"></div>' +
                     '</div>' +
                     '<div id="mb-pos-preview" style="font-size:11.5px;color:#0f766e;font-weight:600;margin-top:6px;"></div>' +
+                    '<label class="checkbox-row" style="font-size:11.5px;margin-top:6px;"><input type="checkbox" id="mb-respace-equal"><span>Re-space all parallel secondary beams equally (leave unchecked to keep existing secondary beams fixed)</span></label>' +
                 '</div>' +
                 '<div class="rz-group-box">' +
                     '<div class="rz-group-header"><span>Optional Custom Section (for cross beams; parallel uses level default)</span></div>' +
@@ -9265,7 +10221,37 @@
                                 var secDefW = (isFinite(wVal) && wVal > 0) ? wVal : (Number(state.project.beams && state.project.beams.secWidth) || 230);
                                 var secDefD = (isFinite(dVal) && dVal > 0) ? dVal : (Number(state.project.beams && state.project.beams.secDepth) || 400);
                                 var elevM = Geometry.round(elev * toM, 4);
-                                newCoordsU.forEach(function (cu, ci2) {
+                                var doCustomRespace = Boolean($('mb-respace-equal') && $('mb-respace-equal').checked);
+                                var customCoordsU = newCoordsU.slice();
+                                if (doCustomRespace) {
+                                    // Collect & replace existing parallel custom secondary beams in this exact span for true equal spacing
+                                    var cEpsM = 0.01;
+                                    var keptCB = [];
+                                    var prevParCnt = 0;
+                                    state.project.options.customNodeBeams.forEach(function (cb) {
+                                        if (!cb || cb.kind !== 'secondary_beam' || !cb.n1M || !cb.n2M) { keptCB.push(cb); return; }
+                                        if (Math.abs(cb.n1M.y - elevM) > cEpsM || Math.abs(cb.n2M.y - elevM) > cEpsM) { keptCB.push(cb); return; }
+                                        var cIsX = Math.abs(cb.n1M.z - cb.n2M.z) <= cEpsM && Math.abs(cb.n1M.x - cb.n2M.x) > cEpsM;
+                                        var cIsZ = Math.abs(cb.n1M.x - cb.n2M.x) <= cEpsM && Math.abs(cb.n1M.z - cb.n2M.z) > cEpsM;
+                                        if ((dg.beamDir === 'X' && cIsX) || (dg.beamDir === 'Z' && cIsZ)) {
+                                            var cPosU = ((dg.beamDir === 'X' ? cb.n1M.z : cb.n1M.x) / toM);
+                                            var cS1U = Math.min(dg.beamDir === 'X' ? cb.n1M.x : cb.n1M.z, dg.beamDir === 'X' ? cb.n2M.x : cb.n2M.z) / toM;
+                                            var cS2U = Math.max(dg.beamDir === 'X' ? cb.n1M.x : cb.n1M.z, dg.beamDir === 'X' ? cb.n2M.x : cb.n2M.z) / toM;
+                                            if (cPosU > dg.loPos + minGapU && cPosU < dg.hiPos - minGapU && cS2U > dg.spanLo + minGapU && cS1U < dg.spanHi - minGapU) {
+                                                prevParCnt++;
+                                                return;
+                                            }
+                                        }
+                                        keptCB.push(cb);
+                                    });
+                                    state.project.options.customNodeBeams = keptCB;
+                                    var totC = Math.min(12, prevParCnt + newCoordsU.length);
+                                    customCoordsU = [];
+                                    for (var ceq = 1; ceq <= totC; ceq++) {
+                                        customCoordsU.push(Geometry.round(dg.loPos + (dg.clearSpan * ceq) / (totC + 1), dec));
+                                    }
+                                }
+                                customCoordsU.forEach(function (cu) {
                                     var posM = Geometry.round(cu * toM, 4);
                                     var s1M = Geometry.round(dg.spanLo * toM, 4);
                                     var s2M = Geometry.round(dg.spanHi * toM, 4);
@@ -9287,7 +10273,7 @@
                                 renderCustomBeamsList();
                                 renderEntityInspector(null);
                                 if (ThreePreview.initialized) { ThreePreview.clearSelection(); ThreePreview.updateModel(state.project, state.lastResult, true); }
-                                showToast('Added ' + newCoordsU.length + ' secondary beam(s) along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + newCoordsU.join(', ') + ' ' + u + '. (Ctrl+Z to undo)', 'success');
+                                showToast((doCustomRespace ? 'Re-spaced ' : 'Added ') + customCoordsU.length + ' secondary beam(s) along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + customCoordsU.join(', ') + ' ' + u + '. (Ctrl+Z to undo)', 'success');
                                 return;
                             }
 
@@ -9309,33 +10295,100 @@
                                     stationsM: st.stationsM.slice(),
                                     crossBeams: nextCross
                                 };
-                            } else if (cnt >= 2) {
-                                // When placing 2+ beams, lay them out equally spaced from the main grids (replacing stale uneven stations)
-                                var eqStationsM = newCoordsU.map(function (cu) { return Geometry.round(cu * toM, 4); }).sort(function (a, b) { return a - b; });
-                                state.project.options.baySecOverrides[bayKey] = {
-                                    dir: dg.beamDir,
-                                    stationsM: eqStationsM,
-                                    crossBeams: (st && st.dir === dg.beamDir) ? st.crossBeamsM.slice() : []
-                                };
                             } else {
-                                var baseStationsM = (st && st.dir === dg.beamDir) ? st.stationsM.slice() : [];
-                                var dup = newCoordsU.some(function (cu) {
-                                    var cm = cu * toM;
-                                    return baseStationsM.some(function (em) { return Math.abs(em - cm) < 0.05; });
+                                // Strictly use ONLY live (currently visible, non-custom) parallel secondary beams inside this bay
+                                // so deleted auto-generated beams are NEVER resurrected and existing beams stay fixed!
+                                var liveParCoordsM = [];
+                                var parEps = isMM ? 10 : 0.01;
+                                (model.members || []).forEach(function (lm) {
+                                    if (!lm || lm.kind !== 'secondary_beam' || lm.cbId || lm.secRole === 'cross') return;
+                                    var la = model.nodeById[lm.n1], lb = model.nodeById[lm.n2];
+                                    if (!la || !lb) return;
+                                    if (Math.abs(la.y - elev) > parEps || Math.abs(lb.y - elev) > parEps) return;
+                                    var isLX = (Math.abs(la.z - lb.z) <= parEps && Math.abs(la.x - lb.x) > parEps);
+                                    var isLZ = (Math.abs(la.x - lb.x) <= parEps && Math.abs(la.z - lb.z) > parEps);
+                                    if ((dg.beamDir === 'X' && !isLX) || (dg.beamDir === 'Z' && !isLZ)) return;
+                                    if (dg.beamDir === 'X') {
+                                        var lzPos = (la.z + lb.z) * 0.5;
+                                        var lmx1 = Math.min(la.x, lb.x), lmx2 = Math.max(la.x, lb.x);
+                                        if (lzPos > bz1 + parEps && lzPos < bz2 - parEps && lmx2 > bx1 + parEps && lmx1 < bx2 - parEps) {
+                                            var zm = Geometry.round(lzPos * toM, 4);
+                                            if (!liveParCoordsM.some(function (v) { return Math.abs(v - zm) < 0.05; })) liveParCoordsM.push(zm);
+                                        }
+                                    } else {
+                                        var lxPos = (la.x + lb.x) * 0.5;
+                                        var lmz1 = Math.min(la.z, lb.z), lmz2 = Math.max(la.z, lb.z);
+                                        if (lxPos > bx1 + parEps && lxPos < bx2 - parEps && lmz2 > bz1 + parEps && lmz1 < bz2 - parEps) {
+                                            var xm = Geometry.round(lxPos * toM, 4);
+                                            if (!liveParCoordsM.some(function (v) { return Math.abs(v - xm) < 0.05; })) liveParCoordsM.push(xm);
+                                        }
+                                    }
                                 });
-                                if (dup) {
-                                    state.undoStack3D.pop();
-                                    update3DUndoButton();
-                                    showToast('A secondary beam already exists at that location (min spacing ' + minGapU + ' ' + u + ').', 'warning');
-                                    return;
+                                var baseStationsM = liveParCoordsM.slice();
+                                var doRespace = Boolean($('mb-respace-equal') && $('mb-respace-equal').checked);
+                                // Always compute equal spacing strictly within the MATCHED bay bounds (never clipped!)
+                                var bayLoPos = (dg.beamDir === 'X') ? bz1 : bx1;
+                                var bayHiPos = (dg.beamDir === 'X') ? bz2 : bx2;
+                                var baySpan = Geometry.round(bayHiPos - bayLoPos, dec);
+                                if (doRespace) {
+                                    // Clear any stray customNodeBeams parallel secondary beams inside this same bay so they don't break equal spacing
+                                    var prevCustomCnt = 0;
+                                    if (Array.isArray(state.project.options.customNodeBeams)) {
+                                        var elevMM = Geometry.round(elev * toM, 4);
+                                        var cEps2 = 0.01;
+                                        state.project.options.customNodeBeams = state.project.options.customNodeBeams.filter(function (cb) {
+                                            if (!cb || cb.kind !== 'secondary_beam' || !cb.n1M || !cb.n2M) return true;
+                                            if (Math.abs(cb.n1M.y - elevMM) > cEps2 || Math.abs(cb.n2M.y - elevMM) > cEps2) return true;
+                                            var cIsX = Math.abs(cb.n1M.z - cb.n2M.z) <= cEps2 && Math.abs(cb.n1M.x - cb.n2M.x) > cEps2;
+                                            var cIsZ = Math.abs(cb.n1M.x - cb.n2M.x) <= cEps2 && Math.abs(cb.n1M.z - cb.n2M.z) > cEps2;
+                                            if ((dg.beamDir === 'X' && cIsX) || (dg.beamDir === 'Z' && cIsZ)) {
+                                                var cPosU = (dg.beamDir === 'X' ? cb.n1M.z : cb.n1M.x) / toM;
+                                                var cS1U = Math.min(dg.beamDir === 'X' ? cb.n1M.x : cb.n1M.z, dg.beamDir === 'X' ? cb.n2M.x : cb.n2M.z) / toM;
+                                                var cS2U = Math.max(dg.beamDir === 'X' ? cb.n1M.x : cb.n1M.z, dg.beamDir === 'X' ? cb.n2M.x : cb.n2M.z) / toM;
+                                                var sLoB = (dg.beamDir === 'X') ? bx1 : bz1;
+                                                var sHiB = (dg.beamDir === 'X') ? bx2 : bz2;
+                                                if (cPosU > bayLoPos + minGapU && cPosU < bayHiPos - minGapU && cS2U > sLoB + minGapU && cS1U < sHiB - minGapU) {
+                                                    prevCustomCnt++;
+                                                    return false;
+                                                }
+                                            }
+                                            return true;
+                                        });
+                                    }
+                                    var totalCnt = Math.min(12, baseStationsM.length + prevCustomCnt + newCoordsU.length);
+                                    var eqStationsM = [];
+                                    for (var eqi = 1; eqi <= totalCnt; eqi++) {
+                                        eqStationsM.push(Geometry.round((bayLoPos + (baySpan * eqi) / (totalCnt + 1)) * toM, 4));
+                                    }
+                                    state.project.options.baySecOverrides[bayKey] = {
+                                        dir: dg.beamDir,
+                                        stationsM: eqStationsM,
+                                        crossBeams: (st && st.dir === dg.beamDir) ? st.crossBeamsM.slice() : []
+                                    };
+                                } else {
+                                    var dup = (cnt === 1) && newCoordsU.some(function (cu) {
+                                        var cm = cu * toM;
+                                        return baseStationsM.some(function (em) { return Math.abs(em - cm) < 0.05; });
+                                    });
+                                    if (dup) {
+                                        state.undoStack3D.pop();
+                                        update3DUndoButton();
+                                        showToast('A secondary beam already exists at that location (min spacing ' + minGapU + ' ' + u + ').', 'warning');
+                                        return;
+                                    }
+                                    newCoordsU.forEach(function (cu) {
+                                        var cm = Geometry.round(cu * toM, 4);
+                                        if (!baseStationsM.some(function (em) { return Math.abs(em - cm) < 0.05; })) {
+                                            baseStationsM.push(cm);
+                                        }
+                                    });
+                                    baseStationsM.sort(function (a, b) { return a - b; });
+                                    state.project.options.baySecOverrides[bayKey] = {
+                                        dir: dg.beamDir,
+                                        stationsM: baseStationsM,
+                                        crossBeams: (st && st.dir === dg.beamDir) ? st.crossBeamsM.slice() : []
+                                    };
                                 }
-                                newCoordsU.forEach(function (cu) { baseStationsM.push(Geometry.round(cu * toM, 4)); });
-                                baseStationsM.sort(function (a, b) { return a - b; });
-                                state.project.options.baySecOverrides[bayKey] = {
-                                    dir: dg.beamDir,
-                                    stationsM: baseStationsM,
-                                    crossBeams: (st && st.dir === dg.beamDir) ? st.crossBeamsM.slice() : []
-                                };
                             }
 
                             ensureModelGenerated();
@@ -9352,7 +10405,7 @@
             function syncDirControls() {
                 var dg = getDirGeom($('mb-sec-dir').value === 'Z' ? 'Z' : 'X');
                 var curRef = $('mb-ref-mode').value || 'from_lo';
-                if ($('mb-pos-header')) $('mb-pos-header').textContent = 'Position Along ' + dg.posAxis + ' Axis (Distance from Main Grid)';
+                if ($('mb-pos-header')) $('mb-pos-header').textContent = dg.posHeader;
                 $('mb-ref-mode').innerHTML =
                     '<option value="from_lo">From ' + escHtml(dg.loLbl) + ' (' + dg.posAxis + ' = ' + dg.loPos + ' ' + u + ')</option>' +
                     '<option value="from_hi">From ' + escHtml(dg.hiLbl) + ' (' + dg.posAxis + ' = ' + dg.hiPos + ' ' + u + ')</option>' +
@@ -9375,10 +10428,13 @@
                 $('mb-dist-val').disabled = (cnt > 1);
                 if (lbl) lbl.textContent = (rm === 'exact') ? ('Exact ' + dg.posAxis + ' (' + u + ')') : (dg.posAxis + ' Distance (' + u + ')');
                 if (cnt > 1) {
+                    var doResp = Boolean($('mb-respace-equal') && $('mb-respace-equal').checked);
                     var list = [];
                     for (var k = 1; k <= cnt; k++) list.push(Geometry.round(dg.loPos + (dg.clearSpan * k) / (cnt + 1), dec));
                     prev.style.color = '#0f766e';
-                    prev.textContent = '→ Evenly spaced along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + list.join(', ') + ' ' + u;
+                    prev.textContent = doResp
+                        ? ('→ Re-spaces ALL parallel secondary beams equally along ' + dg.beamDir)
+                        : ('→ Adds ' + cnt + ' beam(s) along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + list.join(', ') + ' ' + u + ' (existing beams stay fixed)');
                     return;
                 }
                 if (!isFinite(val)) { prev.style.color = '#b91c1c'; prev.textContent = 'Enter a valid number.'; return; }
@@ -9388,7 +10444,7 @@
                     prev.textContent = '⚠ ' + dg.posAxis + ' = ' + p + ' ' + u + ' is outside the bay (' + dg.loPos + ' to ' + dg.hiPos + ' ' + u + ').';
                 } else {
                     prev.style.color = '#0f766e';
-                    prev.textContent = '→ Places secondary beam along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + p + ' ' + u + ' (' + Geometry.round(p - dg.loPos, dec) + ' from ' + dg.loLbl + ', ' + Geometry.round(dg.hiPos - p, dec) + ' from ' + dg.hiLbl + ')';
+                    prev.textContent = '→ Places secondary beam along ' + dg.beamDir + ' at ' + dg.posAxis + ' = ' + p + ' ' + u + ' (' + Geometry.round(p - dg.loPos, dec) + ' from ' + dg.loShort + ', ' + Geometry.round(dg.hiPos - p, dec) + ' from ' + dg.hiShort + ')';
                 }
             }
             function countLivePerpSecBeams(targetDir) {
@@ -9445,6 +10501,7 @@
                 updatePosPreview();
             };
             $('mb-dist-val').oninput = updatePosPreview;
+            if ($('mb-respace-equal')) $('mb-respace-equal').onchange = updatePosPreview;
             var origSyncDirControls = syncDirControls;
             syncDirControls = function () { origSyncDirControls(); syncCrossOpt(); };
             $('mb-sec-dir').onchange = syncDirControls;
@@ -12890,6 +13947,10 @@
             if (sr && sr.enabled && Array.isArray(sr.cases) && sr.cases.length > 0) {
                 avail.push(sr.cases.map(function (c) { return '<code>' + c.num + '</code> ' + escHtml(c.title); }).join(', '));
             }
+            var trAvail = model && model.temperatureSummary;
+            if (trAvail && trAvail.enabled && Array.isArray(trAvail.cases) && trAvail.cases.length > 0) {
+                avail.push(trAvail.cases.map(function (c) { return '<code>' + c.num + '</code> ' + escHtml(c.title); }).join(', '));
+            }
             if ($('lc-avail-cases')) {
                 $('lc-avail-cases').innerHTML = '<strong>Available Load Cases:</strong> ' + (avail.length ? avail.join(' · ') : '<em>Enable Dead / Live / Wind / Seismic loads first, or enter case numbers directly.</em>');
             }
@@ -13233,6 +14294,105 @@
             };
         }
 
+        // ---- TEMPERATURE LOAD (OPTIONAL) ----
+        function getTempCfg() {
+            if (!state.project.loadings) state.project.loadings = {};
+            if (!state.project.loadings.temperature) state.project.loadings.temperature = { calc: null };
+            if (!state.project.loadings.temperature.calc && typeof TemperatureLoadGenerator !== 'undefined') {
+                state.project.loadings.temperature.calc = TemperatureLoadGenerator.createBlankConfig();
+            }
+            return state.project.loadings.temperature.calc || {};
+        }
+
+        function renderTemperatureLoadCalc() {
+            if (typeof TemperatureLoadGenerator === 'undefined' || !$('temp-enabled')) return;
+            var tc = getTempCfg();
+            $('temp-enabled').checked = Boolean(tc.enabled);
+            setNullableNum($('temp-tmax'), tc.tMax);
+            setNullableNum($('temp-tmin'), tc.tMin);
+            setNullableNum($('temp-start-case'), tc.startLoadCase);
+            setNullableNum($('temp-total-fac'), tc.totalVarFactor !== undefined ? Number(Number(tc.totalVarFactor).toFixed(4)) : 0.6667);
+            setNullableNum($('temp-design-fac'), tc.designVarFactor);
+            if ($('temp-scope')) $('temp-scope').value = tc.memberScope || 'all_beams';
+            if ($('temp-include-slabs')) $('temp-include-slabs').checked = Boolean(tc.includeSlabs);
+
+            var vals = TemperatureLoadGenerator.computeValues(tc);
+            if ($('temp-out-annual')) $('temp-out-annual').textContent = vals.annualVar + ' Deg C';
+            if ($('temp-fml-total')) {
+                var fLbl = Math.abs(vals.totalVarFactor - (2 / 3)) < 0.002 ? '2/3' : String(Number(vals.totalVarFactor.toFixed(4)));
+                $('temp-fml-total').innerHTML = '<code>' + fLbl + ' × ' + vals.annualVar + '</code>';
+            }
+            if ($('temp-out-total')) $('temp-out-total').textContent = vals.totalVar + ' Deg C';
+            if ($('temp-fml-design')) $('temp-fml-design').innerHTML = '<code>' + Math.round(vals.designVarFactor * 100) + '% of ' + vals.totalVar + '</code>';
+            if ($('temp-out-design')) $('temp-out-design').textContent = vals.designVar + ' Deg C';
+
+            ensureModelGenerated();
+            var tr = state.lastResult && state.lastResult.model && state.lastResult.model.temperatureSummary;
+            var sr = state.lastResult && state.lastResult.model && state.lastResult.model.seismicSummary;
+            var sumEl = $('temp-live-summary');
+            if (!sumEl) return;
+            if (tr && tr.enabled) {
+                var slabNote = tr.plateCount > 0 ? (' + ' + tr.plateCount + ' plate(s)') : '';
+                sumEl.innerHTML = '<div class="alert alert-success" style="margin:0;"><div>✓</div><div><strong>Active in .STD:</strong> Single primary case <code>LOAD ' + tr.tempCase + '</code> (<code>TEMP +' + vals.designVar + ' °C</code>) applied to <strong>' + tr.memberCount + '</strong> member(s)' + slabNote + ' — used as <code>+TL</code> (TEMP+) and <code>−TL</code> (TEMP−) in Load Combinations (' + (sr ? sr.combCount : 0) + ' total).</div></div>';
+            } else {
+                sumEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div><strong>Optional (OFF):</strong> Check <em>Include Temperature Load in STAAD.Pro &amp; Load Combinations</em> above to emit a single <code>TEMP +' + vals.designVar + ' °C</code> primary case (<code>TL</code>) and use <code>+TL</code> / <code>−TL</code> in Load Combinations.</div></div>';
+            }
+        }
+        _renderTemperatureLoadCalc = renderTemperatureLoadCalc;
+
+        function bindTempChange(id, key, type) {
+            var el = $(id);
+            if (!el) return;
+            var handler = function (ev) {
+                if (ev && ev.type === 'input' && type === 'num' && el.validity && el.validity.badInput) return;
+                var tc = getTempCfg();
+                if (type === 'bool') tc[key] = el.checked;
+                else if (type === 'int') {
+                    if (ev && ev.type === 'input' && el.value === '') return;
+                    tc[key] = el.value === '' ? null : parseInt(el.value, 10);
+                } else if (type === 'num') {
+                    if (el.value === '') {
+                        if (ev && ev.type === 'input') return;
+                        tc[key] = null;
+                    } else {
+                        var n = Number(el.value);
+                        if (!isFinite(n)) return;
+                        tc[key] = n;
+                    }
+                } else tc[key] = el.value;
+                state.manualStdText = null;
+                state.staadEditMode = false;
+                scheduleAutosave();
+                renderTemperatureLoadCalc();
+                if (typeof _renderLoadCombs === 'function') _renderLoadCombs();
+                if (typeof _renderConcreteDesign === 'function') _renderConcreteDesign();
+                if (state.currentTab === 'staad-preview') renderStaadPreview();
+            };
+            el.addEventListener('change', handler);
+            if (el.tagName === 'INPUT' && el.type === 'number') el.addEventListener('input', handler);
+        }
+        bindTempChange('temp-enabled', 'enabled', 'bool');
+        bindTempChange('temp-tmax', 'tMax', 'num');
+        bindTempChange('temp-tmin', 'tMin', 'num');
+        bindTempChange('temp-start-case', 'startLoadCase', 'int');
+        bindTempChange('temp-total-fac', 'totalVarFactor', 'num');
+        bindTempChange('temp-design-fac', 'designVarFactor', 'num');
+        bindTempChange('temp-scope', 'memberScope', 'str');
+        bindTempChange('temp-include-slabs', 'includeSlabs', 'bool');
+        if ($('btn-temp-load-ref')) {
+            $('btn-temp-load-ref').onclick = function () {
+                if (!state.project.loadings) state.project.loadings = {};
+                state.project.loadings.temperature = { calc: TemperatureLoadGenerator.createReferenceConfig() };
+                state.manualStdText = null;
+                state.staadEditMode = false;
+                scheduleAutosave();
+                renderTemperatureLoadCalc();
+                if (typeof _renderLoadCombs === 'function') _renderLoadCombs();
+                if (typeof _renderConcreteDesign === 'function') _renderConcreteDesign();
+                showToast('Loaded sheet reference Temperature Load (40.8 / 8.2 °C → ±10.87 °C).', 'success');
+            };
+        }
+
         // ---- IS 456:2000 RCC CONCRETE DESIGN PARAMETERS ----
         function getConcreteDesign() {
             if (!state.project.concreteDesign && typeof ConcreteDesignGenerator !== 'undefined') {
@@ -13261,7 +14421,9 @@
             setNullableNum($('cd-col-maxmain'), cd.colMaxMainMm);
             setNullableNum($('cd-col-minsec'), cd.colMinSecMm);
             $('cd-design-beams').checked = cd.designBeams !== false;
-            setNullableNum($('cd-beam-clear'), cd.beamClearMm);
+            var legBC = (cd.beamClearMm !== undefined && cd.beamClearMm !== null) ? cd.beamClearMm : 30;
+            setNullableNum($('cd-beam-clear-below'), (cd.beamClearBelowMm !== undefined && cd.beamClearBelowMm !== null) ? cd.beamClearBelowMm : legBC);
+            setNullableNum($('cd-beam-clear-above'), (cd.beamClearAboveMm !== undefined && cd.beamClearAboveMm !== null) ? cd.beamClearAboveMm : legBC);
             setNullableNum($('cd-beam-ratio'), cd.beamRatioPct);
             setNullableNum($('cd-beam-minmain'), cd.beamMinMainMm);
             setNullableNum($('cd-beam-maxmain'), cd.beamMaxMainMm);
@@ -13279,9 +14441,9 @@
                 var elNote = (dr.elStats && dr.elStats.scaledCount > 0)
                     ? (' · <code>ELY/ELZ</code> auto-scaled on <strong>' + dr.elStats.scaledCount + '</strong> col(s) (max ELY=' + dr.elStats.maxEly + ', ELZ=' + dr.elStats.maxElz + ')')
                     : '';
-                sumEl.innerHTML = '<div class="alert alert-success" style="margin:0;"><div>✓</div><div><strong>Active in .STD (<code>CODE INDIAN</code>):</strong> <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>FYSEC ' + dr.converted.fySec + '</code> (' + escHtml(uF) + '/' + escHtml(uL) + '²) · Column cover <code>' + dr.converted.colClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.columns + ' cols) · Beam cover <code>' + dr.converted.beamClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.beams + ' beams)' + elNote + (dr.converted.loadList ? (' · <code>LOAD LIST ' + escHtml(dr.converted.loadList) + '</code>') : '') + ' · <em>Auto-applies <code>PERFORM ANALYSIS PRINT STATICS CHECK</code> before design.</em></div></div>';
+                sumEl.innerHTML = '<div class="alert alert-success" style="margin:0;"><div>✓</div><div><strong>Active in .STD (<code>CODE INDIAN</code>):</strong> <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>FYSEC ' + dr.converted.fySec + '</code> (' + escHtml(uF) + '/' + escHtml(uL) + '²) · Column cover <code>' + dr.converted.colClear + ' ' + escHtml(uL) + '</code> (' + dr.counts.columns + ' cols) · Beam cover <code>' + dr.converted.beamClearBelow + '</code> below / <code>' + dr.converted.beamClearAbove + '</code> above ' + escHtml(uL) + ' (' + dr.counts.beams + ' beams in <strong>' + (dr.counts.beamGroups || 0) + '</strong> separate <code>DESIGN BEAM</code> groups)' + elNote + (dr.converted.loadList ? (' · <code>LOAD LIST ' + escHtml(dr.converted.loadList) + '</code>') : '') + ' · <em>Auto-applies <code>PERFORM ANALYSIS PRINT STATICS CHECK</code> before design.</em></div></div>';
             } else {
-                sumEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Preview values in active STAAD units: <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>CLEAR ' + dr.converted.colClear + '</code> (col) / <code>' + dr.converted.beamClear + '</code> (beam) ' + escHtml(uL) + '. Check <strong>Apply Concrete Design Block</strong> above to include IS 456 design commands in the <code>.STD</code> file.</div></div>';
+                sumEl.innerHTML = '<div class="alert alert-info" style="margin:0;"><div>ℹ️</div><div>Preview values in active STAAD units: <code>FC ' + dr.converted.fck + '</code>, <code>FYMAIN ' + dr.converted.fyMain + '</code>, <code>CLEAR ' + dr.converted.colClear + '</code> (col) / <code>' + dr.converted.beamClearBelow + '</code> (beams below gnd) / <code>' + dr.converted.beamClearAbove + '</code> (beams above gnd) ' + escHtml(uL) + ' · ' + (dr.counts.beamGroups || 0) + ' level-wise <code>DESIGN BEAM</code> groups. Check <strong>Apply Concrete Design Block</strong> above to include IS 456 design commands in the <code>.STD</code> file.</div></div>';
             }
             var elRows = Array.isArray(dr.elRows) ? dr.elRows : [];
             if ($('cd-el-count')) $('cd-el-count').textContent = String(elRows.length);
@@ -13345,7 +14507,8 @@
         bindCdChange('cd-col-maxmain', 'colMaxMainMm', 'num');
         bindCdChange('cd-col-minsec', 'colMinSecMm', 'num');
         bindCdChange('cd-design-beams', 'designBeams', 'bool');
-        bindCdChange('cd-beam-clear', 'beamClearMm', 'num');
+        bindCdChange('cd-beam-clear-below', 'beamClearBelowMm', 'num');
+        bindCdChange('cd-beam-clear-above', 'beamClearAboveMm', 'num');
         bindCdChange('cd-beam-ratio', 'beamRatioPct', 'num');
         bindCdChange('cd-beam-minmain', 'beamMinMainMm', 'num');
         bindCdChange('cd-beam-maxmain', 'beamMaxMainMm', 'num');
@@ -13394,24 +14557,134 @@
         renderDrawingPlanPreview();
     }
 
+    var _DXF_TPL_STORE_KEY = 'rcc2std_custom_dxf_template_v1';
+    var _customDxfTemplate = (function () {
+        try {
+            var s = localStorage.getItem(_DXF_TPL_STORE_KEY);
+            if (!s) return null;
+            var obj = JSON.parse(s);
+            return (obj && typeof obj.raw === 'string' && obj.raw.length > 0) ? obj : null;
+        } catch (e) { return null; }
+    })();
+    var _defaultDxfTplInfoCache = null;
+
+    function getActiveDxfTemplate() {
+        if (_customDxfTemplate && _customDxfTemplate.raw) {
+            return { name: _customDxfTemplate.name || 'Custom.dxf', source: 'custom', raw: _customDxfTemplate.raw };
+        }
+        if (typeof DxfGenerator !== 'undefined' && DxfGenerator.getDefaultTemplate) {
+            var def = DxfGenerator.getDefaultTemplate();
+            if (def && def.raw) return { name: def.name || 'TEMPLATE.dxf', source: 'built-in', raw: def.raw };
+        }
+        return null;
+    }
+
+    function getActiveDxfTemplateInfo() {
+        if (typeof DxfGenerator === 'undefined' || !DxfGenerator.inspectTemplate) return null;
+        var tpl = getActiveDxfTemplate();
+        if (!tpl) return null;
+        if (tpl.source === 'built-in') {
+            if (!_defaultDxfTplInfoCache) _defaultDxfTplInfoCache = DxfGenerator.inspectTemplate(tpl.raw, tpl.name);
+            return _defaultDxfTplInfoCache;
+        }
+        return DxfGenerator.inspectTemplate(tpl.raw, tpl.name);
+    }
+
+    function updateDwgTemplateBanner() {
+        var st = $('dwg-template-status');
+        var btnRst = $('btn-dwg-template-reset');
+        var cb = $('dwg-opt-use-template');
+        var tpl = getActiveDxfTemplate();
+        var info = getActiveDxfTemplateInfo();
+        if (btnRst) btnRst.style.display = (_customDxfTemplate ? '' : 'none');
+        if (!st) return;
+        if (!tpl || !info) {
+            st.innerHTML = '<span style="color:#64748b;">No DXF template loaded — using procedural R12 defaults.</span>';
+            if (cb) { cb.checked = false; cb.disabled = true; }
+            return;
+        }
+        if (cb) cb.disabled = false;
+        var kb = Math.max(1, Math.round(info.sizeBytes / 1024));
+        var warn = !info.isR12 ? ' <span style="color:#b45309;font-weight:600;">(⚠ Newer than R12 — save as AutoCAD R12 DXF for best results)</span>' : '';
+        var detailTag = info.hasTypBeamDetails ? ' · 3 typ. beam details' : (info.entityCount > 0 ? (' · ' + info.entityCount + ' ents') : '');
+        st.innerHTML = (tpl.source === 'custom' ? '<span style="color:#0369a1;font-weight:600;">Custom:</span> ' : '<span style="color:#059669;font-weight:600;">Built-in:</span> ') +
+            '<code>' + escHtml(tpl.name) + '</code> <span class="text-muted">(' + escHtml(info.acadVer) + ' · ' + info.layerCount + ' layers' + detailTag + ' · ' + kb + ' KB)</span>' + warn;
+    }
+
+    function handleCustomDxfTemplateUpload(file) {
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function (ev) {
+            var txt = String((ev && ev.target && ev.target.result) || '');
+            var info = (typeof DxfGenerator !== 'undefined' && DxfGenerator.inspectTemplate) ? DxfGenerator.inspectTemplate(txt, file.name) : null;
+            if (!info) {
+                showToast('Could not parse "' + file.name + '" as an ASCII .DXF template. Save it as ASCII AutoCAD R12 .DXF.', 'error');
+                return;
+            }
+            _customDxfTemplate = { name: file.name, raw: txt };
+            try {
+                if (txt.length <= 2 * 1024 * 1024) localStorage.setItem(_DXF_TPL_STORE_KEY, JSON.stringify(_customDxfTemplate));
+            } catch (e) { /* ignore quota error; stays active for this session */ }
+            if ($('dwg-opt-use-template')) $('dwg-opt-use-template').checked = true;
+            updateDwgTemplateBanner();
+            renderDrawingPlanPreview();
+            showToast('Loaded custom DXF template: ' + file.name + ' (' + info.acadVer + ', ' + info.layerCount + ' layers).' + (!info.isR12 ? ' Note: R12 ASCII DXF recommended.' : ''), info.isR12 ? 'success' : 'warning');
+        };
+        reader.readAsText(file);
+    }
+
     function getDwgExportOpts() {
         var dMap = (window.DesignSummaryUI && window.DesignSummaryUI.getDesignMap) ? window.DesignSummaryUI.getDesignMap() : null;
-        var columnsOnly = Boolean($('dwg-plan-type') && $('dwg-plan-type').value === 'columns');
+        var planTypeVal = $('dwg-plan-type') ? $('dwg-plan-type').value : 'framing';
+        var columnsOnly = (planTypeVal === 'columns');
+        var beamSummaryOnly = (planTypeVal === 'beam_summary');
+        var colScheduleOnly = (planTypeVal === 'column_schedule');
+        var foundationPlanOnly = (planTypeVal === 'foundation_plan');
+        var footingScheduleOnly = (planTypeVal === 'footing_schedule');
+        var notesTitleOnly = (planTypeVal === 'notes_titleblock');
         var useDesign = Boolean($('dwg-opt-use-design') && $('dwg-opt-use-design').checked && dMap);
-        var showBeamSec = !columnsOnly && Boolean($('dwg-opt-beam-sections') && $('dwg-opt-beam-sections').checked && dMap);
-        var showColSec = Boolean($('dwg-opt-col-sections') && $('dwg-opt-col-sections').checked && dMap);
+        var showBeamSec = !columnsOnly && !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-beam-sections') && $('dwg-opt-beam-sections').checked && dMap);
+        var showBeamSummary = !columnsOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean(beamSummaryOnly || ($('dwg-opt-beam-summary') && $('dwg-opt-beam-summary').checked));
+        var showColSec = !beamSummaryOnly && !colScheduleOnly && !foundationPlanOnly && !footingScheduleOnly && !notesTitleOnly && Boolean($('dwg-opt-col-sections') && $('dwg-opt-col-sections').checked && dMap);
+        var activeTpl = getActiveDxfTemplate();
+        var useTpl = Boolean(activeTpl && (!$('dwg-opt-use-template') || $('dwg-opt-use-template').checked));
+        var fRes = (window.DesignSummaryUI && window.DesignSummaryUI.getFootingResult) ? window.DesignSummaryUI.getFootingResult() : null;
+        var pMat = (state.project && state.project.materials) || {};
+        var pDes = (state.project && state.project.design) || {};
         return {
             unit: ($('dwg-unit') && $('dwg-unit').value === 'm') ? 'm' : 'mm',
             columnsOnly: columnsOnly,
+            beamSummaryOnly: beamSummaryOnly,
+            colScheduleOnly: colScheduleOnly,
+            foundationPlanOnly: foundationPlanOnly,
+            footingScheduleOnly: footingScheduleOnly,
+            notesTitleOnly: notesTitleOnly,
+            showTitleBlock: Boolean($('dwg-opt-titleblock') && $('dwg-opt-titleblock').checked) || notesTitleOnly,
+            showBeamSummary: showBeamSummary,
             showBeamLabels: !columnsOnly && (!$('dwg-opt-beam-lbl') || $('dwg-opt-beam-lbl').checked),
             showSecSpacing: !columnsOnly && (!$('dwg-opt-sec-sp') || $('dwg-opt-sec-sp').checked),
             showColLabels: !$('dwg-opt-col-lbl') || $('dwg-opt-col-lbl').checked,
             showSlabs: !columnsOnly && (!$('dwg-opt-slabs') || $('dwg-opt-slabs').checked),
-            useDesignMarks: useDesign,
+            useDesignMarks: useDesign || beamSummaryOnly || colScheduleOnly,
             showBeamSections: showBeamSec,
             showColSections: showColSec,
             showRfSections: showBeamSec || showColSec,
-            designData: dMap
+            designData: dMap,
+            footingData: fRes,
+            projectMeta: {
+                projectName: state.project.projectName || 'RCC Building Project',
+                clientName: state.project.clientName || '',
+                concreteGrade: pMat.concreteGrade || 'M25',
+                rebarGrade: pMat.rebarGrade || 'Fe500',
+                beamClearBelowMm: pDes.beamClearBelowMm || 40,
+                beamClearAboveMm: pDes.beamClearAboveMm || 30,
+                colClearMm: pDes.colClearMm || 40,
+                footCoverMm: (fRes && fRes.settings && fRes.settings.coverMm) || 50,
+                exposure: pDes.exposure || 'MODERATE'
+            },
+            useTemplate: useTpl,
+            templateRaw: useTpl ? activeTpl.raw : null,
+            templateInfo: useTpl ? getActiveDxfTemplateInfo() : null
         };
     }
 
@@ -13433,6 +14706,7 @@
     }
 
     function renderDrawingPlanPreview() {
+        updateDwgTemplateBanner();
         var wrap = $('dwg-preview-wrap'), sel = $('dwg-level-select'), meta = $('dwg-preview-meta');
         if (!wrap || !sel || typeof DxfGenerator === 'undefined') return;
         var extB = (window.DesignSummaryUI && window.DesignSummaryUI.getPreviewBundle) ? window.DesignSummaryUI.getPreviewBundle() : null;
@@ -13457,14 +14731,27 @@
         }
         var opts = getDwgExportOpts();
         var plan = DxfGenerator.buildLevelPlan(pDraw, res.grid, res.model, active, opts);
-        wrap.innerHTML = DxfGenerator.buildLevelSvg(plan, opts);
+        if (opts.colScheduleOnly && DxfGenerator.buildColumnScheduleSvg) {
+            wrap.innerHTML = DxfGenerator.buildColumnScheduleSvg(opts.designData);
+        } else if (opts.foundationPlanOnly && DxfGenerator.buildFoundationPlanSvg) {
+            wrap.innerHTML = DxfGenerator.buildFoundationPlanSvg(plan, opts.footingData);
+        } else if (opts.footingScheduleOnly && DxfGenerator.buildFootingScheduleSvg) {
+            wrap.innerHTML = DxfGenerator.buildFootingScheduleSvg(opts.footingData);
+        } else if (opts.notesTitleOnly && DxfGenerator.buildNotesTitleBlockSvg) {
+            wrap.innerHTML = DxfGenerator.buildNotesTitleBlockSvg(opts.projectMeta);
+        } else {
+            wrap.innerHTML = (opts.beamSummaryOnly && DxfGenerator.buildBeamSummarySvg)
+                ? DxfGenerator.buildBeamSummarySvg(plan, opts)
+                : DxfGenerator.buildLevelSvg(plan, opts);
+        }
         if (meta) {
             var bmCnt = (opts.useDesignMarks && !opts.columnsOnly) ? plan.mainBeams.concat(plan.secBeams).filter(function (b) { return b.designMark; }).length : 0;
             var cmCnt = opts.useDesignMarks ? plan.cols.filter(function (c) { return c.designMark; }).length : 0;
-            meta.textContent = active.name + ' · ' + (opts.columnsOnly ? 'COLUMNS ONLY · ' : '') + plan.xGrids.length + ' X-grids × ' + plan.zGrids.length + ' Z-grids · ' +
-                plan.cols.length + ' columns' +
-                (opts.columnsOnly ? '' : (' · ' + plan.mainBeams.length + ' main beam segs · ' + plan.secBeams.length + ' sec. beam segs · ' + plan.secSpacings.length + ' beam spacing dims')) +
-                (opts.useDesignMarks ? (' · Marks linked: ' + (opts.columnsOnly ? (cmCnt + 'C') : (bmCnt + 'B / ' + cmCnt + 'C'))) : '') +
+            meta.textContent = active.name + ' · ' + (opts.beamSummaryOnly ? 'BEAM R/F SUMMARY SHEET (TABLE-A + TYP. ELEV. & SECTIONS)' : (opts.columnsOnly ? 'COLUMNS ONLY · ' : '')) +
+                (opts.beamSummaryOnly ? '' : (plan.xGrids.length + ' X-grids × ' + plan.zGrids.length + ' Z-grids · ' + plan.cols.length + ' columns')) +
+                (opts.columnsOnly || opts.beamSummaryOnly ? '' : (' · ' + plan.mainBeams.length + ' main beam segs · ' + plan.secBeams.length + ' sec. beam segs · ' + plan.secSpacings.length + ' beam spacing dims')) +
+                (opts.useDesignMarks && !opts.beamSummaryOnly ? (' · Marks linked: ' + (opts.columnsOnly ? (cmCnt + 'C') : (bmCnt + 'B / ' + cmCnt + 'C'))) : '') +
+                (opts.showBeamSummary && !opts.beamSummaryOnly ? ' · Beam Summary ON' : '') +
                 (opts.showBeamSections ? ' · Beam R/F ON' : '') +
                 (opts.showColSections ? ' · Col R/F ON' : '') + ' · Units: ' + opts.unit;
         }
@@ -13492,8 +14779,9 @@
         });
         var dxfText = DxfGenerator.generateDxf(plans, opts);
         var baseName = (state.project.projectName || 'RCC2STD').replace(/[^a-zA-Z0-9_-]+/g, '_');
-        var lvTag = allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-        var fname = baseName + '_' + lvTag + (opts.columnsOnly ? '_COLUMNS_ONLY.dxf' : '_FRAMING.dxf');
+        var lvTag = opts.colScheduleOnly ? 'ALL' : ((opts.foundationPlanOnly || opts.footingScheduleOnly) ? 'FOUNDATION' : (opts.notesTitleOnly ? 'NOTES' : (allLevels ? 'ALL_LEVELS' : targets[0].name.replace(/[^a-zA-Z0-9_-]+/g, '_'))));
+        var suffix = opts.colScheduleOnly ? '_COLUMN_SCHEDULE.dxf' : (opts.foundationPlanOnly ? '_FOUNDATION_PLAN.dxf' : (opts.footingScheduleOnly ? '_FOOTING_SCHEDULE.dxf' : (opts.notesTitleOnly ? '_TITLEBLOCK_NOTES.dxf' : (opts.beamSummaryOnly ? '_BEAM_SUMMARY.dxf' : (opts.columnsOnly ? '_COLUMNS_ONLY.dxf' : '_FRAMING.dxf')))));
+        var fname = baseName + '_' + lvTag + suffix;
         if (typeof FileManager !== 'undefined' && FileManager.dirHandle && FileManager.saveToSelectedFolder) {
             try {
                 await FileManager.saveToSelectedFolder(fname, dxfText, 'application/dxf');
@@ -13633,9 +14921,257 @@
         if ($('dwg-plan-type')) $('dwg-plan-type').onchange = renderDrawingPlanPreview;
         if ($('dwg-level-select')) $('dwg-level-select').onchange = renderDrawingPlanPreview;
         if ($('dwg-unit')) $('dwg-unit').onchange = renderDrawingPlanPreview;
-        ['dwg-opt-beam-lbl', 'dwg-opt-sec-sp', 'dwg-opt-col-lbl', 'dwg-opt-slabs', 'dwg-opt-use-design', 'dwg-opt-beam-sections', 'dwg-opt-col-sections'].forEach(function (id) {
+        ['dwg-opt-beam-lbl', 'dwg-opt-sec-sp', 'dwg-opt-col-lbl', 'dwg-opt-slabs', 'dwg-opt-use-design', 'dwg-opt-beam-sections', 'dwg-opt-beam-summary', 'dwg-opt-col-sections', 'dwg-opt-use-template', 'dwg-opt-titleblock'].forEach(function (id) {
             if ($(id)) $(id).onchange = renderDrawingPlanPreview;
         });
+        // Staircase Wizard wiring (Tab 3)
+        function renderStaircasesList() {
+            var box = $('staircases-list');
+            if (!box) return;
+            var list = (state.project && state.project.options && Array.isArray(state.project.options.staircases)) ? state.project.options.staircases : [];
+            if (!list.length) {
+                box.innerHTML = '<div class="text-muted" style="font-size:12px;">No staircases added yet. Click <strong>+ Staircase Wizard...</strong> to add a Dog-Legged or Open-Well staircase.</div>';
+                return;
+            }
+            box.innerHTML = list.map(function (st) {
+                return '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:6px;font-size:12px;background:#f8fafc;">' +
+                    '<div><strong>' + escHtml(st.name) + '</strong> (' + (st.type === 'open_well' ? 'Open-Well' : 'Dog-Legged') + ' · ' + escHtml(st.mode) + ') — Elev ' + st.baseElevM + '→' + st.topElevM + ' m (mid ' + st.midElevM + ' m), Going ' + st.goingM + ' m, Flight DL/LL ' + st.reactFlightDLKnM + '/' + st.reactFlightLLKnM + ' kN/m</div>' +
+                    '<button type="button" class="btn btn-sm btn-danger" data-del-stair="' + escHtml(st.id) + '">Remove</button></div>';
+            }).join('');
+            box.querySelectorAll('[data-del-stair]').forEach(function (btn) {
+                btn.onclick = function () {
+                    if (typeof StaircaseWizard !== 'undefined') StaircaseWizard.removeFromProject(state.project, btn.getAttribute('data-del-stair'));
+                    renderStaircasesList();
+                    renderRaisedZonesTable();
+                    ensureModelGenerated();
+                    showToast('Staircase removed.', 'info');
+                };
+            });
+        }
+        function openStaircaseWizardModal() {
+            if (typeof StaircaseWizard === 'undefined') { showToast('Staircase Wizard module unavailable.', 'error'); return; }
+            ensureModelGenerated();
+            var grid = (state.lastResult && state.lastResult.grid) ? state.lastResult.grid : null;
+            var toM = (state.project && state.project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+            var xGs = (grid && grid.xCoords ? grid.xCoords.map(function (c, i) { return { pos: c * toM, label: (grid.xLabels && grid.xLabels[i]) || ('X' + (i + 1)) }; }) : []);
+            var zGs = (grid && grid.zCoords ? grid.zCoords.map(function (c, i) { return { pos: c * toM, label: (grid.zLabels && grid.zLabels[i]) || ('Z' + (i + 1)) }; }) : []);
+            var bays = [];
+            if (xGs.length >= 2 && zGs.length >= 2) {
+                for (var ix = 0; ix < xGs.length - 1; ix++) {
+                    for (var iz = 0; iz < zGs.length - 1; iz++) {
+                        bays.push({
+                            label: xGs[ix].label + '–' + xGs[ix + 1].label + ' / ' + zGs[iz].label + '–' + zGs[iz + 1].label,
+                            x1: xGs[ix].pos, x2: xGs[ix + 1].pos, z1: zGs[iz].pos, z2: zGs[iz + 1].pos
+                        });
+                    }
+                }
+            }
+            var def = StaircaseWizard.defaultSpec();
+            if (grid && grid.activeLevels && grid.activeLevels.length >= 2) {
+                var flLevels = grid.activeLevels.filter(function (l) { return l.category === 'floor' || l.category === 'roof' || l.category === 'plinth'; });
+                if (flLevels.length >= 2) {
+                    def.baseElevM = Number((flLevels[0].elevation * toM).toFixed(3));
+                    def.topElevM = Number((flLevels[1].elevation * toM).toFixed(3));
+                }
+            }
+            var old = document.getElementById('staircase-modal-overlay');
+            if (old) old.remove();
+            var ov = document.createElement('div');
+            ov.id = 'staircase-modal-overlay';
+            ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.18);z-index:9999;pointer-events:auto;';
+            var lblCss = 'display:block;font-size:11px;font-weight:600;color:#334155;margin-bottom:3px;';
+            var inpCss = 'width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;color:#0f172a;';
+            var bayOpts = '<option value="">— Click a bay on plan or pick here —</option>' + bays.map(function (b, idx) {
+                return '<option value="' + idx + '">' + escHtml(b.label) + '  (X: ' + b.x1.toFixed(2) + '..' + b.x2.toFixed(2) + ', Z: ' + b.z1.toFixed(2) + '..' + b.z2.toFixed(2) + ' m)</option>';
+            }).join('');
+            ov.innerHTML =
+                '<div id="staircase-modal-card" style="position:fixed;top:40px;left:50%;transform:translateX(-50%);background:#fff;border:1px solid #cbd5e1;border-radius:10px;max-width:740px;width:95vw;max-height:92vh;overflow:auto;box-shadow:0 22px 55px rgba(15,23,42,0.28);font-size:12px;">' +
+                '<div id="staircase-modal-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:#f8fafc;border-bottom:1px solid #e2e8f0;border-radius:10px 10px 0 0;cursor:move;user-select:none;" title="Drag to move window">' +
+                '<div style="display:flex;align-items:center;gap:8px;"><span style="color:#64748b;font-size:14px;">⠿</span><h3 style="margin:0;color:#0f172a;font-size:15px;">Dog-Legged / Open-Well Staircase Wizard</h3></div>' +
+                '<button type="button" class="btn btn-sm" id="st-close">✕</button></div>' +
+                '<div style="padding:14px 16px;">' +
+                '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:10px;">' +
+                '<div><label style="' + lblCss + '">Name</label><input style="' + inpCss + '" id="st-name" value="' + escHtml(def.name) + '"></div>' +
+                '<div><label style="' + lblCss + '">Type</label><select style="' + inpCss + '" id="st-type"><option value="dog_legged">Dog-Legged</option><option value="open_well">Open-Well</option></select></div>' +
+                '<div><label style="' + lblCss + '">Mode</label><select style="' + inpCss + '" id="st-mode"><option value="geometry">Mid-Landing + Column Split</option><option value="reactions">Equivalent Flight UDLs Only</option></select></div>' +
+                '<div><label style="' + lblCss + '">Base Elev (m)</label><input style="' + inpCss + '" type="number" step="0.1" id="st-base" value="' + def.baseElevM + '"></div>' +
+                '<div><label style="' + lblCss + '">Top Elev (m)</label><input style="' + inpCss + '" type="number" step="0.1" id="st-top" value="' + def.topElevM + '"></div>' +
+                '<div><label style="' + lblCss + '">Direction</label><select style="' + inpCss + '" id="st-dir"><option value="+X">+X (Right)</option><option value="-X">-X (Left)</option><option value="+Z">+Z (Down)</option><option value="-Z">-Z (Up)</option></select></div>' +
+                '<div><label style="' + lblCss + '">Origin X (m)</label><input style="' + inpCss + '" type="number" step="0.1" id="st-ox" value="' + def.originX + '"></div>' +
+                '<div><label style="' + lblCss + '">Origin Z (m)</label><input style="' + inpCss + '" type="number" step="0.1" id="st-oz" value="' + def.originZ + '"></div>' +
+                '<div><label style="' + lblCss + '">Flight Width (m)</label><input style="' + inpCss + '" type="number" step="0.05" id="st-fw" value="' + def.flightWidthM + '"></div>' +
+                '<div><label style="' + lblCss + '">Riser (mm)</label><input style="' + inpCss + '" type="number" id="st-riser" value="' + def.riserMm + '"></div>' +
+                '<div><label style="' + lblCss + '">Tread (mm)</label><input style="' + inpCss + '" type="number" id="st-tread" value="' + def.treadMm + '"></div>' +
+                '<div><label style="' + lblCss + '">Waist Thk (mm)</label><input style="' + inpCss + '" type="number" id="st-waist" value="' + def.waistThkMm + '"></div>' +
+                '<div><label style="' + lblCss + '">Mid-Land W (m)</label><input style="' + inpCss + '" type="number" step="0.1" id="st-landw" value="' + def.midLandingWidthM + '"></div>' +
+                '<div><label style="' + lblCss + '">Well Gap (m)</label><input style="' + inpCss + '" type="number" step="0.05" id="st-gap" value="' + def.wellGapM + '"></div>' +
+                '<div><label style="' + lblCss + '">Live Load (kN/m²)</label><input style="' + inpCss + '" type="number" step="0.5" id="st-ll" value="' + def.liveLoadKnM2 + '"></div>' +
+                '</div>' +
+                '<div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:10px;background:#f8fafc;">' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px;">' +
+                '<strong style="color:#0f172a;font-size:12px;">Choose Staircase Location in Plan (X–Z)</strong>' +
+                '<div style="display:flex;gap:6px;align-items:center;">' +
+                '<select id="st-bay-pick" style="padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11.5px;max-width:260px;">' + bayOpts + '</select>' +
+                '<label style="display:flex;align-items:center;gap:4px;font-size:11px;margin:0;color:#475569;"><input type="checkbox" id="st-snap-grid" checked>Snap to grid</label>' +
+                '</div></div>' +
+                '<div id="st-plan-wrap" style="background:#fff;border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;text-align:center;"></div>' +
+                '<div style="font-size:10.5px;color:#64748b;margin-top:4px;">Click anywhere on the X–Z plan above to set the staircase origin (blue = flights, amber = mid-landing, arrow = direction).</div>' +
+                '</div>' +
+                '<div id="st-preview" style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:12px;"></div>' +
+                '<div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn btn-sm" id="st-cancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" id="st-add">Add Staircase to Model</button></div>' +
+                '</div></div>';
+            document.body.appendChild(ov);
+
+            // Make card smoothly draggable by its header bar
+            var card = $('staircase-modal-card'), hdr = $('staircase-modal-hdr');
+            var dragging = false, startX = 0, startY = 0, origL = 0, origT = 0;
+            hdr.addEventListener('mousedown', function (e) {
+                if (e.target && e.target.id === 'st-close') return;
+                var rect = card.getBoundingClientRect();
+                card.style.transform = 'none';
+                card.style.left = rect.left + 'px';
+                card.style.top = rect.top + 'px';
+                dragging = true; startX = e.clientX; startY = e.clientY;
+                origL = rect.left; origT = rect.top;
+                e.preventDefault();
+            });
+            function onDragMove(e) {
+                if (!dragging) return;
+                var nx = Math.max(4, Math.min(window.innerWidth - 120, origL + (e.clientX - startX)));
+                var ny = Math.max(4, Math.min(window.innerHeight - 60, origT + (e.clientY - startY)));
+                card.style.left = nx + 'px';
+                card.style.top = ny + 'px';
+            }
+            function onDragUp() { dragging = false; }
+            window.addEventListener('mousemove', onDragMove);
+            window.addEventListener('mouseup', onDragUp);
+            function closeModal() {
+                window.removeEventListener('mousemove', onDragMove);
+                window.removeEventListener('mouseup', onDragUp);
+                ov.remove();
+            }
+
+            function readSpec() {
+                return {
+                    id: 'st_' + Date.now().toString(36),
+                    name: $('st-name').value || 'Staircase',
+                    type: $('st-type').value, mode: $('st-mode').value,
+                    baseElevM: Number($('st-base').value), topElevM: Number($('st-top').value),
+                    dir: $('st-dir').value, originX: Number($('st-ox').value), originZ: Number($('st-oz').value),
+                    flightWidthM: Number($('st-fw').value), riserMm: Number($('st-riser').value),
+                    treadMm: Number($('st-tread').value), waistThkMm: Number($('st-waist').value),
+                    midLandingWidthM: Number($('st-landw').value), wellGapM: Number($('st-gap').value),
+                    liveLoadKnM2: Number($('st-ll').value)
+                };
+            }
+
+            function renderStairPlan(c) {
+                var pw = $('st-plan-wrap');
+                if (!pw) return;
+                var minX = xGs.length ? xGs[0].pos : 0;
+                var maxX = xGs.length ? xGs[xGs.length - 1].pos : Math.max(10, c.footprint.x2);
+                var minZ = zGs.length ? zGs[0].pos : 0;
+                var maxZ = zGs.length ? zGs[zGs.length - 1].pos : Math.max(8, c.footprint.z2);
+                minX = Math.min(minX, c.footprint.x1); maxX = Math.max(maxX, c.footprint.x2);
+                minZ = Math.min(minZ, c.footprint.z1); maxZ = Math.max(maxZ, c.footprint.z2);
+                var spanX = Math.max(1, maxX - minX), spanZ = Math.max(1, maxZ - minZ);
+                var pad = Math.max(spanX, spanZ) * 0.14;
+                var vbX = minX - pad, vbY = minZ - pad, vbW = spanX + 2 * pad, vbH = spanZ + 2 * pad;
+                var fs = Math.max(0.28, Math.min(vbW, vbH) * 0.045);
+                var sw = Math.max(0.03, Math.min(vbW, vbH) * 0.006);
+                var parts = ['<svg id="st-plan-svg" viewBox="' + vbX.toFixed(2) + ' ' + vbY.toFixed(2) + ' ' + vbW.toFixed(2) + ' ' + vbH.toFixed(2) + '" style="width:100%;height:190px;cursor:crosshair;display:block;font-family:Segoe UI,Arial,sans-serif;">'];
+                // Bays
+                bays.forEach(function (b) {
+                    parts.push('<rect x="' + b.x1 + '" y="' + b.z1 + '" width="' + (b.x2 - b.x1) + '" height="' + (b.z2 - b.z1) + '" fill="#f8fafc" stroke="#cbd5e1" stroke-width="' + sw + '"/>');
+                });
+                // Grids
+                xGs.forEach(function (g) {
+                    parts.push('<line x1="' + g.pos + '" y1="' + (minZ - pad * 0.45) + '" x2="' + g.pos + '" y2="' + (maxZ + pad * 0.45) + '" stroke="#94a3b8" stroke-width="' + (sw * 0.7) + '" stroke-dasharray="' + (fs * 0.6) + ' ' + (fs * 0.35) + '"/>');
+                    parts.push('<text x="' + g.pos + '" y="' + (minZ - pad * 0.55) + '" text-anchor="middle" font-size="' + (fs * 0.9) + '" font-weight="700" fill="#1e3a8a">' + escHtml(g.label) + '</text>');
+                });
+                zGs.forEach(function (g) {
+                    parts.push('<line x1="' + (minX - pad * 0.45) + '" y1="' + g.pos + '" x2="' + (maxX + pad * 0.45) + '" y2="' + g.pos + '" stroke="#94a3b8" stroke-width="' + (sw * 0.7) + '" stroke-dasharray="' + (fs * 0.6) + ' ' + (fs * 0.35) + '"/>');
+                    parts.push('<text x="' + (minX - pad * 0.55) + '" y="' + (g.pos + fs * 0.3) + '" text-anchor="end" font-size="' + (fs * 0.9) + '" font-weight="700" fill="#1e3a8a">' + escHtml(g.label) + '</text>');
+                });
+                // Staircase Footprint (blue) + Mid-Landing (amber)
+                var fp = c.footprint, lb = c.landingBox;
+                parts.push('<rect x="' + fp.x1 + '" y="' + fp.z1 + '" width="' + Math.max(0.2, fp.x2 - fp.x1) + '" height="' + Math.max(0.2, fp.z2 - fp.z1) + '" fill="#3b82f6" fill-opacity="0.28" stroke="#1d4ed8" stroke-width="' + (sw * 1.5) + '"/>');
+                parts.push('<rect x="' + lb.x1 + '" y="' + lb.z1 + '" width="' + Math.max(0.2, lb.x2 - lb.x1) + '" height="' + Math.max(0.2, lb.z2 - lb.z1) + '" fill="#f59e0b" fill-opacity="0.48" stroke="#b45309" stroke-width="' + (sw * 1.4) + '"/>');
+                // Origin dot
+                parts.push('<circle cx="' + c.spec.originX + '" cy="' + c.spec.originZ + '" r="' + (fs * 0.35) + '" fill="#dc2626" stroke="#fff" stroke-width="' + (sw * 0.7) + '"/>');
+                parts.push('<text x="' + ((fp.x1 + fp.x2) * 0.5) + '" y="' + ((fp.z1 + fp.z2) * 0.5 + fs * 0.3) + '" text-anchor="middle" font-size="' + (fs * 0.8) + '" font-weight="700" fill="#1e3a8a">' + escHtml(c.spec.dir) + ' STAIR</text>');
+                parts.push('</svg>');
+                pw.innerHTML = parts.join('');
+                var svg = $('st-plan-svg');
+                if (svg) {
+                    svg.onclick = function (ev) {
+                        var pt = svg.createSVGPoint();
+                        pt.x = ev.clientX; pt.y = ev.clientY;
+                        var ctm = svg.getScreenCTM();
+                        if (!ctm) return;
+                        var wp = pt.matrixTransform(ctm.inverse());
+                        var rx = wp.x, rz = wp.y;
+                        if ($('st-snap-grid') && $('st-snap-grid').checked && xGs.length && zGs.length) {
+                            var bx = xGs.reduce(function (a, b) { return Math.abs(b.pos - rx) < Math.abs(a.pos - rx) ? b : a; });
+                            var bz = zGs.reduce(function (a, b) { return Math.abs(b.pos - rz) < Math.abs(a.pos - rz) ? b : a; });
+                            rx = bx.pos; rz = bz.pos;
+                        }
+                        $('st-ox').value = Number(rx.toFixed(2));
+                        $('st-oz').value = Number(rz.toFixed(2));
+                        updPrev();
+                    };
+                }
+            }
+
+            if ($('st-bay-pick')) {
+                $('st-bay-pick').onchange = function () {
+                    var idx = parseInt(this.value, 10);
+                    if (!isFinite(idx) || !bays[idx]) return;
+                    var b = bays[idx];
+                    $('st-ox').value = Number(b.x1.toFixed(2));
+                    $('st-oz').value = Number(b.z1.toFixed(2));
+                    updPrev();
+                };
+            }
+
+            function updPrev() {
+                var c = StaircaseWizard.compute(readSpec());
+                $('st-preview').innerHTML = '<strong>Calculated:</strong> ' + c.nRisersPerFlight + ' risers/flight @ ' + c.actualRiserMm + ' mm · ' + c.nTreadsPerFlight + ' treads @ ' + c.treadMm + ' mm · Going = <strong>' + c.goingM + ' m</strong> · Mid-Landing Elev = <strong>' + c.midElevM + ' m</strong> · Footprint = ' + c.totalRunM + ' × ' + c.totalWidthM + ' m · Flight Load DL/LL = <strong>' + c.reactFlightDLKnM + ' / ' + c.reactFlightLLKnM + ' kN/m</strong>';
+                renderStairPlan(c);
+            }
+            ov.querySelectorAll('input,select').forEach(function (el) {
+                if (el.id === 'st-bay-pick') return;
+                el.oninput = updPrev; el.onchange = updPrev;
+            });
+            updPrev();
+            $('st-close').onclick = $('st-cancel').onclick = closeModal;
+            $('st-add').onclick = function () {
+                StaircaseWizard.applyToProject(state.project, readSpec());
+                closeModal();
+                renderStaircasesList();
+                renderRaisedZonesTable();
+                ensureModelGenerated();
+                showToast('Staircase added at (' + readSpec().originX + ', ' + readSpec().originZ + ') m with mid-landing & flight loads.', 'success');
+            };
+        }
+        if ($('btn-add-staircase')) $('btn-add-staircase').onclick = openStaircaseWizardModal;
+        renderStaircasesList();
+        var tplBtn = $('btn-dwg-template-upload'), tplInput = $('dwg-template-file-input'), tplReset = $('btn-dwg-template-reset');
+        if (tplBtn && tplInput) {
+            tplBtn.onclick = function () { tplInput.value = ''; tplInput.click(); };
+            tplInput.onchange = function () { if (tplInput.files && tplInput.files[0]) handleCustomDxfTemplateUpload(tplInput.files[0]); };
+        }
+        if (tplReset) {
+            tplReset.onclick = function () {
+                _customDxfTemplate = null;
+                try { localStorage.removeItem(_DXF_TPL_STORE_KEY); } catch (e) {}
+                if ($('dwg-opt-use-template')) $('dwg-opt-use-template').checked = true;
+                updateDwgTemplateBanner();
+                renderDrawingPlanPreview();
+                showToast('Reset DXF template to built-in default (TEMPLATE.dxf).', 'info');
+            };
+        }
+        updateDwgTemplateBanner();
         if ($('btn-dwg-dl-one')) $('btn-dwg-dl-one').onclick = function () { exportDxfFile(false); };
         if ($('btn-dwg-dl-all')) $('btn-dwg-dl-all').onclick = function () { exportDxfFile(true); };
         var dz = $('std-sync-dropzone'), fi = $('std-sync-file-input');
