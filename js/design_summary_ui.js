@@ -887,7 +887,7 @@
             '<span><strong>Steel:</strong> ' + sr.boq.steelKg + ' kg</span>' +
             '<span><strong>PASS/WARN/FAIL:</strong> ' + sr.summary.pass + ' / ' + sr.summary.warn + ' / ' + sr.summary.fail + '</span>' +
             '</div><button type="button" class="btn btn-sm btn-primary" id="btn-sd-export-calc">↓ Sample Calc (.xlsx)</button></div>';
-        var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Level</th><th>Panel</th><th>Type</th><th>Edge Case</th><th>lx×ly (m)</th><th>Thk (mm)</th><th>wu (kN/m²)</th><th>Mx+/Mx-</th><th>Main Short ✎</th><th>Dist Long ✎</th><th>Top Extra X ✎</th><th>L/d (Act/Allow)</th><th>Steel (kg)</th><th>Status / Reset</th></tr></thead><tbody>';
+        var tbl = '<table class="ds-table"><thead><tr><th>Mark</th><th>Level</th><th>Panel</th><th>Type</th><th>Edge Case</th><th>lx×ly (m)</th><th>Thk (mm)</th><th>wu (kN/m²)</th><th>Mx+/Mx-</th><th>Main Short ✎</th><th>Dist Long ✎</th><th>Top Extra X ✎</th><th>L/d (Act/Allow)</th><th>Steel (kg)</th><th>Status</th><th>Reason / Notes</th></tr></thead><tbody>';
         sr.panels.forEach(function (p) {
             var rc = p.status === 'FAIL' ? 'ds-row-err' : (p.status === 'WARN' ? 'ds-row-warn' : (p.isOverride ? 'ds-row-override' : ''));
             var pk = p.panelKey || (p.levelName + '|' + p.panelName);
@@ -896,6 +896,7 @@
                 var ok = (reqAst <= 0) || (barObj && (barObj.astProv + 0.5 >= reqAst));
                 return '<input type="text" data-sov="' + fld + '" data-spk="' + esc(pk) + '" value="' + esc(val) + '" title="Req Ast = ' + reqAst + ' mm²/m (e.g. 8 @ 150 c/c)" style="width:92px;font-size:11px;padding:2px 4px;text-align:center;border:1px solid ' + (ok ? '#cbd5e1' : '#dc2626') + ';border-radius:4px;' + (ok ? '' : 'background:#fef2f2;color:#991b1b;font-weight:700;') + '">';
             }
+            var noteColor = p.status === 'FAIL' ? '#991b1b' : (p.status === 'WARN' ? '#92400e' : '#166534');
             tbl += '<tr class="' + rc + '"><td><strong>' + esc(p.mark) + '</strong></td><td class="left">' + esc(p.levelName) + '</td><td class="left">' + esc(p.panelName) + '</td>' +
                 '<td>' + esc(p.type) + '</td><td class="left">' + esc(p.edgeLabel) + '</td>' +
                 '<td>' + p.lxM.toFixed(2) + '×' + p.lyM.toFixed(2) + '</td><td>' + p.thkMm + '</td><td>' + p.wuKnM2.toFixed(2) + '</td>' +
@@ -904,7 +905,8 @@
                 '<td>' + inpS('distBar', p.distBar, p.astDistReq) + '</td>' +
                 '<td>' + inpS('topExtraX', p.topExtraX, p.astTopXReq || 0) + '</td>' +
                 '<td>' + p.actualLd + '/' + p.allowLd + '</td><td><strong>' + p.steelKg.toFixed(1) + '</strong></td>' +
-                '<td><strong>' + esc(p.status) + '</strong>' + (p.isOverride ? ' <button type="button" class="btn btn-sm" data-sov-rst="' + esc(pk) + '" style="padding:1px 5px;font-size:10px;">↺</button>' : '') + '</td></tr>';
+                '<td><strong>' + esc(p.status) + '</strong>' + (p.isOverride ? ' <button type="button" class="btn btn-sm" data-sov-rst="' + esc(pk) + '" style="padding:1px 5px;font-size:10px;">↺</button>' : '') + '</td>' +
+                '<td class="left" style="white-space:normal;font-size:11px;color:' + noteColor + ';' + (p.status !== 'OK' ? 'font-weight:600;' : '') + '">' + esc(p.notes || 'PASS') + '</td></tr>';
         });
         tbl += '</tbody></table>';
         wrap.innerHTML = boqBar + tbl;
