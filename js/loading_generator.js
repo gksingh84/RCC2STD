@@ -507,7 +507,7 @@
     // Collect exact active slab X-Z rectangles for a level (respecting custom zig-zag shapes,
     // partial xRange/zRange, slab openings/cutouts, deleted/merged plates, AND actual beam lines)
     // split into ONEWAY vs TWO-WAY.
-    function getLevelSlabDistRects(lv, distMode, model, grid, project, decG, tol) {
+    function getLevelSlabDistRects(lv, distMode, model, grid, project, decG, tol, customLoadedKeys) {
         var opt = project.options || {};
         var lvPlan = (model && model.levelPlans && model.levelPlans[lv.id]) || null;
         var hasLvBayPlans = Boolean(lvPlan && Array.isArray(lvPlan.bayPlans));
@@ -561,15 +561,20 @@
                 var yMinP = Math.min.apply(null, ys), yMaxP = Math.max.apply(null, ys);
                 if (yMaxP - yMinP > tol) continue;
                 var yMidP = (yMinP + yMaxP) * 0.5;
-                // Include all plates assigned to this level PLUS coplanar merged/shifted non-custom plates
-                if (pl.levelId !== lv.id && (pl.customSlabId || pl.levelId === 'raised_zone' || Math.abs(yMidP - lv.elevation) > tol)) continue;
+                // Include ALL horizontal slab plates at this level's elevation — INCLUDING custom 4-node
+                // slabs (_CUSTOMSLAB) used to fill stepped/zig-zag bays — unless a plate already has its
+                // own explicit custom GY area load assigned in dead/live items.
+                var sameElev = Math.abs(yMidP - lv.elevation) <= tol;
+                if (pl.levelId !== lv.id && (pl.levelId === 'raised_zone' || !sameElev)) continue;
+                if (pl.customSlabId && customLoadedKeys && pl.geomKey && customLoadedKeys[pl.geomKey]) continue;
                 var xs = pts.map(function (p) { return p.x; });
                 var zs = pts.map(function (p) { return p.z; });
                 lvPlates.push({
                     x1: Math.min.apply(null, xs),
                     x2: Math.max.apply(null, xs),
                     z1: Math.min.apply(null, zs),
-                    z2: Math.max.apply(null, zs)
+                    z2: Math.max.apply(null, zs),
+                    isCustom: Boolean(pl.customSlabId)
                 });
             }
         }
@@ -586,9 +591,22 @@
                         break;
                     }
                 }
+                var plateDist;
+                if (hit) {
+                    plateDist = hit.dist;
+                } else if (distMode === 'oneway') {
+                    plateDist = 'ONEWAY';
+                } else if (distMode === 'twoway') {
+                    plateDist = 'FLOAD';
+                } else {
+                    // For _CUSTOMSLAB / extra coplanar plates outside activeBayPlans, classify by true L/W ratio
+                    var pdx = Math.abs(pr.x2 - pr.x1), pdz = Math.abs(pr.z2 - pr.z1);
+                    var pMin = Math.min(pdx, pdz), pMax = Math.max(pdx, pdz);
+                    plateDist = (pMin > 1e-6 && pMax / pMin > 2.0) ? 'ONEWAY' : 'FLOAD';
+                }
                 rawItems.push({
                     x1: pr.x1, x2: pr.x2, z1: pr.z1, z2: pr.z2,
-                    dist: hit ? hit.dist : (distMode === 'oneway' ? 'ONEWAY' : 'FLOAD')
+                    dist: plateDist
                 });
             });
         } else {
@@ -1097,6 +1115,20 @@
             }
         }
 
+        // Collect geomKeys of custom plates that already carry an explicit GY custom load in dead/live items
+        // so we don't double-load them during level-wide FLOOR LOAD emission.
+        function collectCustomLoadedPlateKeys(items) {
+            var set = Object.create(null);
+            (Array.isArray(items) ? items : []).forEach(function (it) {
+                if (!it || it.targetType !== 'plate') return;
+                if (String(it.direction || 'GY').toUpperCase() !== 'GY') return;
+                if (!(numVal(it.valueKn) > 0)) return;
+                (it.geomKeys || []).forEach(function (gk) { if (gk) set[gk] = true; });
+            });
+            return set;
+        }
+        var deadCustomPlateKeys = collectCustomLoadedPlateKeys(deadObj.items);
+
         // 3. Floor Slab & Roof Slab as STAAD FLOOR LOAD (exact slab X/Z extent rectangles — safe for L-shaped, stepped, zig-zag & cutout slabs)
         if (runDead && dc.applyFloorLoad !== false && grid && grid.bays && grid.bays.length > 0) {
             var decG = isMM ? 1 : 4;
@@ -1113,7 +1145,7 @@
                 var y1 = fmtNum(lv.elevation - yPad, decL);
                 var y2 = fmtNum(lv.elevation + yPad, decL);
 
-                var distRes = getLevelSlabDistRects(lv, dc.floorDistMode || 'auto', model, grid, project, decG, slabTolD);
+                var distRes = getLevelSlabDistRects(lv, dc.floorDistMode || 'auto', model, grid, project, decG, slabTolD, deadCustomPlateKeys);
                 var owRects = distRes.onewayRects;
                 var twRects = distRes.twowayRects;
                 if (owRects.length === 0 && twRects.length === 0) return;
@@ -1371,6 +1403,7 @@
         var liveRows = [];
         var liveEnabled = false;
 
+        var liveCustomPlateKeys = collectCustomLoadedPlateKeys(liveObj.items);
         if (lc.applyToStaad !== false && grid && grid.bays && grid.bays.length > 0) {
             var decGL = isMM ? 1 : 4;
             var slabTolL = isMM ? 5.0 : 0.005;
@@ -1390,7 +1423,7 @@
                 var y1 = fmtNum(lv.elevation - yPad, decL);
                 var y2 = fmtNum(lv.elevation + yPad, decL);
 
-                var distResL = getLevelSlabDistRects(lv, lc.floorDistMode || 'auto', model, grid, project, decGL, slabTolL);
+                var distResL = getLevelSlabDistRects(lv, lc.floorDistMode || 'auto', model, grid, project, decGL, slabTolL, liveCustomPlateKeys);
                 var owRectsL = distResL.onewayRects;
                 var twRectsL = distResL.twowayRects;
                 if (owRectsL.length === 0 && twRectsL.length === 0) return;
