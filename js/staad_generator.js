@@ -492,6 +492,7 @@
                     !/\(merged\)\s*$/i.test(String(ex.label || '')) &&
                     !/\(ortho split\)\s*$/i.test(String(ex.label || ''));
             });
+            var healedBeamsCount = 0;
             if (members.length >= 2) {
                 var bmTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
                 var bmToM = (project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
@@ -572,6 +573,7 @@
                         });
                         members = members.filter(function (x) { return x !== m1 && x !== m2; });
                         members.push(mergedBm);
+                        healedBeamsCount++;
                         healedAny = true;
                         break;
                     }
@@ -672,7 +674,7 @@
                 (opt.excludeBeams && opt.excludeBeams.trim()) ||
                 (opt.columnTopOverrides && opt.columnTopOverrides.length > 0) ||
                 (opt.slabOpenings && opt.slabOpenings.length > 0));
-            if (hasMemberExclusions || mergedColsCount > 0) {
+            if (hasMemberExclusions || mergedColsCount > 0 || healedBeamsCount > 0) {
                 var usedNodeIds = Object.create(null);
                 var colNodeIds = Object.create(null);
                 members.forEach(function (m) {

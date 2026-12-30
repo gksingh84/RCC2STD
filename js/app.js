@@ -11403,6 +11403,24 @@
             var toM = isMM ? 0.001 : 1.0;
             var dxM = dxU * toM, dyM = dyU * toM, dzM = dzU * toM;
 
+            // If user shifted parametric secondary beam(s) laterally (pure X or pure Z, ΔY = 0) via "Move Selected",
+            // update baySecOverrides in place instead of cloning into customNodeBeams/customPlates!
+            // That moves the beam & its split nodes cleanly so NO old split nodes or duplicate slabs remain on main beams.
+            var pureHorizAxis = (Math.abs(dyM) < 1e-5)
+                ? ((Math.abs(dxM) > 1e-5 && Math.abs(dzM) < 1e-5) ? 'X' : ((Math.abs(dzM) > 1e-5 && Math.abs(dxM) < 1e-5) ? 'Z' : ''))
+                : '';
+            if (pureHorizAxis) {
+                var secShiftItems = sel.filter(function (it) {
+                    if (!it || it.kind !== 'secondary_beam' || !it.bayKey) return false;
+                    if (it.secRole === 'cross' && it.secId) return true;
+                    return (it.direction === 'X' && pureHorizAxis === 'Z') || (it.direction === 'Z' && pureHorizAxis === 'X');
+                });
+                if (secShiftItems.length === sel.length) {
+                    shiftSelectedSecondaryBeams(pureHorizAxis, pureHorizAxis === 'X' ? dxU : dzU, secShiftItems);
+                    return;
+                }
+            }
+
             if (!Array.isArray(state.project.options.excludedMemberItems)) state.project.options.excludedMemberItems = [];
             if (!Array.isArray(state.project.options.customNodeBeams)) state.project.options.customNodeBeams = [];
             if (!Array.isArray(state.project.options.excludedPlateItems)) state.project.options.excludedPlateItems = [];
