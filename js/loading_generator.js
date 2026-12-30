@@ -368,15 +368,48 @@
         return (ly / lx > 2.0) ? 'ONEWAY' : 'FLOAD';
     }
 
-    // Greedily merge adjacent aligned X-Z rectangles into minimal exact non-overlapping regions.
-    // Guarantees L-shaped, stepped, zig-zag, or cutout slabs NEVER emit FLOOR LOAD over empty voids.
-    function mergeSlabRects(rects, tol) {
+    // Check whether actual horizontal beams (possibly split into collinear segments) continuously cover
+    // an edge along dir ('X' or 'Z') at fixed coordinate `fixed` from `lo` to `hi`.
+    function hasFullBeamOnEdge(lvBeams, nodeById, dir, fixed, lo, hi, tol) {
+        if (!Array.isArray(lvBeams) || lvBeams.length === 0 || !nodeById) return true;
+        var segs = [];
+        for (var i = 0; i < lvBeams.length; i++) {
+            var bm = lvBeams[i];
+            if (!bm) continue;
+            var a = nodeById[bm.n1], b = nodeById[bm.n2];
+            if (!a || !b) continue;
+            if (dir === 'X') {
+                if (Math.abs(a.z - fixed) > tol || Math.abs(b.z - fixed) > tol) continue;
+                var x1 = Math.min(a.x, b.x), x2 = Math.max(a.x, b.x);
+                if (x2 > lo + tol && x1 < hi - tol) segs.push([x1, x2]);
+            } else {
+                if (Math.abs(a.x - fixed) > tol || Math.abs(b.x - fixed) > tol) continue;
+                var z1 = Math.min(a.z, b.z), z2 = Math.max(a.z, b.z);
+                if (z2 > lo + tol && z1 < hi - tol) segs.push([z1, z2]);
+            }
+        }
+        if (segs.length === 0) return false;
+        segs.sort(function (u, v) { return u[0] - v[0]; });
+        var covered = lo;
+        for (var si = 0; si < segs.length; si++) {
+            if (segs[si][0] > covered + tol) return false;
+            if (segs[si][1] > covered) covered = segs[si][1];
+            if (covered >= hi - tol) return true;
+        }
+        return covered >= hi - tol;
+    }
+
+    // First heal any split between adjacent rectangles where NO real beam exists along their shared edge
+    // (critical when a zig-zag / stepped slab crosses an unused main gridline without a beam on it,
+    // so STAAD.Pro FLOOR LOAD never cuts across a single unbroken beam-enclosed panel!).
+    function healBeamlessRectSplits(rects, lvBeams, nodeById, tol) {
         var t = (tol > 0) ? tol : 0.005;
         var out = (rects || []).map(function (r) {
-            return { x1: r.x1, x2: r.x2, z1: r.z1, z2: r.z2 };
+            return { x1: r.x1, x2: r.x2, z1: r.z1, z2: r.z2, dist: r.dist };
         }).filter(function (r) {
             return (r.x2 - r.x1) > t && (r.z2 - r.z1) > t;
         });
+        if (!Array.isArray(lvBeams) || lvBeams.length === 0 || !nodeById) return out;
         var changed = true;
         var guard = 0;
         while (changed && guard < 100) {
@@ -387,35 +420,93 @@
                     var a = out[i], b = out[j];
                     var sameZ = Math.abs(a.z1 - b.z1) <= t && Math.abs(a.z2 - b.z2) <= t;
                     var touchX = Math.abs(a.x2 - b.x1) <= t || Math.abs(b.x2 - a.x1) <= t;
+                    if (sameZ && touchX) {
+                        var sharedX = Math.abs(a.x2 - b.x1) <= t ? (a.x2 + b.x1) * 0.5 : (b.x2 + a.x1) * 0.5;
+                        if (!hasFullBeamOnEdge(lvBeams, nodeById, 'Z', sharedX, a.z1, a.z2, t)) {
+                            a.x1 = Math.min(a.x1, b.x1);
+                            a.x2 = Math.max(a.x2, b.x2);
+                            out.splice(j, 1);
+                            changed = true;
+                            break;
+                        }
+                    }
                     var sameX = Math.abs(a.x1 - b.x1) <= t && Math.abs(a.x2 - b.x2) <= t;
                     var touchZ = Math.abs(a.z2 - b.z1) <= t || Math.abs(b.z2 - a.z1) <= t;
-                    if (sameZ && touchX) {
-                        a.x1 = Math.min(a.x1, b.x1);
-                        a.x2 = Math.max(a.x2, b.x2);
-                        out.splice(j, 1);
-                        changed = true;
-                        break;
+                    if (sameX && touchZ) {
+                        var sharedZ = Math.abs(a.z2 - b.z1) <= t ? (a.z2 + b.z1) * 0.5 : (b.z2 + a.z1) * 0.5;
+                        if (!hasFullBeamOnEdge(lvBeams, nodeById, 'X', sharedZ, a.x1, a.x2, t)) {
+                            a.z1 = Math.min(a.z1, b.z1);
+                            a.z2 = Math.max(a.z2, b.z2);
+                            out.splice(j, 1);
+                            changed = true;
+                            break;
+                        }
                     }
+                }
+                if (changed) break;
+            }
+        }
+        return out;
+    }
+
+    // Greedily merge adjacent aligned X-Z rectangles into minimal exact non-overlapping regions.
+    // Merges along Z first (forming clean column-aligned strips), then along X, so stepped/zig-zag
+    // slabs split naturally at column gridlines where Z-extents change (e.g. 1-5/A-B + 5-7/A-B').
+    function mergeSlabRects(rects, tol) {
+        var t = (tol > 0) ? tol : 0.005;
+        var out = (rects || []).map(function (r) {
+            return { x1: r.x1, x2: r.x2, z1: r.z1, z2: r.z2 };
+        }).filter(function (r) {
+            return (r.x2 - r.x1) > t && (r.z2 - r.z1) > t;
+        });
+        // Pass 1: Merge along Z to completion (same x1/x2, touching z)
+        var changed = true, guard = 0;
+        while (changed && guard < 100) {
+            changed = false; guard++;
+            for (var i = 0; i < out.length; i++) {
+                for (var j = i + 1; j < out.length; j++) {
+                    var a = out[i], b = out[j];
+                    var sameX = Math.abs(a.x1 - b.x1) <= t && Math.abs(a.x2 - b.x2) <= t;
+                    var touchZ = Math.abs(a.z2 - b.z1) <= t || Math.abs(b.z2 - a.z1) <= t;
                     if (sameX && touchZ) {
                         a.z1 = Math.min(a.z1, b.z1);
                         a.z2 = Math.max(a.z2, b.z2);
                         out.splice(j, 1);
-                        changed = true;
-                        break;
+                        changed = true; break;
+                    }
+                }
+                if (changed) break;
+            }
+        }
+        // Pass 2: Merge along X to completion (same z1/z2, touching x)
+        changed = true; guard = 0;
+        while (changed && guard < 100) {
+            changed = false; guard++;
+            for (var ix = 0; ix < out.length; ix++) {
+                for (var jx = ix + 1; jx < out.length; jx++) {
+                    var ax = out[ix], bx = out[jx];
+                    var sameZ = Math.abs(ax.z1 - bx.z1) <= t && Math.abs(ax.z2 - bx.z2) <= t;
+                    var touchX = Math.abs(ax.x2 - bx.x1) <= t || Math.abs(bx.x2 - ax.x1) <= t;
+                    if (sameZ && touchX) {
+                        ax.x1 = Math.min(ax.x1, bx.x1);
+                        ax.x2 = Math.max(ax.x2, bx.x2);
+                        out.splice(jx, 1);
+                        changed = true; break;
                     }
                 }
                 if (changed) break;
             }
         }
         out.sort(function (a, b) {
-            if (Math.abs(a.z1 - b.z1) > t) return a.z1 - b.z1;
-            return a.x1 - b.x1;
+            if (Math.abs(a.x1 - b.x1) > t) return a.x1 - b.x1;
+            return a.z1 - b.z1;
         });
         return out;
     }
 
     // Collect exact active slab X-Z rectangles for a level (respecting custom zig-zag shapes,
-    // partial xRange/zRange, slab openings/cutouts, and deleted/merged plates) split into ONEWAY vs TWO-WAY.
+    // partial xRange/zRange, slab openings/cutouts, deleted/merged plates, AND actual beam lines)
+    // split into ONEWAY vs TWO-WAY.
     function getLevelSlabDistRects(lv, distMode, model, grid, project, decG, tol) {
         var opt = project.options || {};
         var lvPlan = (model && model.levelPlans && model.levelPlans[lv.id]) || null;
@@ -438,10 +529,24 @@
             };
         });
 
-        var onewayRaw = [];
-        var twowayRaw = [];
+        // Gather ALL horizontal beams (main, additional & secondary) at this level elevation
+        var lvBeams = (model && Array.isArray(model.members) && model.nodeById)
+            ? model.members.filter(function (m) {
+                if (!m || m.kind === 'column') return false;
+                var a = model.nodeById[m.n1], b = model.nodeById[m.n2];
+                if (!a || !b) return false;
+                return Math.abs(a.y - lv.elevation) <= tol && Math.abs(b.y - lv.elevation) <= tol;
+            })
+            : [];
+
         var owCount = 0;
         var twCount = 0;
+        bayInfos.forEach(function (bi) {
+            if (bi.dist === 'ONEWAY') owCount++;
+            else twCount++;
+        });
+
+        var rawItems = [];
 
         // If this level has actual horizontal slab plates in model.plates, use their exact extents
         // (captures partial-bay openings, deleted plates, and zig-zag/stepped boundaries exactly).
@@ -481,22 +586,27 @@
                         break;
                     }
                 }
-                var dist = hit ? hit.dist : (distMode === 'oneway' ? 'ONEWAY' : 'FLOAD');
-                if (dist === 'ONEWAY') onewayRaw.push(pr);
-                else twowayRaw.push(pr);
-            });
-            bayInfos.forEach(function (bi) {
-                if (bi.dist === 'ONEWAY') owCount++;
-                else twCount++;
+                rawItems.push({
+                    x1: pr.x1, x2: pr.x2, z1: pr.z1, z2: pr.z2,
+                    dist: hit ? hit.dist : (distMode === 'oneway' ? 'ONEWAY' : 'FLOAD')
+                });
             });
         } else {
             bayInfos.forEach(function (bi) {
                 var b = bi.bay;
-                var r = { x1: b.x1, x2: b.x2, z1: b.z1, z2: b.z2 };
-                if (bi.dist === 'ONEWAY') { onewayRaw.push(r); owCount++; }
-                else { twowayRaw.push(r); twCount++; }
+                rawItems.push({ x1: b.x1, x2: b.x2, z1: b.z1, z2: b.z2, dist: bi.dist });
             });
         }
+
+        // CRITICAL: First heal any split where NO real beam exists on the shared edge!
+        // Guarantees every merged FLOOR LOAD / ONEWAY rectangle covers complete closed beam loops in STAAD.Pro.
+        var healedItems = healBeamlessRectSplits(rawItems, lvBeams, model ? model.nodeById : null, tol);
+        var onewayRaw = [];
+        var twowayRaw = [];
+        healedItems.forEach(function (it) {
+            if (it.dist === 'ONEWAY') onewayRaw.push(it);
+            else twowayRaw.push(it);
+        });
 
         var owMerged = mergeSlabRects(onewayRaw, tol);
         var twMerged = mergeSlabRects(twowayRaw, tol);
