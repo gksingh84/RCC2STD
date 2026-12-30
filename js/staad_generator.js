@@ -578,14 +578,101 @@
                 }
             }
 
-            // If members were removed or column heights overridden, clear dangling supports & orphan nodes
+            // Auto-heal / merge collinear vertical column segments whenever NO beam, NO slab plate corner,
+            // NO support, and NO ortho-split marker touches the intermediate level node (e.g. partial Floor/Roof
+            // covering only a few grids, or double-height void around an interior column).
+            var mergedColsCount = 0;
+            if (members.length >= 2) {
+                var colTol = (project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
+                var colToM = (project.lengthUnit === 'MILLIMETER') ? 0.001 : 1.0;
+                var plateUsedNodesCol = Object.create(null);
+                plates.forEach(function (pl) {
+                    if (pl && Array.isArray(pl.nodes)) pl.nodes.forEach(function (nid) { plateUsedNodesCol[nid] = true; });
+                });
+
+                var healedCol = true;
+                var colGuard = 0;
+                while (healedCol && colGuard < 500) {
+                    healedCol = false;
+                    colGuard++;
+                    var colMemsAtNode = Object.create(null);
+                    for (var chi = 0; chi < members.length; chi++) {
+                        var chm = members[chi];
+                        if (!chm) continue;
+                        if (!colMemsAtNode[chm.n1]) colMemsAtNode[chm.n1] = [];
+                        if (!colMemsAtNode[chm.n2]) colMemsAtNode[chm.n2] = [];
+                        colMemsAtNode[chm.n1].push(chm);
+                        colMemsAtNode[chm.n2].push(chm);
+                    }
+                    var colNodeKeys = Object.keys(colMemsAtNode);
+                    for (var cni = 0; cni < colNodeKeys.length; cni++) {
+                        var cMidId = parseInt(colNodeKeys[cni], 10);
+                        if (plateUsedNodesCol[cMidId]) continue; // Never drop a slab corner node
+                        var cInc = colMemsAtNode[cMidId];
+                        if (!cInc || cInc.length !== 2) continue; // Beam, cantilever, or other member connects here
+                        var cMidNd = nodeRegistry.getById(cMidId);
+                        if (!cMidNd || cMidNd.isSupport) continue;
+                        var cmKey = Geometry.coordKey(cMidNd.x * colToM, cMidNd.y * colToM, cMidNd.z * colToM, 4);
+                        if (orthoKeepKeys[cmKey]) continue;
+
+                        var c1 = cInc[0], c2 = cInc[1];
+                        if (!c1 || !c2 || c1 === c2) continue;
+                        if (c1.kind !== 'column' || c2.kind !== 'column') continue;
+                        if (c1.shape !== c2.shape) continue;
+                        if (Math.abs((Number(c1.diaMm) || 0) - (Number(c2.diaMm) || 0)) > 0.5) continue;
+                        if (Math.abs((Number(c1.dimXMm) || 0) - (Number(c2.dimXMm) || 0)) > 0.5) continue;
+                        if (Math.abs((Number(c1.dimZMm) || 0) - (Number(c2.dimZMm) || 0)) > 0.5) continue;
+                        if (Math.abs((Number(c1.beta) || 0) - (Number(c2.beta) || 0)) > 0.1) continue;
+
+                        var co1Id = (c1.n1 === cMidId) ? c1.n2 : c1.n1;
+                        var co2Id = (c2.n1 === cMidId) ? c2.n2 : c2.n1;
+                        if (co1Id === co2Id) continue;
+                        var cnA = nodeRegistry.getById(co1Id);
+                        var cnB = nodeRegistry.getById(co2Id);
+                        if (!cnA || !cnB) continue;
+
+                        // Must be strictly vertical & collinear along Y passing straight through cMidNd
+                        var colVert = Math.abs(cnA.x - cMidNd.x) <= colTol && Math.abs(cnB.x - cMidNd.x) <= colTol &&
+                                      Math.abs(cnA.z - cMidNd.z) <= colTol && Math.abs(cnB.z - cMidNd.z) <= colTol &&
+                                      ((cnA.y < cMidNd.y - colTol && cnB.y > cMidNd.y + colTol) ||
+                                       (cnB.y < cMidNd.y - colTol && cnA.y > cMidNd.y + colTol));
+                        if (!colVert) continue;
+
+                        var cBotN = (cnA.y <= cnB.y) ? cnA : cnB;
+                        var cTopN = (cBotN === cnA) ? cnB : cnA;
+                        var cBotMem = (c1.n1 === cBotN.id || c1.n2 === cBotN.id) ? c1 : c2;
+                        var cTopMem = (cBotMem === c1) ? c2 : c1;
+                        var botLbl = String(cBotMem.levelName || '').split('->')[0].trim();
+                        var topParts = String(cTopMem.levelName || '').split('->');
+                        var topLbl = String(topParts[topParts.length - 1] || '').trim();
+                        var mergedLvlName = (botLbl && topLbl) ? (botLbl + ' -> ' + topLbl) : (cBotMem.levelName || cTopMem.levelName || '');
+                        var keepColId = Math.min(c1.id, c2.id);
+                        var mergedCol = Object.assign({}, cBotMem, {
+                            id: keepColId,
+                            n1: cBotN.id,
+                            n2: cTopN.id,
+                            geomKey: MemberGenerator.memberGeomKey(cBotN, cTopN, project.lengthUnit),
+                            length: Geometry.round(Geometry.dist3D(cBotN, cTopN), 4),
+                            levelName: mergedLvlName,
+                            source: 'Column at ' + (cBotMem.gridInfo || '') + ' (' + Geometry.fmtNum(cBotN.y, 3) + ' to ' + Geometry.fmtNum(cTopN.y, 3) + ')'
+                        });
+                        members = members.filter(function (x) { return x !== c1 && x !== c2; });
+                        members.push(mergedCol);
+                        mergedColsCount++;
+                        healedCol = true;
+                        break;
+                    }
+                }
+            }
+
+            // Clear dangling supports & orphan nodes (always run when exclusions exist or any column was auto-merged)
             var hasMemberExclusions = Boolean((opt.excludedMemberItems && opt.excludedMemberItems.length > 0) ||
                 (opt.excludedPlateItems && opt.excludedPlateItems.length > 0) ||
                 (opt.excludeColumns && opt.excludeColumns.trim()) ||
                 (opt.excludeBeams && opt.excludeBeams.trim()) ||
                 (opt.columnTopOverrides && opt.columnTopOverrides.length > 0) ||
                 (opt.slabOpenings && opt.slabOpenings.length > 0));
-            if (hasMemberExclusions) {
+            if (hasMemberExclusions || mergedColsCount > 0) {
                 var usedNodeIds = Object.create(null);
                 var colNodeIds = Object.create(null);
                 members.forEach(function (m) {
@@ -601,14 +688,17 @@
                 });
                 var keptNodes = [];
                 var keptById = Object.create(null);
+                var keptByKey = Object.create(null);
                 nodeRegistry.nodes.forEach(function (n) {
                     if (!usedNodeIds[n.id]) return;
                     if (n.isSupport && !colNodeIds[n.id]) n.isSupport = false;
                     keptNodes.push(n);
                     keptById[n.id] = n;
+                    if (n.key) keptByKey[n.key] = n;
                 });
                 nodeRegistry.nodes = keptNodes;
                 nodeRegistry.byId = keptById;
+                nodeRegistry.byKey = keptByKey;
             }
 
             properties = PropertyGenerator.build(project, members, plates);
@@ -1418,20 +1508,7 @@
         }
         if (loadRes && Array.isArray(loadRes.lines) && loadRes.lines.length > 0) {
             mark('LOAD 1');
-            var stDlLines = (typeof StaircaseWizard !== 'undefined' && StaircaseWizard.buildStaadFlightLoadLines)
-                ? StaircaseWizard.buildStaadFlightLoadLines(project, model, 'DL') : [];
-            var stLlLines = (typeof StaircaseWizard !== 'undefined' && StaircaseWizard.buildStaadFlightLoadLines)
-                ? StaircaseWizard.buildStaadFlightLoadLines(project, model, 'LL') : [];
-            var dlInserted = false;
-            loadRes.lines.forEach(function (ll) {
-                if (!dlInserted && stDlLines.length > 0 && /^LOAD\s+2\b/i.test(String(ll).trim())) {
-                    stDlLines.forEach(function (sl) { lines.push(sl); });
-                    dlInserted = true;
-                }
-                lines.push(ll);
-            });
-            if (!dlInserted && stDlLines.length > 0) stDlLines.forEach(function (sl) { lines.push(sl); });
-            if (stLlLines.length > 0) stLlLines.forEach(function (sl) { lines.push(sl); });
+            loadRes.lines.forEach(function (ll) { lines.push(ll); });
         }
         if (windRes && windRes.enabled && Array.isArray(windRes.lines) && windRes.lines.length > 0) {
             mark('WIND');
