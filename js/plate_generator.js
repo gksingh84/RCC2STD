@@ -389,9 +389,10 @@
             if (it && it.key) excludedPlateKeys[it.key] = true;
         });
 
-        // Include ALL secondary beams (horizontal axis-aligned + diagonal/inclined) for beam intersections
+        // Include ALL beams (secondary, main, and additional — e.g. manually added main beams between columns)
+        // so slabs and crossing beams always split cleanly at every beam-slab / beam-beam intersection.
         var allSecBeams = members.filter(function (m) {
-            if (!m || m.kind !== 'secondary_beam') return false;
+            if (!m || (m.kind !== 'secondary_beam' && m.kind !== 'main_beam' && m.kind !== 'additional_beam')) return false;
             var a = nodeRegistry.getById(m.n1), b = nodeRegistry.getById(m.n2);
             if (!a || !b) return false;
             return Geometry.dist3D(a, b) > tol;
@@ -463,10 +464,10 @@
         var beamEdgeSplits = []; // [{ y, dir: 'X'|'Z', fixed, coord }]
         var splitPlateCount = 0;
 
-        // 1. Iteratively split every horizontal rectangular plate crossed by a secondary beam
+        // 1. Iteratively split every horizontal rectangular plate crossed by any interior beam (main, additional, or secondary)
         var changed = (secBeams.length > 0 && plates.length > 0);
         var guard = 0;
-        while (changed && guard < 20) {
+        while (changed && guard < 60) {
             changed = false;
             guard++;
             var nextPlates = [];
@@ -608,7 +609,7 @@
                 if (!mIsX && !mIsZ) { nextMembers.push(m); continue; }
 
                 var candCoords = [];
-                if (m.kind === 'secondary_beam' && secBeamSplits[m.id]) {
+                if (secBeamSplits[m.id]) {
                     secBeamSplits[m.id].forEach(function (v) { candCoords.push(v); });
                 }
                 if (m.kind !== 'secondary_beam') {

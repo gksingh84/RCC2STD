@@ -2238,6 +2238,7 @@
                                         <button class="btn btn-sm" id="tool-multi" title="Click items or click &amp; drag a box (L→R Window, R→L Crossing) to select multiple columns, beams &amp; slabs. Alt+Drag orbits; Right-Drag pans. Also works with Ctrl+Drag in Inspect mode.">Multi-Select</button>
                                         <button class="btn btn-sm" id="tool-sel-node" title="Highlight &amp; click any node directly (even inside extruded columns/beams) to inspect or apply JOINT LOAD">Select Node</button>
                                         <button class="btn btn-sm" id="btn-sel-duplicates" title="Find and select exact or overlapping duplicate columns, beams &amp; slab plates">Duplicates</button>
+                                        <button class="btn btn-sm" id="btn-toolbar-del-dup-slabs" title="Delete exact or overlapping duplicate slab plates (keeps the earlier plate)">Del Dup Slabs</button>
                                     </div>
                                     <span style="width:1px;height:20px;background:#cbd5e1;display:inline-block;"></span>
                                     <div class="btn-group" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
@@ -2492,6 +2493,7 @@
                             <div style="font-size:11px;font-weight:600;color:var(--text-secondary);margin:4px 0 2px;">Custom 4-Node Slabs (<span id="custom-plates-count">0</span>)</div>
                             <div id="custom-plates-list" style="max-height:90px;overflow-y:auto;font-size:11px;color:var(--text-secondary);background:#fff;border:1px solid #e2e8f0;border-radius:5px;padding:4px 6px;">None added.</div>
                             <button class="btn btn-sm mt-1" id="btn-3d-clear-custom-plates" style="width:100%;" disabled>Remove All Custom Slabs</button>
+                            <button type="button" class="btn btn-sm btn-danger mt-1" id="btn-delete-dup-slabs" style="width:100%;" title="Find and permanently remove duplicate or overlapping coplanar slab plates (keeps the earlier plate)">Delete Duplicate Slabs</button>
 
                             <div id="measure-panel" style="border-top:1px solid #e2e8f0;padding-top:6px;margin-top:6px;">
                                 <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:3px;">Distance Measurement</div>

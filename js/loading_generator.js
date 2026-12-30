@@ -368,6 +368,155 @@
         return (ly / lx > 2.0) ? 'ONEWAY' : 'FLOAD';
     }
 
+    // Greedily merge adjacent aligned X-Z rectangles into minimal exact non-overlapping regions.
+    // Guarantees L-shaped, stepped, zig-zag, or cutout slabs NEVER emit FLOOR LOAD over empty voids.
+    function mergeSlabRects(rects, tol) {
+        var t = (tol > 0) ? tol : 0.005;
+        var out = (rects || []).map(function (r) {
+            return { x1: r.x1, x2: r.x2, z1: r.z1, z2: r.z2 };
+        }).filter(function (r) {
+            return (r.x2 - r.x1) > t && (r.z2 - r.z1) > t;
+        });
+        var changed = true;
+        var guard = 0;
+        while (changed && guard < 100) {
+            changed = false;
+            guard++;
+            for (var i = 0; i < out.length; i++) {
+                for (var j = i + 1; j < out.length; j++) {
+                    var a = out[i], b = out[j];
+                    var sameZ = Math.abs(a.z1 - b.z1) <= t && Math.abs(a.z2 - b.z2) <= t;
+                    var touchX = Math.abs(a.x2 - b.x1) <= t || Math.abs(b.x2 - a.x1) <= t;
+                    var sameX = Math.abs(a.x1 - b.x1) <= t && Math.abs(a.x2 - b.x2) <= t;
+                    var touchZ = Math.abs(a.z2 - b.z1) <= t || Math.abs(b.z2 - a.z1) <= t;
+                    if (sameZ && touchX) {
+                        a.x1 = Math.min(a.x1, b.x1);
+                        a.x2 = Math.max(a.x2, b.x2);
+                        out.splice(j, 1);
+                        changed = true;
+                        break;
+                    }
+                    if (sameX && touchZ) {
+                        a.z1 = Math.min(a.z1, b.z1);
+                        a.z2 = Math.max(a.z2, b.z2);
+                        out.splice(j, 1);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) break;
+            }
+        }
+        out.sort(function (a, b) {
+            if (Math.abs(a.z1 - b.z1) > t) return a.z1 - b.z1;
+            return a.x1 - b.x1;
+        });
+        return out;
+    }
+
+    // Collect exact active slab X-Z rectangles for a level (respecting custom zig-zag shapes,
+    // partial xRange/zRange, slab openings/cutouts, and deleted/merged plates) split into ONEWAY vs TWO-WAY.
+    function getLevelSlabDistRects(lv, distMode, model, grid, project, decG, tol) {
+        var opt = project.options || {};
+        var lvPlan = (model && model.levelPlans && model.levelPlans[lv.id]) || null;
+        var hasLvBayPlans = Boolean(lvPlan && Array.isArray(lvPlan.bayPlans));
+        var activeBayPlans = hasLvBayPlans
+            ? lvPlan.bayPlans.filter(function (bp) { return bp && bp.bay; })
+            : (grid.bays || []).map(function (bay) {
+                var bKey = MemberGenerator.bayKey(lv.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
+                var ovDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[bKey]) || null;
+                var bayOv = (opt.baySecOverrides && opt.baySecOverrides[bKey]) || null;
+                var lvSecCnt = (MemberGenerator.resolveSecCountForLevel) ? MemberGenerator.resolveSecCountForLevel(lv, opt) : opt.secondaryCountPerBay;
+                var secPlan = MemberGenerator.getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCnt, decG, ovDir, bayOv, grid.unit);
+                return { bay: bay, sec: secPlan };
+            });
+
+        var bayInfos = activeBayPlans.map(function (bp) {
+            return {
+                bay: bp.bay,
+                dist: classifyBaySlabDist(bp.bay, bp.sec, distMode || 'auto')
+            };
+        });
+
+        var onewayRaw = [];
+        var twowayRaw = [];
+        var owCount = 0;
+        var twCount = 0;
+
+        // If this level has actual horizontal slab plates in model.plates, use their exact extents
+        // (captures partial-bay openings, deleted plates, and zig-zag/stepped boundaries exactly).
+        var lvPlates = [];
+        if (model && Array.isArray(model.plates) && model.nodeById) {
+            for (var pi = 0; pi < model.plates.length; pi++) {
+                var pl = model.plates[pi];
+                if (!pl || pl.levelId !== lv.id || !Array.isArray(pl.nodes) || pl.nodes.length < 3) continue;
+                var pts = pl.nodes.map(function (nid) { return model.nodeById[nid]; });
+                if (pts.some(function (p) { return !p; })) continue;
+                var ys = pts.map(function (p) { return p.y; });
+                if (Math.max.apply(null, ys) - Math.min.apply(null, ys) > tol) continue;
+                var xs = pts.map(function (p) { return p.x; });
+                var zs = pts.map(function (p) { return p.z; });
+                lvPlates.push({
+                    x1: Math.min.apply(null, xs),
+                    x2: Math.max.apply(null, xs),
+                    z1: Math.min.apply(null, zs),
+                    z2: Math.max.apply(null, zs)
+                });
+            }
+        }
+
+        if (lvPlates.length > 0) {
+            lvPlates.forEach(function (pr) {
+                var cx = (pr.x1 + pr.x2) * 0.5;
+                var cz = (pr.z1 + pr.z2) * 0.5;
+                var hit = null;
+                for (var bi = 0; bi < bayInfos.length; bi++) {
+                    var b = bayInfos[bi].bay;
+                    if (cx >= b.x1 - tol && cx <= b.x2 + tol && cz >= b.z1 - tol && cz <= b.z2 + tol) {
+                        hit = bayInfos[bi];
+                        break;
+                    }
+                }
+                var dist = hit ? hit.dist : (distMode === 'oneway' ? 'ONEWAY' : 'FLOAD');
+                if (dist === 'ONEWAY') onewayRaw.push(pr);
+                else twowayRaw.push(pr);
+            });
+            bayInfos.forEach(function (bi) {
+                if (bi.dist === 'ONEWAY') owCount++;
+                else twCount++;
+            });
+        } else {
+            bayInfos.forEach(function (bi) {
+                var b = bi.bay;
+                var r = { x1: b.x1, x2: b.x2, z1: b.z1, z2: b.z2 };
+                if (bi.dist === 'ONEWAY') { onewayRaw.push(r); owCount++; }
+                else { twowayRaw.push(r); twCount++; }
+            });
+        }
+
+        var owMerged = mergeSlabRects(onewayRaw, tol);
+        var twMerged = mergeSlabRects(twowayRaw, tol);
+        var allMerged = owMerged.concat(twMerged);
+        var bbox = null;
+        if (allMerged.length > 0) {
+            bbox = { x1: Infinity, x2: -Infinity, z1: Infinity, z2: -Infinity };
+            allMerged.forEach(function (r) {
+                if (r.x1 < bbox.x1) bbox.x1 = r.x1;
+                if (r.x2 > bbox.x2) bbox.x2 = r.x2;
+                if (r.z1 < bbox.z1) bbox.z1 = r.z1;
+                if (r.z2 > bbox.z2) bbox.z2 = r.z2;
+            });
+        }
+        return {
+            onewayRects: owMerged,
+            twowayRects: twMerged,
+            bayCount: bayInfos.length,
+            onewayBayCount: owCount,
+            twowayBayCount: twCount,
+            bbox: bbox
+        };
+    }
+
     // Convert selected horizontal slab plates into STAAD FLOOR LOAD (two-way, L/W <= 2.0)
     // or ONEWAY LOAD (one-way, L/W > 2.0) so load transfers to the surrounding beams.
     // Contiguous rectangular selections at the same elevation are merged so L/W reflects the full panel.
@@ -446,8 +595,9 @@
             if (isContiguousRect) {
                 emitRect(minX, maxX, minZ, maxZ, grp.y, grp.items.length > 1 ? ('[' + grp.items.length + ' plates]') : '');
             } else {
-                grp.items.forEach(function (it) {
-                    emitRect(it.x1, it.x2, it.z1, it.z2, it.y, '[P' + it.pl.id + ']');
+                var mergedSel = mergeSlabRects(grp.items, tol);
+                mergedSel.forEach(function (mr, idx) {
+                    emitRect(mr.x1, mr.x2, mr.z1, mr.z2, grp.y, mergedSel.length > 1 ? ('[Zone ' + (idx + 1) + ']') : '');
                 });
             }
         });
@@ -718,10 +868,10 @@
             }
         }
 
-        // 3. Floor Slab & Roof Slab as STAAD FLOOR LOAD (ONEWAY or TWO-WAY based on beam arrangement)
+        // 3. Floor Slab & Roof Slab as STAAD FLOOR LOAD (exact slab X/Z extent rectangles — safe for L-shaped, stepped, zig-zag & cutout slabs)
         if (runDead && dc.applyFloorLoad !== false && grid && grid.bays && grid.bays.length > 0) {
-            var opt = project.options || {};
             var decG = isMM ? 1 : 4;
+            var slabTolD = isMM ? 5.0 : 0.005;
             levels.forEach(function (lv) {
                 if (!lv.hasSlab || lv.category === 'plinth') return;
                 var isRoof = (lv.category === 'roof') || Boolean(roofLevelIds[lv.id]);
@@ -734,56 +884,38 @@
                 var y1 = fmtNum(lv.elevation - yPad, decL);
                 var y2 = fmtNum(lv.elevation + yPad, decL);
 
-                var onewayBays = [];
-                var twowayBays = [];
-                grid.bays.forEach(function (bay) {
-                    var bKey = MemberGenerator.bayKey(lv.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
-                    var ovDir = (opt.baySecDirOverrides && opt.baySecDirOverrides[bKey]) || null;
-                    var bayOv = (opt.baySecOverrides && opt.baySecOverrides[bKey]) || null;
-                    var lvSecCntD = (MemberGenerator.resolveSecCountForLevel) ? MemberGenerator.resolveSecCountForLevel(lv, opt) : opt.secondaryCountPerBay;
-                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, opt.beamArrangement, lvSecCntD, decG, ovDir, bayOv, grid.unit);
-                    var dist = classifyBaySlabDist(bay, secPlan, dc.floorDistMode || 'auto');
-                    if (dist === 'ONEWAY') onewayBays.push(bay);
-                    else twowayBays.push(bay);
-                });
+                var distRes = getLevelSlabDistRects(lv, dc.floorDistMode || 'auto', model, grid, project, decG, slabTolD);
+                var owRects = distRes.onewayRects;
+                var twRects = distRes.twowayRects;
+                if (owRects.length === 0 && twRects.length === 0) return;
 
-                var allOne = (onewayBays.length > 0 && twowayBays.length === 0);
-                var allTwo = (twowayBays.length > 0 && onewayBays.length === 0);
+                var allOne = (owRects.length > 0 && twRects.length === 0);
+                var allTwo = (twRects.length > 0 && owRects.length === 0);
                 var basisLbl = useSuperimposed ? 'Superimposed Only' : 'Total Slab';
 
-                if (allOne) {
-                    oneWayLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', ONE-WAY)');
-                    oneWayLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(floadAct) +
-                        ' XRANGE ' + fmtNum(grid.xCoords[0], decL) + ' ' + fmtNum(grid.totalX, decL) +
-                        ' ZRANGE ' + fmtNum(grid.zCoords[0], decL) + ' ' + fmtNum(grid.totalZ, decL) + ' GY');
-                } else if (allTwo) {
-                    floorLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', TWO-WAY)');
-                    floorLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(floadAct) +
-                        ' XRANGE ' + fmtNum(grid.xCoords[0], decL) + ' ' + fmtNum(grid.totalX, decL) +
-                        ' ZRANGE ' + fmtNum(grid.zCoords[0], decL) + ' ' + fmtNum(grid.totalZ, decL) + ' GY');
-                } else {
-                    if (onewayBays.length > 0) {
-                        oneWayLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', ONE-WAY bays)');
-                        onewayBays.forEach(function (b) {
-                            oneWayLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(floadAct) +
-                                ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
-                                ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
-                        });
-                    }
-                    if (twowayBays.length > 0) {
-                        floorLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', TWO-WAY bays)');
-                        twowayBays.forEach(function (b) {
-                            floorLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(floadAct) +
-                                ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
-                                ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
-                        });
-                    }
+                if (owRects.length > 0) {
+                    oneWayLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', ONE-WAY' + (owRects.length > 1 ? (', ' + owRects.length + ' zones') : '') + ')');
+                    owRects.forEach(function (b) {
+                        oneWayLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(floadAct) +
+                            ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
+                            ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
+                    });
+                }
+                if (twRects.length > 0) {
+                    floorLoadLines.push('* ' + lv.name + ' (' + basisLbl + ', TWO-WAY' + (twRects.length > 1 ? (', ' + twRects.length + ' zones') : '') + ')');
+                    twRects.forEach(function (b) {
+                        floorLoadLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(floadAct) +
+                            ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
+                            ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
+                    });
                 }
 
                 floorRows.push({
                     level: lv.name,
                     basis: basisLbl,
-                    dist: allOne ? 'ONEWAY' : (allTwo ? 'TWO-WAY' : (onewayBays.length + ' ONE / ' + twowayBays.length + ' TWO')),
+                    dist: allOne ? ('ONEWAY' + (owRects.length > 1 ? (' (' + owRects.length + ' zones)') : ''))
+                        : (allTwo ? ('TWO-WAY' + (twRects.length > 1 ? (' (' + twRects.length + ' zones)') : ''))
+                            : (distRes.onewayBayCount + ' ONE / ' + distRes.twowayBayCount + ' TWO')),
                     loadKnM2: loadKnM2,
                     loadActive: floadAct
                 });
@@ -1011,8 +1143,8 @@
         var liveEnabled = false;
 
         if (lc.applyToStaad !== false && grid && grid.bays && grid.bays.length > 0) {
-            var optL = project.options || {};
             var decGL = isMM ? 1 : 4;
+            var slabTolL = isMM ? 5.0 : 0.005;
             var toMetersL = isMM ? 0.001 : 1;
             var useFloorL = (lc.applyFloorLive !== false);
             var useRoofL = (lc.applyRoofLive !== false);
@@ -1029,60 +1161,46 @@
                 var y1 = fmtNum(lv.elevation - yPad, decL);
                 var y2 = fmtNum(lv.elevation + yPad, decL);
 
-                var owBays = [], twBays = [];
-                grid.bays.forEach(function (bay) {
-                    var bKey = MemberGenerator.bayKey(lv.elevation, bay.x1, bay.z1, bay.x2, bay.z2, grid.unit);
-                    var ovDir = (optL.baySecDirOverrides && optL.baySecDirOverrides[bKey]) || null;
-                    var bayOv = (optL.baySecOverrides && optL.baySecOverrides[bKey]) || null;
-                    var lvSecCntL = (MemberGenerator.resolveSecCountForLevel) ? MemberGenerator.resolveSecCountForLevel(lv, optL) : optL.secondaryCountPerBay;
-                    var secPlan = MemberGenerator.getBaySecondaryPlan(bay, optL.beamArrangement, lvSecCntL, decGL, ovDir, bayOv, grid.unit);
-                    var dist = classifyBaySlabDist(bay, secPlan, lc.floorDistMode || 'auto');
-                    if (dist === 'ONEWAY') owBays.push(bay); else twBays.push(bay);
-                });
-                var allOneL = (owBays.length > 0 && twBays.length === 0);
-                var allTwoL = (twBays.length > 0 && owBays.length === 0);
-                if (allOneL) {
-                    liveOneWayLines.push('* ' + lv.name + ' Live Load (ONE-WAY)');
-                    liveOneWayLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(wAct) +
-                        ' XRANGE ' + fmtNum(grid.xCoords[0], decL) + ' ' + fmtNum(grid.totalX, decL) +
-                        ' ZRANGE ' + fmtNum(grid.zCoords[0], decL) + ' ' + fmtNum(grid.totalZ, decL) + ' GY');
-                } else if (allTwoL) {
-                    liveFloorLines.push('* ' + lv.name + ' Live Load (TWO-WAY)');
-                    liveFloorLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(wAct) +
-                        ' XRANGE ' + fmtNum(grid.xCoords[0], decL) + ' ' + fmtNum(grid.totalX, decL) +
-                        ' ZRANGE ' + fmtNum(grid.zCoords[0], decL) + ' ' + fmtNum(grid.totalZ, decL) + ' GY');
-                } else {
-                    if (owBays.length > 0) {
-                        liveOneWayLines.push('* ' + lv.name + ' Live Load (ONE-WAY bays)');
-                        owBays.forEach(function (b) {
-                            liveOneWayLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(wAct) +
-                                ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
-                                ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
-                        });
-                    }
-                    if (twBays.length > 0) {
-                        liveFloorLines.push('* ' + lv.name + ' Live Load (TWO-WAY bays)');
-                        twBays.forEach(function (b) {
-                            liveFloorLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(wAct) +
-                                ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
-                                ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
-                        });
-                    }
+                var distResL = getLevelSlabDistRects(lv, lc.floorDistMode || 'auto', model, grid, project, decGL, slabTolL);
+                var owRectsL = distResL.onewayRects;
+                var twRectsL = distResL.twowayRects;
+                if (owRectsL.length === 0 && twRectsL.length === 0) return;
+
+                var allOneL = (owRectsL.length > 0 && twRectsL.length === 0);
+                var allTwoL = (twRectsL.length > 0 && owRectsL.length === 0);
+                if (owRectsL.length > 0) {
+                    liveOneWayLines.push('* ' + lv.name + ' Live Load (ONE-WAY' + (owRectsL.length > 1 ? (', ' + owRectsL.length + ' zones') : '') + ')');
+                    owRectsL.forEach(function (b) {
+                        liveOneWayLines.push('YRANGE ' + y1 + ' ' + y2 + ' ONE -' + fmtNum(wAct) +
+                            ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
+                            ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
+                    });
+                }
+                if (twRectsL.length > 0) {
+                    liveFloorLines.push('* ' + lv.name + ' Live Load (TWO-WAY' + (twRectsL.length > 1 ? (', ' + twRectsL.length + ' zones') : '') + ')');
+                    twRectsL.forEach(function (b) {
+                        liveFloorLines.push('YRANGE ' + y1 + ' ' + y2 + ' FLOAD -' + fmtNum(wAct) +
+                            ' XRANGE ' + fmtNum(b.x1, decL) + ' ' + fmtNum(b.x2, decL) +
+                            ' ZRANGE ' + fmtNum(b.z1, decL) + ' ' + fmtNum(b.z2, decL) + ' GY');
+                    });
                 }
                 var areaDisp = isRoof
                     ? (lc.roofLabels.roofLoad || 'Roof Slab') + (lr.roofExtraSum > 0 ? ' (+ Extra)' : '')
                     : (lc.floorLabels.floorLoad || 'Floor Slab') + (lr.floorExtraSum > 0 ? ' (+ Extra)' : '');
+                var bboxL = distResL.bbox || { x1: grid.xCoords[0], x2: grid.totalX, z1: grid.zCoords[0], z2: grid.totalZ };
                 liveRows.push({
                     level: lv.name,
                     item: allOneL ? 'ONEWAY LOAD' : (allTwoL ? 'FLOOR LOAD' : 'ONEWAY + FLOOR LOAD'),
                     area: areaDisp,
-                    dist: allOneL ? 'ONEWAY' : (allTwoL ? 'TWO-WAY' : (owBays.length + ' ONE / ' + twBays.length + ' TWO')),
+                    dist: allOneL ? ('ONEWAY' + (owRectsL.length > 1 ? (' (' + owRectsL.length + ' zones)') : ''))
+                        : (allTwoL ? ('TWO-WAY' + (twRectsL.length > 1 ? (' (' + twRectsL.length + ' zones)') : ''))
+                            : (distResL.onewayBayCount + ' ONE / ' + distResL.twowayBayCount + ' TWO')),
                     isZone: false,
-                    bayCount: grid.bays.length,
-                    x1M: grid.xCoords[0] * toMetersL,
-                    x2M: grid.totalX * toMetersL,
-                    z1M: grid.zCoords[0] * toMetersL,
-                    z2M: grid.totalZ * toMetersL,
+                    bayCount: distResL.bayCount,
+                    x1M: bboxL.x1 * toMetersL,
+                    x2M: bboxL.x2 * toMetersL,
+                    z1M: bboxL.z1 * toMetersL,
+                    z2M: bboxL.z2 * toMetersL,
                     loadKnM2: wKnM2,
                     loadActive: wAct
                 });

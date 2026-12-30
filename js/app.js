@@ -9768,6 +9768,120 @@
             ThreePreview.selectEntitiesByKeys(dupKeys);
             showToast('Found & selected ' + total + ' duplicate/overlapping item(s): ' + dupCols + ' col(s), ' + dupBeams + ' beam(s), ' + dupPlates + ' slab(s).', 'warning');
         };
+        function deleteDuplicateSlabs() {
+            var model = state.lastResult && state.lastResult.model;
+            if (!model) { showToast('Generate the model first.', 'warning'); return; }
+            if (!state.project.options) state.project.options = {};
+            if (!Array.isArray(state.project.options.excludedPlateItems)) state.project.options.excludedPlateItems = [];
+            var tol = (state.project.lengthUnit === 'MILLIMETER') ? 5.0 : 0.005;
+
+            var sortedPlates = (model.plates || []).slice().sort(function (x, y) { return (x.id || 0) - (y.id || 0); });
+            var seenPlKey = Object.create(null);
+            var seenNodeKey = Object.create(null);
+            var horizPlates = [];
+            var dupPlateMap = Object.create(null);
+            var dupList = [];
+
+            function markDupPlate(pl, reason) {
+                if (!pl) return;
+                var uid = pl.geomKey || ('ID:' + pl.id);
+                if (dupPlateMap[uid]) return;
+                dupPlateMap[uid] = true;
+                dupList.push({ pl: pl, reason: reason });
+            }
+
+            sortedPlates.forEach(function (pl) {
+                if (!pl) return;
+                var nSort = Array.isArray(pl.nodes) ? pl.nodes.slice().sort(function (a, b) { return a - b; }).join('-') : '';
+                if ((pl.geomKey && seenPlKey[pl.geomKey]) || (nSort && seenNodeKey[nSort])) {
+                    markDupPlate(pl, 'exact duplicate');
+                    return;
+                }
+                if (pl.geomKey) seenPlKey[pl.geomKey] = true;
+                if (nSort) seenNodeKey[nSort] = true;
+
+                var pts = (pl.nodes || []).map(function (id) { return model.nodeById[id]; }).filter(Boolean);
+                if (pts.length !== 4) return;
+                var minY = Math.min(pts[0].y, pts[1].y, pts[2].y, pts[3].y);
+                var maxY = Math.max(pts[0].y, pts[1].y, pts[2].y, pts[3].y);
+                if (maxY - minY > tol) return;
+                var minX = Math.min(pts[0].x, pts[1].x, pts[2].x, pts[3].x);
+                var maxX = Math.max(pts[0].x, pts[1].x, pts[2].x, pts[3].x);
+                var minZ = Math.min(pts[0].z, pts[1].z, pts[2].z, pts[3].z);
+                var maxZ = Math.max(pts[0].z, pts[1].z, pts[2].z, pts[3].z);
+                horizPlates.push({ pl: pl, y: (minY + maxY) / 2, minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ });
+            });
+
+            for (var pi = 0; pi < horizPlates.length; pi++) {
+                var p1 = horizPlates[pi];
+                if (p1.pl.geomKey && dupPlateMap[p1.pl.geomKey]) continue;
+                for (var pj = pi + 1; pj < horizPlates.length; pj++) {
+                    var p2 = horizPlates[pj];
+                    if (p2.pl.geomKey && dupPlateMap[p2.pl.geomKey]) continue;
+                    if (Math.abs(p1.y - p2.y) > tol) continue;
+                    var ox = Math.min(p1.maxX, p2.maxX) - Math.max(p1.minX, p2.minX);
+                    var oz = Math.min(p1.maxZ, p2.maxZ) - Math.max(p1.minZ, p2.minZ);
+                    if (ox > tol && oz > tol) {
+                        markDupPlate(p2.pl, 'overlapping');
+                    }
+                }
+            }
+
+            if (dupList.length === 0) {
+                showToast('Clean! No duplicate or overlapping slabs found.', 'success');
+                return;
+            }
+
+            push3DUndoSnapshot('Delete ' + dupList.length + ' duplicate slab(s)');
+            var exclList = state.project.options.excludedPlateItems;
+            var existingExcl = Object.create(null);
+            exclList.forEach(function (it) { if (it && it.key) existingExcl[it.key] = true; });
+            var customToDrop = Object.create(null);
+            var removedCount = 0;
+
+            var keptCustomIds = Object.create(null);
+            sortedPlates.forEach(function (pl) {
+                if (!pl || !pl.customSlabId) return;
+                var uid = pl.geomKey || ('ID:' + pl.id);
+                if (!dupPlateMap[uid]) keptCustomIds[pl.customSlabId] = true;
+            });
+            dupList.forEach(function (entry) {
+                var pl = entry.pl;
+                if (pl.customSlabId && !keptCustomIds[pl.customSlabId]) {
+                    customToDrop[pl.customSlabId] = true;
+                }
+                if (pl.geomKey && !existingExcl[pl.geomKey]) {
+                    existingExcl[pl.geomKey] = true;
+                    exclList.push({
+                        key: pl.geomKey,
+                        label: 'Plate #' + pl.id + ' (' + (pl.bayId || pl.levelName || 'Slab') + ') (' + entry.reason + ')',
+                        levelName: pl.levelName || '',
+                        thickness: pl.thicknessMm ? (pl.thicknessMm + 'mm') : ''
+                    });
+                }
+                removedCount++;
+            });
+
+            if (Array.isArray(state.project.options.customNodePlates) && Object.keys(customToDrop).length > 0) {
+                state.project.options.customNodePlates = state.project.options.customNodePlates.filter(function (cp) {
+                    return !cp || !customToDrop[cp.id];
+                });
+            }
+
+            scheduleAutosave();
+            ensureModelGenerated();
+            renderOverviewStats();
+            renderRemovedPlatesList();
+            if (typeof renderCustomPlatesList === 'function') renderCustomPlatesList();
+            if (ThreePreview.initialized) {
+                ThreePreview.clearSelection();
+                ThreePreview.updateModel(state.project, state.lastResult, true);
+            }
+            if (state.currentTab === 'staad-preview') renderStaadPreview();
+            showToast('Deleted ' + removedCount + ' duplicate/overlapping slab(s) (kept earlier plates). (Ctrl+Z to undo)', 'success');
+        }
+        if ($('btn-delete-dup-slabs')) $('btn-delete-dup-slabs').onclick = deleteDuplicateSlabs;
+        if ($('btn-toolbar-del-dup-slabs')) $('btn-toolbar-del-dup-slabs').onclick = deleteDuplicateSlabs;
         $('btn-sel-clear').onclick = function () {
             ThreePreview.clearSelection();
             renderEntityInspector(null);
